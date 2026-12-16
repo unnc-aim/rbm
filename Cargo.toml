@@ -1,0 +1,29 @@
+[package]
+name = "rbm"
+version = "0.1.0"
+edition = "2024"
+description = "Boot Manager for ROS projects"
+license = "Apache-2.0"
+repository = "https://github.com/unnc-aim/rbm"
+readme = "README.md"
+authors = ["Robert He <hnrobert@qq.com>"]
+keywords = ["ros", "ros2", "systemd", "cli"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anstyle = "1.0"
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+crossterm = "0.28"
+dirs = "6.0"
+time = { version = "0.3", features = ["local-offset"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
