@@ -1,2 +1,3 @@
-# rsm
-ROS SystemD Manager v2 (rust version)
+# rbm
+
+Boot Manager for ROS projects
