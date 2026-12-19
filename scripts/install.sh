@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
-# Install an extracted rbm Linux release, or bootstrap it from GitHub Releases.
+# Install an extracted rbm release, or bootstrap it from GitHub Releases.
+#
+# Runs on Linux distributions and on macOS with only the stock tools: Apple's
+# bash 3.2 and the BSD userland. Everything shell-specific (completion files,
+# startup-file hooks) is done by `rbm completions install`, so this script only
+# has to download, verify, place the binary, and ask what the user wants.
+
+# `sh install.sh` cannot read what follows; switch to bash before any of it.
+if [ -z "${BASH_VERSION:-}" ]; then
+  if [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
+    exec bash "$0" "$@"
+  fi
+  echo "Error: run the installer with bash (bash install.sh, or curl ... | bash)" >&2
+  exit 1
+fi
 set -euo pipefail
 
 REPOSITORY="unnc-aim/rbm"
@@ -8,11 +22,12 @@ RELEASES_URL="${RBM_RELEASES_URL:-https://github.com/$REPOSITORY/releases}"
 RELEASE_BASE="$RELEASES_URL/download"
 SYSTEM_BIN_DIR="/usr/local/bin"
 USER_BIN_DIR=".local/bin"
-USER_ZSH_DIR=".local/share/zsh/site-functions"
-RC_BEGIN="# >>> rbm >>>"
-RC_END="# <<< rbm <<<"
+SUPPORTED_SHELLS="bash zsh fish"
 
+OS=""
+ARCH=""
 SCOPE=""
+SHELLS=""
 VERSION=""
 ROOT=""
 INSTALL_COMPLETIONS=true
@@ -26,6 +41,7 @@ SOURCE_BIN=""
 PACKAGE_VERSION="rbm (unknown version)"
 BIN_DIR=""
 BIN_PATH=""
+# Set when root installs for the user who ran sudo.
 TARGET_USER=""
 TARGET_HOME=""
 
@@ -43,13 +59,15 @@ Usage: install.sh [options]
 Installs rbm system-wide under /usr/local by default, together with the
 shell completions that make `rbm <Tab>` work. Without a local release
 package next to this script, the latest GitHub release is downloaded and
-verified first.
+verified first. Works on Linux and macOS.
 
 Options:
   --system            Install for all users under /usr/local (default)
   --user              Install for the current user under ~/.local
   --no-completions    Do not install shell completion files
   --no-modify-rc      Never edit shell startup files
+  --shell SHELL       Configure only this shell: bash, zsh, or fish.
+                      May be repeated; defaults to the installed shells
   --version TAG       Install a specific release tag (default: latest)
   --root DIR          Stage everything under DIR instead of the real root
   --yes               Accept the defaults without prompting
@@ -90,22 +108,6 @@ privileged() {
   fi
 }
 
-# Run a command as the target user when root installs for the user who ran sudo.
-as_target_user() {
-  local command
-  if ((EUID == 0)) && [[ -n "$TARGET_USER" ]]; then
-    if command -v runuser >/dev/null 2>&1; then
-      run runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" "$@"
-    else
-      # Alpine and other minimal systems ship `su` instead of `runuser`.
-      printf -v command '%q ' "$@"
-      run su "$TARGET_USER" -s /bin/bash -c "HOME=$TARGET_HOME $command"
-    fi
-  else
-    run "$@"
-  fi
-}
-
 # Read one answer into ANSWER, falling back to `default`. When stdin is not a
 # terminal (curl ... | bash) the question is asked on the controlling terminal.
 ask() {
@@ -123,14 +125,23 @@ ask() {
 ask_yes_no() {
   ask "$1 [Y/n]" "y"
   case "$ANSWER" in
-    y|yes) ANSWER=true ;;
-    n|no) ANSWER=false ;;
+    y | yes) ANSWER=true ;;
+    n | no) ANSWER=false ;;
     *) fail "please answer y or n" ;;
   esac
 }
 
 can_prompt() {
   ! $ASSUME_YES && ! $DRY_RUN && { [[ -t 0 ]] || { : </dev/tty; } 2>/dev/null; }
+}
+
+# The home directory of a user. `~user` goes through the password database
+# everywhere, unlike getent (missing on macOS) or dscl (macOS only).
+user_home() {
+  local home
+  home="$(eval echo "~$1")"
+  [[ "$home" != "~$1" ]] || fail "could not find the home directory of $1"
+  printf '%s\n' "$home"
 }
 
 download_file() {
@@ -198,18 +209,21 @@ sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{print tolower($1)}'
   elif command -v shasum >/dev/null 2>&1; then
+    # macOS
     shasum -a 256 "$1" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print tolower($NF)}'
   else
-    fail "sha256sum or shasum is required to verify the downloaded release"
+    fail "sha256sum, shasum, or openssl is required to verify the downloaded release"
   fi
 }
 
 has_release_layout() {
   local root="$1"
   [[ -n "$root" &&
-     -f "$root/bin/rbm" &&
-     -f "$root/install.sh" &&
-     -f "$root/uninstall.sh" ]]
+    -f "$root/bin/rbm" &&
+    -f "$root/install.sh" &&
+    -f "$root/uninstall.sh" ]]
 }
 
 # Pass the caller's options to the installer shipped inside the release
@@ -235,17 +249,17 @@ bootstrap_online() {
 
   BOOTSTRAP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rbm-bootstrap.XXXXXX")"
 
+  local tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
   local tag asset archive checksums expected
-  echo "No local release package found; downloading rbm for Linux $ARCH ..."
+  echo "No local release package found; downloading rbm for $OS/$ARCH ..."
   if [[ -n "$VERSION" ]]; then
     tag="$VERSION"
   else
     tag="$(resolve_latest_release_tag)"
   fi
-  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
-    fail "'$tag' is not a valid rbm release tag"
+  [[ "$tag" =~ $tag_pattern ]] || fail "'$tag' is not a valid rbm release tag"
 
-  asset="rbm-$tag-linux-$ARCH.tar.gz"
+  asset="rbm-$tag-$OS-$ARCH.tar.gz"
   archive="$BOOTSTRAP_DIR/$asset"
   checksums="$BOOTSTRAP_DIR/SHA256SUMS"
   download_file "$RELEASE_BASE/$tag/SHA256SUMS" "$checksums" ||
@@ -272,15 +286,40 @@ bootstrap_online() {
   exit $?
 }
 
+# Shells may be given comma-separated and repeated: --shell zsh,fish --shell bash
+add_shells() {
+  local shell list="$1"
+  list="${list//,/ }"
+  for shell in $list; do
+    case "$shell" in
+      bash | zsh | fish) ;;
+      *) fail "unsupported shell '$shell' (choose bash, zsh, or fish)" ;;
+    esac
+    [[ " $SHELLS " == *" $shell "* ]] || SHELLS="$SHELLS $shell"
+  done
+}
+
+# The shells among those rbm supports that are installed here.
+installed_shells() {
+  local shell list=""
+  for shell in $SUPPORTED_SHELLS; do
+    if command -v "$shell" >/dev/null 2>&1 ||
+      [[ -x "/bin/$shell" || -x "/opt/homebrew/bin/$shell" ]]; then
+      list="$list $shell"
+    fi
+  done
+  printf '%s\n' "${list# }"
+}
+
 resolve_paths() {
   if [[ "$SCOPE" == "system" ]]; then
     BIN_DIR="$SYSTEM_BIN_DIR"
   else
-    if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] && ((EUID == 0)); then
       TARGET_USER="$SUDO_USER"
-      TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)" || TARGET_HOME=""
-      [[ -n "$TARGET_HOME" ]] || fail "could not find the home directory of $TARGET_USER"
+      TARGET_HOME="$(user_home "$TARGET_USER")"
     else
+      TARGET_USER=""
       TARGET_HOME="$HOME"
     fi
     BIN_DIR="$TARGET_HOME/$USER_BIN_DIR"
@@ -288,110 +327,57 @@ resolve_paths() {
   BIN_PATH="$ROOT$BIN_DIR/rbm"
 }
 
-# The startup file that the login shell actually reads.
-startup_file() {
-  local candidate
-  case "$1" in
-    zsh) printf '%s\n' "$TARGET_HOME/.zshrc" ;;
-    fish) printf '%s\n' "$TARGET_HOME/.config/fish/config.fish" ;;
-    *)
-      for candidate in .bash_profile .bash_login .profile; do
-        if [[ -f "$TARGET_HOME/$candidate" ]]; then
-          printf '%s\n' "$TARGET_HOME/$candidate"
-          return
-        fi
-      done
-      printf '%s\n' "$TARGET_HOME/.profile"
-      ;;
-  esac
-}
-
-# Shell code that puts ~/.local/bin on PATH and, for zsh, registers the user
-# completion file. Every line is safe to run again on each shell start.
-startup_block() {
-  local shell="$1" with_completions="$2"
-  if [[ "$shell" == zsh ]] && $with_completions; then
-    cat <<EOF
-case " \$fpath " in *" \$HOME/$USER_ZSH_DIR "*) ;; *) fpath=(\$HOME/$USER_ZSH_DIR \$fpath) ;; esac
-if (( \$+functions[compinit] )); then
-  autoload -Uz _rbm
-  compdef _rbm rbm
-fi
-EOF
-  fi
-  if [[ "$shell" == fish ]]; then
-    echo "fish_add_path \"\$HOME/$USER_BIN_DIR\""
-  else
-    cat <<EOF
-case ":\$PATH:" in *":\$HOME/$USER_BIN_DIR:"*) ;; *) export PATH="\$HOME/$USER_BIN_DIR:\$PATH" ;; esac
-EOF
-  fi
-}
-
-configure_shell_startup() {
-  [[ "$SCOPE" == "user" ]] && $MODIFY_RC && [[ -z "$ROOT" ]] || return 0
-
-  local login_shell file content group mode
-  login_shell="$(basename "${SHELL:-/bin/bash}")"
-  file="$(startup_file "$login_shell")"
-  if $DRY_RUN; then
-    echo "[dry-run] update $file"
-    return 0
-  fi
-
-  # Compose the new file beside the target: keep everything the user already
-  # has, drop a block from an earlier run, then append the block once.
-  content="$(mktemp "${TMPDIR:-/tmp}/rbm-startup.XXXXXX")"
-  if [[ -f "$file" ]]; then
-    awk -v begin="$RC_BEGIN" -v end="$RC_END" '
-      $0 == begin { skipping = 1; next }
-      $0 == end { skipping = 0; next }
-      !skipping
-    ' "$file" > "$content"
-  fi
-  # Reinstalls must not pile up blank lines before the block.
-  sed -i -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' "$content"
-  {
-    echo
-    echo "$RC_BEGIN"
-    startup_block "$login_shell" $INSTALL_COMPLETIONS
-    echo "$RC_END"
-  } >> "$content"
-  mode="$(stat -c '%a' "$file" 2>/dev/null || echo 644)"
-
+# Create a directory for the target user. Directories created on the way are
+# handed to that user too; a root-owned ~/.local would block every other tool.
+create_bin_directory() {
+  local directory="$1" missing=() component
+  component="$directory"
+  while [[ ! -d "$component" ]]; do
+    missing+=("$component")
+    component="$(dirname -- "$component")"
+  done
+  mkdir -p -- "$directory"
   if [[ -n "$TARGET_USER" ]]; then
-    # Writing as root must leave the file owned by the user it belongs to.
+    local group
     group="$(id -gn "$TARGET_USER")"
-    [[ -d "$(dirname -- "$file")" ]] ||
-      install -d -m 0755 -o "$TARGET_USER" -g "$group" "$(dirname -- "$file")"
-    install -m "$mode" -o "$TARGET_USER" -g "$group" "$content" "$file"
-  else
-    mkdir -p -- "$(dirname -- "$file")"
-    cat "$content" > "$file"
-    chmod "$mode" "$file" 2>/dev/null || true
+    for component in ${missing[@]+"${missing[@]}"}; do
+      chown "$TARGET_USER:$group" "$component"
+    done
   fi
-  rm -f -- "$content"
-  ok "Updated $file so rbm is on PATH."
 }
 
 install_binary() {
+  if $DRY_RUN; then
+    run install -m 0755 "$SOURCE_BIN" "$BIN_PATH"
+    return
+  fi
   if [[ "$SCOPE" == "system" ]]; then
     privileged mkdir -p -- "$ROOT$SYSTEM_BIN_DIR"
     privileged install -m 0755 "$SOURCE_BIN" "$BIN_PATH"
   else
-    as_target_user mkdir -p -- "$(dirname -- "$BIN_PATH")"
-    as_target_user install -m 0755 "$SOURCE_BIN" "$BIN_PATH"
+    create_bin_directory "$ROOT$BIN_DIR"
+    if [[ -n "$TARGET_USER" ]]; then
+      install -m 0755 -o "$TARGET_USER" -g "$(id -gn "$TARGET_USER")" "$SOURCE_BIN" "$BIN_PATH"
+    else
+      install -m 0755 "$SOURCE_BIN" "$BIN_PATH"
+    fi
   fi
   ok "Installed $PACKAGE_VERSION to $BIN_PATH."
 }
 
+# rbm knows where each shell looks for completion files on this system and
+# which startup files it has to adjust; it also writes as the target user.
 install_completions() {
-  local arguments=(completions install "--$SCOPE")
+  local arguments=(completions install "--$SCOPE") shell
   [[ -z "$ROOT" ]] || arguments+=(--root "$ROOT")
+  $MODIFY_RC || arguments+=(--no-rc)
+  for shell in $SHELLS; do
+    arguments+=(--shell "$shell")
+  done
   if [[ "$SCOPE" == "system" ]]; then
-    privileged "$BIN_PATH" "${arguments[@]}"
+    privileged "$BIN_PATH" ${arguments[@]+"${arguments[@]}"}
   else
-    as_target_user "$BIN_PATH" "${arguments[@]}"
+    run "$BIN_PATH" ${arguments[@]+"${arguments[@]}"}
   fi
 }
 
@@ -403,14 +389,18 @@ print_plan() {
     echo "  Scope:         current user (~/$USER_BIN_DIR)"
   fi
   if $INSTALL_COMPLETIONS; then
-    echo "  Completions:   bash, zsh, fish"
+    echo "  Completions:   $SUPPORTED_SHELLS"
+    if $MODIFY_RC && [[ -z "$ROOT" ]]; then
+      if [[ -n "$SHELLS" ]]; then
+        echo "  Startup files: $SHELLS"
+      else
+        echo "  Startup files: the installed shells ($(installed_shells))"
+      fi
+    else
+      echo "  Startup files: unchanged"
+    fi
   else
     echo "  Completions:   skipped"
-  fi
-  if [[ "$SCOPE" == "user" ]] && $MODIFY_RC && [[ -z "$ROOT" ]]; then
-    echo "  Startup file:  $(startup_file "$(basename "${SHELL:-/bin/bash}")")"
-  else
-    echo "  Startup file:  unchanged"
   fi
   [[ -z "$ROOT" ]] || echo "  Staged under:  $ROOT"
 }
@@ -418,6 +408,7 @@ print_plan() {
 run_wizard() {
   echo "=== rbm installer ==="
   echo "Version: $PACKAGE_VERSION"
+  echo "System:  $OS/$ARCH"
   echo
   if ! can_prompt; then
     [[ -n "$SCOPE" ]] || SCOPE="system"
@@ -430,8 +421,8 @@ run_wizard() {
     echo "  2) Current user -> ~/$USER_BIN_DIR"
     ask "Choose [1/2]:" "1"
     case "$ANSWER" in
-      1|s|system) SCOPE="system" ;;
-      2|u|user) SCOPE="user" ;;
+      1 | s | system) SCOPE="system" ;;
+      2 | u | user) SCOPE="user" ;;
       *) fail "invalid choice '$ANSWER'" ;;
     esac
   fi
@@ -439,9 +430,8 @@ run_wizard() {
     ask_yes_no "Install shell completions for bash, zsh, and fish?"
     INSTALL_COMPLETIONS=$ANSWER
   fi
-  resolve_paths
-  if [[ "$SCOPE" == "user" ]] && $MODIFY_RC; then
-    ask_yes_no "Update $(startup_file "$(basename "${SHELL:-/bin/bash}")") so rbm is on PATH?"
+  if $INSTALL_COMPLETIONS && $MODIFY_RC && [[ -z "$ROOT" ]]; then
+    ask_yes_no "Update the startup files of your shells so that rbm is on PATH and its completion is loaded?"
     MODIFY_RC=$ANSWER
   fi
 
@@ -464,22 +454,7 @@ print_next_steps() {
     echo "Completions: skipped (--no-completions)"
     return
   fi
-  echo "Completions: bash, zsh, fish"
-  case "$(basename "${SHELL:-/bin/bash}")" in
-    zsh)
-      echo "Completion:  open a new zsh (or run 'exec zsh') to load it."
-      ;;
-    fish)
-      echo "Completion:  open a new fish (or run 'exec fish') to load it."
-      ;;
-    *)
-      if [[ -f /usr/share/bash-completion/bash_completion || -f /etc/bash_completion ]]; then
-        echo "Completion:  already active; type rbm and press Tab."
-      else
-        echo "Completion:  install the 'bash-completion' package to enable Tab completion."
-      fi
-      ;;
-  esac
+  echo "Completions: installed; open a new shell to load them."
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "PATH:        open a new shell so $BIN_DIR is on PATH." ;;
@@ -501,6 +476,14 @@ while (($# > 0)); do
     --no-modify-rc)
       MODIFY_RC=false
       ;;
+    --shell)
+      [[ $# -ge 2 ]] || fail "--shell needs a shell name"
+      add_shells "$2"
+      shift
+      ;;
+    --shell=*)
+      add_shells "${1#--shell=}"
+      ;;
     --version)
       [[ $# -ge 2 ]] || fail "--version needs a release tag"
       VERSION="$2"
@@ -518,13 +501,13 @@ while (($# > 0)); do
       ROOT="${1#--root=}"
       ROOT="${ROOT%/}"
       ;;
-    --yes|-y)
+    --yes | -y)
       ASSUME_YES=true
       ;;
     --dry-run)
       DRY_RUN=true
       ;;
-    -h|--help)
+    -h | --help)
       usage
       exit 0
       ;;
@@ -535,12 +518,18 @@ while (($# > 0)); do
   shift
 done
 
-[[ "$(uname -s)" == "Linux" ]] || fail "this installer only supports Linux"
+case "$(uname -s)" in
+  Linux) OS="linux" ;;
+  Darwin) OS="macos" ;;
+  *) fail "this installer supports Linux and macOS, not $(uname -s)" ;;
+esac
 case "$(uname -m)" in
-  x86_64|amd64) ARCH="x64" ;;
-  aarch64|arm64) ARCH="arm64" ;;
+  x86_64 | amd64) ARCH="x64" ;;
+  aarch64 | arm64) ARCH="arm64" ;;
   *) fail "no rbm release matches the $(uname -m) architecture" ;;
 esac
+
+SHELLS="${SHELLS# }"
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
 if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
@@ -578,7 +567,6 @@ install_binary
 if $INSTALL_COMPLETIONS; then
   install_completions
 fi
-configure_shell_startup
 
 if $DRY_RUN; then
   exit 0

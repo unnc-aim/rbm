@@ -14,6 +14,10 @@ impl SharedWriter {
     pub(super) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
+
+    pub(super) fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
 }
 
 impl Write for SharedWriter {

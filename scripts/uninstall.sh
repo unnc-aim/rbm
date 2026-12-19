@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 # Remove an rbm installation created by install.sh.
+#
+# Runs on Linux distributions and on macOS with the stock bash and BSD tools.
+# `rbm completions uninstall` takes care of the completion files and of the
+# startup-file blocks; this script removes the binary around it.
+
+# `sh uninstall.sh` cannot read what follows; switch to bash before any of it.
+if [ -z "${BASH_VERSION:-}" ]; then
+  if [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
+    exec bash "$0" "$@"
+  fi
+  echo "Error: run this script with bash (bash uninstall.sh)" >&2
+  exit 1
+fi
 set -euo pipefail
 
 SYSTEM_BIN_DIR="/usr/local/bin"
 USER_BIN_DIR=".local/bin"
-RC_BEGIN="# >>> rbm >>>"
-RC_END="# <<< rbm <<<"
 
 SCOPE=""
 ROOT=""
 ASSUME_YES=false
 ANSWER=""
+# Set when root removes the install of the user who ran sudo.
 TARGET_USER=""
 TARGET_HOME="$HOME"
 
@@ -19,8 +31,8 @@ usage() {
 Usage: uninstall.sh [options]
 
 Removes the rbm binary, its shell completion files, and the startup file
-block added by install.sh. Without --system or --user the scope of the
-existing installation is detected.
+blocks added by install.sh. Without --system or --user the scope of the
+existing installation is detected. Works on Linux and macOS.
 
 Options:
   --system            Remove the system-wide install under /usr/local
@@ -54,21 +66,6 @@ privileged() {
   fi
 }
 
-# Run a command as the target user when root acts for the user who ran sudo.
-as_target_user() {
-  local command
-  if ((EUID == 0)) && [[ -n "$TARGET_USER" ]]; then
-    if command -v runuser >/dev/null 2>&1; then
-      run runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" "$@"
-    else
-      printf -v command '%q ' "$@"
-      run su "$TARGET_USER" -s /bin/bash -c "HOME=$TARGET_HOME $command"
-    fi
-  else
-    run "$@"
-  fi
-}
-
 ask_yes_no() {
   local prompt="$1"
   ANSWER=""
@@ -83,40 +80,35 @@ ask_yes_no() {
   [[ "$ANSWER" =~ ^(y|yes)$ ]]
 }
 
-# Delete the block this installer owns from a startup file.
-remove_startup_block() {
+# The home directory of a user, through the password database on every platform.
+user_home() {
+  local home
+  home="$(eval echo "~$1")"
+  [[ "$home" != "~$1" ]] || fail "could not find the home directory of $1"
+  printf '%s\n' "$home"
+}
+
+# Package managers own the files they installed. Prints how to remove the package.
+package_owner() {
   local file="$1"
-  if [[ ! -f "$file" ]] || ! grep -qF -- "$RC_BEGIN" "$file"; then
-    return 0
-  fi
-  local content group mode
-  content="$(mktemp "${TMPDIR:-/tmp}/rbm-uninstall.XXXXXX")"
-  awk -v begin="$RC_BEGIN" -v end="$RC_END" '
-    $0 == begin { skipping = 1; next }
-    $0 == end { skipping = 0; next }
-    !skipping
-  ' "$file" > "$content"
-  sed -i -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' "$content"
-  mode="$(stat -c '%a' "$file" 2>/dev/null || echo 644)"
-  if [[ ! -s "$content" ]]; then
-    # Nothing of the user's own was left, so the installer created this file.
-    rm -f -- "$file"
-  elif [[ -n "$TARGET_USER" ]]; then
-    group="$(id -gn "$TARGET_USER")"
-    install -m "$mode" -o "$TARGET_USER" -g "$group" "$content" "$file"
+  if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -S "$file" >/dev/null 2>&1; then
+    echo "apt remove rbm"
+  elif command -v rpm >/dev/null 2>&1 && rpm -qf "$file" >/dev/null 2>&1; then
+    echo "dnf remove rbm"
+  elif command -v pacman >/dev/null 2>&1 && pacman -Qo "$file" >/dev/null 2>&1; then
+    echo "pacman -R rbm"
+  elif command -v apk >/dev/null 2>&1 && apk info --who-owns "$file" >/dev/null 2>&1; then
+    echo "apk del rbm"
   else
-    cat "$content" > "$file"
-    chmod "$mode" "$file" 2>/dev/null || true
+    return 1
   fi
-  rm -f -- "$content"
-  ok "Removed the rbm block from $file."
 }
 
 while (($# > 0)); do
   case "$1" in
     --system) SCOPE="system" ;;
     --user) SCOPE="user" ;;
-    --yes|-y) ASSUME_YES=true ;;
+    --yes | -y) ASSUME_YES=true ;;
     --root)
       [[ $# -ge 2 ]] || fail "--root needs a directory"
       ROOT="${2%/}"
@@ -126,7 +118,7 @@ while (($# > 0)); do
       ROOT="${1#--root=}"
       ROOT="${ROOT%/}"
       ;;
-    -h|--help)
+    -h | --help)
       usage
       exit 0
       ;;
@@ -137,8 +129,7 @@ done
 
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] && ((EUID == 0)); then
   TARGET_USER="$SUDO_USER"
-  TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)" || TARGET_HOME=""
-  [[ -n "$TARGET_HOME" ]] || fail "could not find the home directory of $TARGET_USER"
+  TARGET_HOME="$(user_home "$TARGET_USER")"
 fi
 
 SYSTEM_BIN="$ROOT$SYSTEM_BIN_DIR/rbm"
@@ -167,33 +158,22 @@ if [[ ! -x "$BIN" ]]; then
   exit 0
 fi
 
-# Package managers own the files they installed.
-if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -S "$BIN" >/dev/null 2>&1; then
-  fail "$BIN is owned by a dpkg package; remove it with 'apt remove rbm' instead"
-fi
-if command -v rpm >/dev/null 2>&1 && rpm -qf "$BIN" >/dev/null 2>&1; then
-  fail "$BIN is owned by an rpm package; remove it with 'dnf remove rbm' instead"
+if owner="$(package_owner "$BIN")"; then
+  fail "$BIN is owned by a package; remove it with '$owner' instead"
 fi
 
-ask_yes_no "Remove $BIN, its shell completions, and the rbm startup block?" ||
-  {
-    echo "Aborted: nothing was changed."
-    exit 0
-  }
+ask_yes_no "Remove $BIN, its shell completions, and the rbm startup file blocks?" || {
+  echo "Aborted: nothing was changed."
+  exit 0
+}
 
 if [[ "$SCOPE" == "system" ]]; then
   privileged "$BIN" completions uninstall --system ${ROOT:+--root "$ROOT"}
   privileged rm -f -- "$BIN"
 else
-  as_target_user "$BIN" completions uninstall --user ${ROOT:+--root "$ROOT"}
-  as_target_user rm -f -- "$BIN"
-  as_target_user rmdir --ignore-fail-on-non-empty "$(dirname -- "$BIN")"
-  if [[ -z "$ROOT" ]]; then
-    remove_startup_block "$TARGET_HOME/.zshrc"
-    remove_startup_block "$TARGET_HOME/.config/fish/config.fish"
-    for startup in .bash_profile .bash_login .profile; do
-      remove_startup_block "$TARGET_HOME/$startup"
-    done
-  fi
+  # rbm resolves the user it uninstalls for itself: whoever ran sudo.
+  run "$BIN" completions uninstall --user ${ROOT:+--root "$ROOT"}
+  rm -f -- "$BIN"
+  rmdir "$(dirname -- "$BIN")" 2>/dev/null || true
 fi
 ok "Uninstalled rbm."

@@ -1,18 +1,33 @@
 #!/usr/bin/env bash
-# Verify built rbm packages and completions on one distribution.
+# Verify built rbm packages and installers on one distribution.
 #
 # Runs as root inside a distro container with the release dist/ tree mounted
 # read-only at /dist:
 #
 #   docker run --rm -v "$PWD/dist:/dist:ro" <image> bash scripts/verify-packages.sh <flavor>
 #
-# Flavors: ubuntu | debian | fedora | arch | alpine
+# Flavors: ubuntu | ubuntu22 | debian | fedora | rocky | arch | opensuse | alpine
+#
+# Set RBM_TEST_BASH to another bash binary, such as a build of Apple's bash
+# 3.2, to run the installer scripts with that interpreter as well.
 set -euo pipefail
 
-FLAVOR="${1:?flavor required (ubuntu, debian, fedora, arch, alpine)}"
+FLAVOR="${1:?flavor required (ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine)}"
 VERSION="$(basename /dist/rbm-v*-linux-x64.tar.gz |
   sed -E 's/^rbm-v(.*)-linux-x64\.tar\.gz$/\1/')"
+TARBALL="/dist/rbm-v$VERSION-linux-x64.tar.gz"
 
+# A distribution package follows the conventions of its distribution.
+case "$FLAVOR" in
+  ubuntu* | debian) PACKAGE_ZSH=/usr/share/zsh/vendor-completions/_rbm ;;
+  *) PACKAGE_ZSH=/usr/share/zsh/site-functions/_rbm ;;
+esac
+# install.sh uses the local-software layout instead, the same on every system.
+LOCAL_FILES=(
+  /usr/local/share/bash-completion/completions/rbm
+  /usr/local/share/zsh/site-functions/_rbm
+  /etc/fish/completions/rbm.fish
+)
 # Snippets in other shells are kept as plain text so they are parsed only by
 # the shell that runs them, which is why the expansions must stay literal.
 # shellcheck disable=SC2016
@@ -70,27 +85,38 @@ as_tester() {
   fi
 }
 
+owned_by_tester() {
+  [[ "$(stat -c '%U' "$1")" == tester ]] || fail "$1 is not owned by the user"
+}
+
 # Compare two files without depending on diffutils being installed.
 same_content() {
   [[ "$(sha256sum <"$1")" == "$(sha256sum <"$2")" ]]
 }
 
+# No managed block may survive an uninstall anywhere in the user's home.
+no_block_left() {
+  if grep -rq '# >>> rbm >>>' /home/tester 2>/dev/null; then
+    fail "a startup block was left behind in /home/tester"
+  fi
+}
+
 command -v rbm >/dev/null 2>&1 || fail "rbm is not on PATH"
 echo "rbm: $(rbm --version)"
 
-say "system completion files match rbm's own layout"
-# A staged install recomputes the paths for this distribution without touching
-# the system; they must be exactly the files the package installed.
-rm -rf /tmp/rbm-stage
-rbm completions install --system --root /tmp/rbm-stage --quiet
-staged="$(cd /tmp/rbm-stage && find usr -type f | sort)"
-[[ "$(printf '%s\n' "$staged" | wc -l)" == 3 ]] ||
-  fail "expected three completion files, staged: $staged"
-while IFS= read -r file; do
-  [[ -f "/$file" ]] || fail "the package did not install /$file"
-  same_content "/tmp/rbm-stage/$file" "/$file" || fail "/$file differs from a fresh install"
-  echo "ok: /$file"
-done <<<"$staged"
+say "the package ships exactly what rbm generates"
+for entry in \
+  "bash:/usr/share/bash-completion/completions/rbm" \
+  "zsh:$PACKAGE_ZSH" \
+  "fish:/usr/share/fish/vendor_completions.d/rbm.fish"; do
+  shell="${entry%%:*}"
+  file="${entry#*:}"
+  [[ -f "$file" ]] || fail "the package did not install $file"
+  rbm completions generate "$shell" >"/tmp/rbm-expected-$shell"
+  same_content "/tmp/rbm-expected-$shell" "$file" ||
+    fail "$file differs from 'rbm completions generate $shell'"
+  echo "ok: $file"
+done
 
 say "bash: completion is live without restarting"
 expect_generate "bash system" \
@@ -105,14 +131,15 @@ expect_generate "fish system" \
 
 say "uninstalling the package removes every installed file"
 case "$FLAVOR" in
-  ubuntu | debian) dpkg -r rbm >/dev/null ;;
-  fedora) rpm -e rbm >/dev/null ;;
+  ubuntu* | debian) dpkg -r rbm >/dev/null ;;
+  fedora | rocky | opensuse) rpm -e rbm >/dev/null ;;
   arch) pacman -R --noconfirm rbm >/dev/null ;;
   alpine) apk del rbm >/dev/null ;;
 esac
-while IFS= read -r file; do
-  [[ ! -e "/$file" ]] || fail "/$file survived the package removal"
-done <<<"$staged"
+for file in /usr/share/bash-completion/completions/rbm "$PACKAGE_ZSH" \
+  /usr/share/fish/vendor_completions.d/rbm.fish; do
+  [[ ! -e "$file" ]] || fail "$file survived the package removal"
+done
 # Shells remember where they found a command; drop the stale /usr/bin/rbm entry.
 hash -r
 if command -v rbm >/dev/null 2>&1; then
@@ -120,72 +147,118 @@ if command -v rbm >/dev/null 2>&1; then
 fi
 echo "ok: package removed cleanly"
 
-say "user install from the tarball (zsh login shell)"
+extract="$(mktemp -d)"
+tar -xzf "$TARBALL" -C "$extract"
+chmod -R a+rX "$extract"
+
 if ! id tester >/dev/null 2>&1; then
   useradd -m tester 2>/dev/null || adduser -D tester
 fi
-extract="$(mktemp -d)"
-tar -xzf "/dist/rbm-v$VERSION-linux-x64.tar.gz" -C "$extract"
-chmod -R a+rX "$extract"
-as_tester env SHELL=/bin/zsh bash "$extract/install.sh" --user --yes >/dev/null
-as_tester /home/tester/.local/bin/rbm --version >/dev/null ||
-  fail "the user install did not produce a runnable binary"
-grep -q "rbm >>>" /home/tester/.zshrc || fail "install.sh did not update ~/.zshrc"
-block="$(sed -n '/# >>> rbm >>>/,/# <<< rbm <<</p' /home/tester/.zshrc)"
 
-# A user who already ran compinit before the installer's block: registration
-# must happen explicitly instead of relying on a later compinit scan.
-{
-  echo "autoload -Uz compinit && compinit -u"
-  printf '%s\n' "$block"
-} >/home/tester/.zshrc
-chown tester /home/tester/.zshrc
-expect_generate "zsh user (compinit before the block)" \
-  "$(as_tester zsh -i -c "_rbm; $ZSH_CANDIDATES" 2>/dev/null)"
+# Everything install.sh and uninstall.sh do, run once per interpreter.
+exercise_installers() {
+  local interpreter="$1" label="$2"
+  local leftovers=()
 
-# A user whose compinit runs after the block (oh-my-zsh for example): the
-# completion must be found through fpath.
-{
-  printf '%s\n' "$block"
-  echo "autoload -Uz compinit && compinit -u"
-} >/home/tester/.zshrc
-chown tester /home/tester/.zshrc
-expect_generate "zsh user (compinit after the block)" \
-  "$(as_tester zsh -i -c "_rbm; $ZSH_CANDIDATES" 2>/dev/null)"
+  say "[$label] install.sh --system, then uninstall.sh"
+  "$interpreter" "$extract/install.sh" --yes >/dev/null ||
+    fail "[$label] install.sh --system failed"
+  [[ -x /usr/local/bin/rbm ]] || fail "[$label] install.sh did not install the binary"
+  for file in "${LOCAL_FILES[@]}"; do
+    [[ -f "$file" ]] || fail "[$label] install.sh did not install $file"
+    leftovers+=("$file")
+  done
+  # A plain user runs install.sh --system through sudo, which hands rbm
+  # SUDO_USER: the system files must still be root's, not that user's.
+  SUDO_USER=tester "$extract/bin/rbm" completions install --system >/dev/null ||
+    fail "[$label] the install a user starts through sudo failed"
+  for file in "${LOCAL_FILES[@]}"; do
+    [[ "$(stat -c '%U %a' "$file")" == "root 644" ]] ||
+      fail "[$label] $file is $(stat -c '%U %a' "$file") instead of root 644"
+  done
+  [[ ! -e /home/tester/.zshenv ]] ||
+    fail "[$label] a system install on Linux edited the user's ~/.zshenv"
+  echo "ok: system files belong to root"
 
-say "user install from the tarball (fish login shell)"
-as_tester env SHELL=/bin/fish bash "$extract/install.sh" --user --yes >/dev/null
-expect_generate "fish user" "$(as_tester fish -c "$FISH_USER" 2>/dev/null)"
+  expect_generate "[$label] bash, system install" \
+    "$(bash --noprofile --norc -c "$(declare -f bash_candidates); bash_candidates")"
+  expect_generate "[$label] zsh, system install" "$(zsh -c "$ZSH_REGISTERED; $ZSH_CANDIDATES")"
+  expect_generate "[$label] fish, system install" \
+    "$(fish -c 'complete --do-complete="rbm completions g"')"
 
-say "uninstall.sh restores the user's home"
-as_tester env SHELL=/bin/bash bash "$extract/uninstall.sh" --yes >/dev/null
-[[ ! -e /home/tester/.local/bin/rbm ]] || fail "uninstall.sh left the binary behind"
-if [[ -e /home/tester/.zshrc ]] && grep -q "rbm >>>" /home/tester/.zshrc; then
-  fail "uninstall.sh left the zsh block behind"
-fi
-echo "ok: user install removed"
+  "$interpreter" "$extract/uninstall.sh" --system --yes >/dev/null ||
+    fail "[$label] uninstall.sh --system failed"
+  for file in /usr/local/bin/rbm "${leftovers[@]}"; do
+    [[ ! -e "$file" ]] || fail "[$label] uninstall.sh left $file behind"
+  done
+  hash -r
+  echo "ok: system install removed"
 
-say "root installs for a user (sudo ./install.sh --user)"
-# The script runs as root here; SUDO_USER names the user the install is for.
-# The user already has compinit in ~/.zshrc, as most zsh users do.
-install -d -m 0755 -o tester -g "$(id -gn tester)" /home/tester
-echo "autoload -Uz compinit && compinit -u" >/home/tester/.zshrc
-chown tester /home/tester/.zshrc
-SUDO_USER=tester SHELL=/bin/zsh bash "$extract/install.sh" --user --yes >/dev/null
-owned_by_tester() {
-  [[ "$(stat -c '%U' "$1")" == tester ]]
+  say "[$label] install.sh --user from the tarball (zsh login shell)"
+  as_tester env SHELL=/bin/zsh "$interpreter" "$extract/install.sh" --user --yes >/dev/null ||
+    fail "[$label] install.sh --user failed"
+  [[ -x /home/tester/.local/bin/rbm ]] ||
+    fail "[$label] the user install did not produce a runnable binary"
+  grep -q "rbm >>>" /home/tester/.zshenv ||
+    fail "[$label] install.sh did not update ~/.zshenv"
+  # rbm itself must be reachable: a new zsh finds it through ~/.local/bin.
+  expect_generate "[$label] zsh user" \
+    "$(as_tester zsh -c "command -v rbm >/dev/null || exit 9; $ZSH_REGISTERED; $ZSH_CANDIDATES" 2>/dev/null)"
+
+  say "[$label] install.sh --user again (fish login shell, over the zsh install)"
+  as_tester env SHELL=/bin/fish "$interpreter" "$extract/install.sh" --user --yes >/dev/null ||
+    fail "[$label] the second install.sh --user failed"
+  expect_generate "[$label] fish user" "$(as_tester fish -c "$FISH_USER" 2>/dev/null)"
+
+  say "[$label] uninstall.sh restores the user's home"
+  as_tester env SHELL=/bin/bash "$interpreter" "$extract/uninstall.sh" --yes >/dev/null ||
+    fail "[$label] uninstall.sh --user failed"
+  [[ ! -e /home/tester/.local/bin/rbm ]] || fail "[$label] uninstall.sh left the binary behind"
+  [[ ! -e /home/tester/.zshenv ]] ||
+    fail "[$label] uninstall.sh left ~/.zshenv behind although it only held the rbm block"
+  no_block_left
+  echo "ok: user install removed"
+
+  say "[$label] root installs for a user (sudo install.sh --user)"
+  # The script runs as root here; SUDO_USER names the user the install is for.
+  # The user already has a .zshrc of their own, as most zsh users do.
+  install -d -m 0755 -o tester -g "$(id -gn tester)" /home/tester
+  echo "autoload -Uz compinit && compinit -u" >/home/tester/.zshrc
+  chown tester /home/tester/.zshrc
+  SUDO_USER=tester SHELL=/bin/zsh "$interpreter" "$extract/install.sh" --user --yes >/dev/null ||
+    fail "[$label] the root install for a user failed"
+  for file in \
+    /home/tester/.local \
+    /home/tester/.local/bin/rbm \
+    /home/tester/.zshenv \
+    /home/tester/.local/share/zsh/site-functions/_rbm; do
+    owned_by_tester "$file"
+  done
+  expect_generate "[$label] zsh user after a root install" \
+    "$(as_tester zsh -c "command -v rbm >/dev/null || exit 9; $ZSH_REGISTERED; $ZSH_CANDIDATES" 2>/dev/null)"
+  SUDO_USER=tester "$interpreter" "$extract/uninstall.sh" --user --yes >/dev/null ||
+    fail "[$label] uninstall.sh as root failed"
+  [[ ! -e /home/tester/.local/bin/rbm ]] ||
+    fail "[$label] uninstall.sh as root left the binary behind"
+  no_block_left
+  owned_by_tester /home/tester/.zshrc
+  echo "ok: root install for a user removed"
+
+  say "[$label] a dry run changes nothing"
+  plan="$("$interpreter" "$extract/install.sh" --dry-run --system)"
+  [[ "$plan" == *"[dry-run] install -m 0755"* &&
+    "$plan" == *"completions install --system"* ]] ||
+    fail "[$label] the dry run printed no plan"
+  [[ ! -e /usr/local/bin/rbm ]] || fail "[$label] the dry run installed the binary"
+  echo "ok: dry run"
 }
-owned_by_tester /home/tester/.local/bin/rbm || fail "the binary is not owned by the user"
-owned_by_tester /home/tester/.zshrc || fail "the zsh startup file is no longer owned by the user"
-grep -q "rbm >>>" /home/tester/.zshrc || fail "install.sh did not update ~/.zshrc as root"
-expect_generate "zsh user after a root install" \
-  "$(as_tester zsh -i -c "_rbm; $ZSH_CANDIDATES" 2>/dev/null)"
-SUDO_USER=tester bash "$extract/uninstall.sh" --user --yes >/dev/null
-[[ ! -e /home/tester/.local/bin/rbm ]] || fail "uninstall.sh as root left the binary behind"
-if grep -q "rbm >>>" /home/tester/.zshrc 2>/dev/null; then
-  fail "uninstall.sh as root left the zsh block behind"
+
+exercise_installers bash bash
+if [[ -n "${RBM_TEST_BASH:-}" ]]; then
+  # shellcheck disable=SC2016 # the code runs in the other bash, where it expands
+  version="$("$RBM_TEST_BASH" -c 'echo "${BASH_VERSION%.*}"')"
+  "$RBM_TEST_BASH" --version | head -n 1
+  exercise_installers "$RBM_TEST_BASH" "bash $version"
 fi
-owned_by_tester /home/tester/.zshrc || fail "the zsh startup file is no longer owned by the user"
-echo "ok: root install for a user removed"
 
 say "ALL CHECKS PASSED on $FLAVOR"

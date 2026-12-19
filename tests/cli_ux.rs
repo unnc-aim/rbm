@@ -338,40 +338,6 @@ fn assert_tab_completion_works(text: &str) {
 }
 
 #[test]
-fn user_install_writes_every_shell_under_the_user_directories() {
-    let (temp, _) = sandbox_with_rbm_on_path();
-    let home = temp.path().display().to_string();
-
-    let install = rbm()
-        .args(["completions", "install", "--user"])
-        .env("HOME", &home)
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .output()
-        .expect("install user completions");
-    assert!(install.status.success(), "stderr was: {}", stderr(&install));
-    assert!(
-        stderr(&install).contains("fpath"),
-        "stderr was: {}",
-        stderr(&install)
-    );
-
-    for (shell, relative) in [
-        ("bash", ".local/share/bash-completion/completions/rbm"),
-        ("zsh", ".local/share/zsh/site-functions/_rbm"),
-        ("fish", ".config/fish/completions/rbm.fish"),
-    ] {
-        let installed = fs::read_to_string(temp.path().join(relative))
-            .unwrap_or_else(|error| panic!("read {shell} completion: {error}"));
-        let generated = rbm()
-            .args(["completions", "generate", shell])
-            .output()
-            .expect("generate script");
-        assert_eq!(stdout(&generated), installed, "{shell} script differs");
-    }
-}
-
-#[test]
 fn quiet_install_writes_files_without_status_output() {
     let stage = tempfile::tempdir().expect("create stage");
 
@@ -387,13 +353,15 @@ fn quiet_install_writes_files_without_status_output() {
     assert!(
         stage
             .path()
-            .join("usr/share/bash-completion/completions/rbm")
+            .join("usr/local/share/bash-completion/completions/rbm")
             .is_file()
     );
 }
 
+/// A staged system install puts every file in the local-software layout, which
+/// is the same on every Linux distribution and on macOS.
 #[test]
-fn staged_system_install_and_uninstall_use_distribution_paths() {
+fn staged_system_install_and_uninstall_use_one_layout_on_every_platform() {
     let stage = tempfile::tempdir().expect("create stage");
 
     let install = rbm()
@@ -403,25 +371,27 @@ fn staged_system_install_and_uninstall_use_distribution_paths() {
         .expect("run staged install");
     assert!(install.status.success(), "stderr was: {}", stderr(&install));
 
-    let zsh_dir = if std::fs::read_to_string("/etc/os-release")
-        .is_ok_and(|content| content.contains("ID_LIKE=debian") || content.contains("ID=debian"))
-    {
-        "usr/share/zsh/vendor-completions"
-    } else {
-        "usr/share/zsh/site-functions"
-    };
     for relative in [
-        "usr/share/bash-completion/completions/rbm",
-        "usr/share/fish/vendor_completions.d/rbm.fish",
+        "usr/local/share/bash-completion/completions/rbm",
+        "usr/local/share/zsh/site-functions/_rbm",
     ] {
         assert!(
             stage.path().join(relative).is_file(),
             "{relative} was not staged"
         );
     }
+    // fish goes where the installed fish looks, /etc/fish/completions on a
+    // stock build and the Homebrew prefix on one built by Homebrew.
+    let fish_files = files_named(stage.path(), "rbm.fish");
+    assert_eq!(1, fish_files.len(), "fish completion was not staged once");
     assert!(
-        stage.path().join(zsh_dir).join("_rbm").is_file(),
-        "{zsh_dir}/_rbm was not staged"
+        fish_files[0].ends_with("etc/fish/completions/rbm.fish"),
+        "unexpected fish completion path {}",
+        fish_files[0].display()
+    );
+    assert!(
+        !stderr(&install).contains("help:"),
+        "a staged file activates nothing, so there is nothing left to advise"
     );
 
     let uninstall = rbm()
@@ -430,12 +400,9 @@ fn staged_system_install_and_uninstall_use_distribution_paths() {
         .output()
         .expect("run staged uninstall");
     assert!(uninstall.status.success());
-    assert!(
-        !stage
-            .path()
-            .join("usr/share/bash-completion/completions/rbm")
-            .exists()
-    );
+    assert!(files_named(stage.path(), "rbm").is_empty());
+    assert!(files_named(stage.path(), "_rbm").is_empty());
+    assert!(files_named(stage.path(), "rbm.fish").is_empty());
 
     let again = rbm()
         .args(["completions", "uninstall", "--system", "--root"])
@@ -448,6 +415,24 @@ fn staged_system_install_and_uninstall_use_distribution_paths() {
         "stderr was: {}",
         stderr(&again)
     );
+}
+
+/// Every file below `root` whose file name is `name`, anywhere in the tree.
+fn files_named(root: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("read staged directory") {
+            let path = entry.expect("staged entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|file_name| file_name == name) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 #[test]
@@ -467,4 +452,326 @@ fn system_install_without_root_is_rejected_with_guidance() {
     let text = stderr(&output);
     assert!(text.contains("requires root"), "stderr was: {text}");
     assert!(text.contains("sudo"), "stderr was: {text}");
+}
+
+/// Run a command with a private home so that no real startup file is touched.
+fn in_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
+    command
+        .env("HOME", home)
+        .env_remove("ZDOTDIR")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("SUDO_USER");
+    command
+}
+
+const ALL_SHELLS: [(&str, &str, &str, &str); 3] = [
+    // (shell, completion file, startup file, what the startup hook sets up)
+    (
+        "bash",
+        ".local/share/bash-completion/completions/rbm",
+        ".bashrc",
+        "PATH",
+    ),
+    (
+        "zsh",
+        ".local/share/zsh/site-functions/_rbm",
+        ".zshenv",
+        "fpath",
+    ),
+    (
+        "fish",
+        ".config/fish/completions/rbm.fish",
+        ".config/fish/config.fish",
+        "fish_add_path",
+    ),
+];
+
+fn install_for(home: &Path, shells: &[&str], extra: &[&str]) -> Output {
+    let mut command = rbm();
+    let mut command = command.args(["completions", "install", "--user"]);
+    for shell in shells {
+        command = command.args(["--shell", shell]);
+    }
+    in_home(command.args(extra), home)
+        .output()
+        .expect("install user completions")
+}
+
+#[test]
+fn user_install_writes_files_and_startup_hooks_for_the_selected_shells() {
+    let (temp, _) = sandbox_with_rbm_on_path();
+    let home = temp.path();
+    let shells: Vec<&str> = ALL_SHELLS.iter().map(|(shell, ..)| *shell).collect();
+
+    let install = install_for(home, &shells, &[]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    for (shell, completion, startup, hook) in ALL_SHELLS {
+        let installed = fs::read_to_string(home.join(completion))
+            .unwrap_or_else(|error| panic!("read {shell} completion: {error}"));
+        let generated = rbm()
+            .args(["completions", "generate", shell])
+            .output()
+            .expect("generate script");
+        assert_eq!(stdout(&generated), installed, "{shell} script differs");
+
+        let text = fs::read_to_string(home.join(startup))
+            .unwrap_or_else(|error| panic!("read {startup}: {error}"));
+        assert!(text.contains("# >>> rbm >>>"), "{startup}:\n{text}");
+        assert!(text.contains(hook), "{startup} lacks {hook}:\n{text}");
+        // Only readable text goes in: no build path, no machine-specific directory.
+        assert!(
+            !text.contains("/target/"),
+            "{startup} leaked a build path:\n{text}"
+        );
+    }
+    let report = stderr(&install);
+    for expected in [
+        "Installed bash completion",
+        "Installed zsh completion",
+        "Installed fish completion",
+        "(zsh: PATH, fpath)",
+        "(fish: PATH)",
+    ] {
+        assert!(
+            report.contains(expected),
+            "{expected} missing from:\n{report}"
+        );
+    }
+}
+
+#[test]
+fn a_selected_shell_is_the_only_one_that_gets_files_and_hooks() {
+    let (temp, _) = sandbox_with_rbm_on_path();
+    let home = temp.path();
+
+    let install = install_for(home, &["zsh"], &[]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    assert!(home.join(".local/share/zsh/site-functions/_rbm").is_file());
+    assert!(
+        !home
+            .join(".local/share/bash-completion/completions/rbm")
+            .exists()
+    );
+    assert!(!home.join(".config/fish/completions/rbm.fish").exists());
+    assert!(home.join(".zshenv").is_file());
+    assert!(!home.join(".bashrc").exists());
+    assert!(!home.join(".config/fish/config.fish").exists());
+}
+
+#[test]
+fn no_rc_writes_completion_files_but_never_a_startup_file() {
+    let (temp, _) = sandbox_with_rbm_on_path();
+    let home = temp.path();
+    fs::write(home.join(".zshenv"), "# mine\n").expect("write .zshenv");
+
+    let install = install_for(home, &[], &["--no-rc"]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    for (shell, completion, startup, _) in ALL_SHELLS {
+        assert!(
+            home.join(completion).is_file(),
+            "{shell} completion is missing"
+        );
+        if shell != "zsh" {
+            assert!(
+                !home.join(startup).exists(),
+                "{startup} must not be created"
+            );
+        }
+    }
+    assert_eq!(
+        "# mine\n",
+        fs::read_to_string(home.join(".zshenv")).unwrap()
+    );
+}
+
+#[test]
+fn uninstall_removes_files_and_hooks_and_keeps_the_users_own_lines() {
+    let (temp, _) = sandbox_with_rbm_on_path();
+    let home = temp.path();
+    fs::write(home.join(".zshenv"), "export EDITOR=vim\n").expect("write .zshenv");
+    let shells: Vec<&str> = ALL_SHELLS.iter().map(|(shell, ..)| *shell).collect();
+    assert!(install_for(home, &shells, &[]).status.success());
+
+    let uninstall = in_home(&mut rbm(), home)
+        .args(["completions", "uninstall", "--user"])
+        .output()
+        .expect("uninstall user completions");
+    assert!(
+        uninstall.status.success(),
+        "stderr was: {}",
+        stderr(&uninstall)
+    );
+
+    for (_, completion, startup, _) in ALL_SHELLS {
+        assert!(
+            !home.join(completion).exists(),
+            "{completion} was left behind"
+        );
+        if startup != ".zshenv" {
+            assert!(!home.join(startup).exists(), "{startup} was left behind");
+        }
+    }
+    // The user's own lines survive; a block that was all there was takes the file with it.
+    assert_eq!(
+        "export EDITOR=vim\n",
+        fs::read_to_string(home.join(".zshenv")).unwrap()
+    );
+    let report = stderr(&uninstall);
+    assert!(report.contains("Removed bash completion"), "{report}");
+    assert!(report.contains("which only held the rbm block"), "{report}");
+}
+
+/// Where a shell is, when this machine has it at all.
+fn find_program(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(name))
+            .find(|program| program.is_file())
+    })
+}
+
+/// A private home with the rbm binary where `install.sh` puts it for a user,
+/// and the machine's own `PATH`, which does not contain that directory.
+fn user_sandbox() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("create sandbox");
+    let bin_dir = temp.path().join(".local/bin");
+    fs::create_dir_all(&bin_dir).expect("create user bin directory");
+    fs::copy(env!("CARGO_BIN_EXE_rbm"), bin_dir.join("rbm")).expect("copy rbm");
+    let path = PathBuf::from(std::env::var_os("PATH").unwrap_or_default());
+    (temp, path)
+}
+
+/// Run a shell the way a user opens it after the install: its normal startup
+/// files are read, and `rbm` can only be found through the hook they carry.
+fn open_shell(program: &Path, home: &Path, path: &Path, arguments: &[&str]) -> Output {
+    let mut command = Command::new(program);
+    command.args(arguments);
+    command
+        .env("HOME", home)
+        .env("PATH", path)
+        .env_remove("ZDOTDIR")
+        .env_remove("BASH_ENV")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME");
+    command.output().expect("run shell")
+}
+
+/// Guards against a vacuous pass: the test needs `rbm` to be unreachable
+/// until a startup hook puts `~/.local/bin` on `PATH`.
+fn rbm_is_reachable_without_the_hook(path: &Path) -> bool {
+    Command::new("rbm")
+        .arg("--version")
+        .env("PATH", path)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+#[test]
+fn zsh_startup_hook_makes_completion_work_in_a_new_shell() {
+    let Some(zsh) = find_program("zsh") else {
+        eprintln!("skipped: zsh is not installed");
+        return;
+    };
+    let (temp, path) = user_sandbox();
+    if rbm_is_reachable_without_the_hook(&path) {
+        return;
+    }
+    let home = temp.path();
+    let install = install_for(home, &["zsh"], &[]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    // A new zsh reads ~/.zshenv first; the user's compinit, later in their own
+    // configuration, then finds the completion function through fpath.
+    let probe = r#"
+command -v rbm >/dev/null || { print -r -- NOT-ON-PATH; exit 9 }
+autoload -Uz compinit && compinit -u
+(( $+functions[_rbm] )) || { print -r -- NOT-ON-FPATH; exit 8 }
+_rbm
+_describe() { local name="${@: -1}"; print -r -- "${(P)name}"; }
+words=(rbm comp); CURRENT=2; _clap_dynamic_completer_rbm
+"#;
+    let output = open_shell(&zsh, home, &path, &["-c", probe]);
+
+    assert!(
+        output.status.success(),
+        "zsh probe failed: {}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    // The stub prints every candidate with its description, as zsh would show it.
+    assert!(
+        stdout(&output).starts_with("completions:"),
+        "zsh candidates were: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn fish_startup_hook_adds_path_and_completion_works_in_a_new_fish() {
+    let Some(fish) = find_program("fish") else {
+        eprintln!("skipped: fish is not installed");
+        return;
+    };
+    let (temp, path) = user_sandbox();
+    if rbm_is_reachable_without_the_hook(&path) {
+        return;
+    }
+    let home = temp.path();
+    let install = install_for(home, &["fish"], &[]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    let probe = r#"command -v rbm >/dev/null; or exit 9
+contains $HOME/.local/bin $PATH; or exit 8
+complete --do-complete="rbm comp""#;
+    let output = open_shell(&fish, home, &path, &["-c", probe]);
+
+    assert!(
+        output.status.success(),
+        "fish probe failed: {}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).starts_with("completions\t"),
+        "fish candidates were: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn bash_startup_hooks_reach_login_and_interactive_shells() {
+    let Some(bash) = find_program("bash") else {
+        eprintln!("skipped: bash is not installed");
+        return;
+    };
+    let (temp, path) = user_sandbox();
+    if rbm_is_reachable_without_the_hook(&path) {
+        return;
+    }
+    let home = temp.path();
+    let install = install_for(home, &["bash"], &[]);
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+
+    // Terminal.app and console logins open login shells, which read .profile
+    // here; desktop terminals open interactive shells, which read .bashrc.
+    for mode in [["--login", "-c"], ["-i", "-c"]] {
+        let output = open_shell(&bash, home, &path, &[mode[0], mode[1], "command -v rbm"]);
+        let found = stdout(&output);
+        assert!(
+            output.status.success(),
+            "bash {mode:?} failed: {found}{}",
+            stderr(&output)
+        );
+        // System-wide rc files may print a banner first; the answer comes last.
+        let expected = home.join(".local/bin/rbm").display().to_string();
+        assert!(
+            found.trim_end().ends_with(&expected),
+            "bash {mode:?} found: {found}"
+        );
+    }
 }

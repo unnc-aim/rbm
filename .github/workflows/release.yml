@@ -1,7 +1,7 @@
 name: Release
 
-# Publishes a GitHub Release with tarballs, .deb/.rpm/.apk/Arch packages and
-# SHA256SUMS.
+# Publishes a GitHub Release with tarballs for Linux and macOS, Linux
+# .deb/.rpm/.apk/Arch packages, and SHA256SUMS.
 #
 # - Tag push (vX.Y.Z): builds and publishes that tag.
 # - Manual run with a version: bumps Cargo.toml and Cargo.lock, commits the
@@ -90,19 +90,27 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build ${{ matrix.asset-arch }}
+    name: Build ${{ matrix.asset }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - asset-arch: x64
+          # Static Linux binaries; no particular glibc version is needed.
+          - asset: linux-x64
             target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
-          - asset-arch: arm64
+          - asset: linux-arm64
             target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
+          # Built natively on each Mac architecture.
+          - asset: macos-arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+          - asset: macos-x64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
     steps:
       # The bump commit and the tag are created by the prepare job, so the
       # workflow's own commit is already outdated here.
@@ -132,13 +140,26 @@ jobs:
             echo "SOURCE_DATE_EPOCH=$commit_time"
           } >> "$GITHUB_ENV"
 
-      - name: Stage binary, completion files and tarball
-        run: scripts/release-stage.sh ${{ matrix.target }} ${{ matrix.asset-arch }}
+      - name: Stage binary and tarball
+        run: scripts/release-stage.sh ${{ matrix.target }} ${{ matrix.asset }}
+
+      # The release binary, installed the way users do it: Apple's bash 3.2
+      # and zsh on macOS, bash-completion and zsh on Linux.
+      - name: Install fish (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fish
+
+      - name: Install fish (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fish
+
+      - name: Install as a user and complete in a new shell
+        run: scripts/verify-install.sh dist/${{ matrix.asset }}/rbm
 
       - name: Upload staged files
         uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.asset-arch }}
+          name: dist-${{ matrix.asset }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -193,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavor: [ubuntu, debian, fedora, arch, alpine]
+        flavor: [ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -241,6 +262,8 @@ jobs:
           expected=(
             "rbm-v${version}-linux-x64.tar.gz"
             "rbm-v${version}-linux-arm64.tar.gz"
+            "rbm-v${version}-macos-arm64.tar.gz"
+            "rbm-v${version}-macos-x64.tar.gz"
             "rbm_${version}-1_amd64.deb"
             "rbm_${version}-1_arm64.deb"
             "rbm-${version}-1.x86_64.rpm"
@@ -326,5 +349,7 @@ jobs:
             echo "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | bash"
             echo '```'
             echo ""
-            echo "Or download a package for your distribution from the assets below."
+            echo "The same command installs on macOS (Apple Silicon and Intel)."
+            echo ""
+            echo "Or download a package for your Linux distribution from the assets below."
           } >> "$GITHUB_STEP_SUMMARY"

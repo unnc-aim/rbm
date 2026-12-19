@@ -58,30 +58,36 @@ pub enum CompletionsCommand {
     },
     /// Install dynamic shell completion files so Tab completion works automatically
     Install {
-        /// Install only for one shell (defaults to bash, zsh, and fish)
-        #[arg(short, long, value_enum)]
-        shell: Option<CompletionShell>,
+        /// Install only for this shell; may be repeated (defaults to bash, zsh, and fish)
+        #[arg(short, long, value_enum, action = clap::ArgAction::Append)]
+        shell: Vec<CompletionShell>,
         /// Install into system-wide completion directories (default when running as root)
         #[arg(long, conflicts_with = "user")]
         system: bool,
         /// Install into the current user's completion directories
         #[arg(long, conflicts_with = "system")]
         user: bool,
+        /// Leave shell startup files alone, even where a shell needs a hook to load its completion
+        #[arg(long)]
+        no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
     },
-    /// Remove previously installed shell completion files
+    /// Remove previously installed shell completion files and startup-file hooks
     Uninstall {
-        /// Remove only for one shell (defaults to bash, zsh, and fish)
-        #[arg(short, long, value_enum)]
-        shell: Option<CompletionShell>,
+        /// Remove only for this shell; may be repeated (defaults to bash, zsh, and fish)
+        #[arg(short, long, value_enum, action = clap::ArgAction::Append)]
+        shell: Vec<CompletionShell>,
         /// Remove from system-wide completion directories (default when running as root)
         #[arg(long, conflicts_with = "user")]
         system: bool,
         /// Remove from the current user's completion directories
         #[arg(long, conflicts_with = "system")]
         user: bool,
+        /// Leave shell startup files alone and only remove the completion files
+        #[arg(long)]
+        no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
@@ -233,39 +239,55 @@ mod tests {
         assert!(matches!(
             completions(&["install", "--system", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
             CompletionsCommand::Install {
-                shell: Some(CompletionShell::Zsh),
+                shell,
                 system: true,
                 user: false,
+                no_rc: false,
                 root: Some(path),
-            } if path == Path::new("/tmp/stage")
+            } if shell == vec![CompletionShell::Zsh] && path == Path::new("/tmp/stage")
         ));
         assert!(matches!(
             completions(&["install", "--user"]).unwrap(),
             CompletionsCommand::Install {
-                shell: None,
+                shell,
                 system: false,
                 user: true,
+                no_rc: false,
                 root: None,
-            }
+            } if shell.is_empty()
         ));
         assert!(matches!(
-            completions(&["uninstall", "--user", "--root", "/tmp/stage"]).unwrap(),
+            completions(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
             CompletionsCommand::Uninstall {
-                shell: None,
+                shell,
                 system: false,
                 user: true,
+                no_rc: true,
                 root: Some(path),
-            } if path == Path::new("/tmp/stage")
+            } if shell.is_empty() && path == Path::new("/tmp/stage")
         ));
         assert!(matches!(
             completions(&["uninstall", "--system"]).unwrap(),
             CompletionsCommand::Uninstall {
-                shell: None,
+                shell,
                 system: true,
                 user: false,
+                no_rc: false,
                 root: None,
-            }
+            } if shell.is_empty()
         ));
+    }
+
+    #[test]
+    fn the_shell_option_is_repeatable_and_keeps_the_given_order() {
+        let CompletionsCommand::Install { shell, .. } =
+            completions(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
+        else {
+            panic!("install expected");
+        };
+        assert_eq!(vec![CompletionShell::Fish, CompletionShell::Bash], shell);
+        // An unknown shell is rejected rather than silently ignored.
+        assert!(completions(&["install", "--shell", "tcsh"]).is_err());
     }
 
     #[test]

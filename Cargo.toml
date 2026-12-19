@@ -16,9 +16,13 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 crossterm = "0.28"
-dirs = "6.0"
 time = { version = "0.3", features = ["local-offset"] }
 unicode-width = "0.2"
+
+# User, group and home-directory lookup through the system password database,
+# which is the same on Linux and macOS (no getent or dscl involved).
+[target.'cfg(unix)'.dependencies]
+uzers = { version = "0.12", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
