@@ -1,9 +1,9 @@
 //! Terminal styling using anstyle.
 //!
-//! Provides color methods that return ANSI-styled strings.
-//! Compatible with Cargo-style terminal status rendering.
+//! Provides color methods that return ANSI-styled strings, all drawn from the
+//! Cargo palette in [`super::style`].
 
-use anstyle::*;
+use anstyle::{Effects, Style};
 
 /// Color text formatter that returns ANSI-styled strings.
 ///
@@ -34,19 +34,19 @@ impl ColorText {
     }
 
     pub fn green_bold(&self, text: &str) -> String {
-        self.style(text, AnsiColor::Green.on_default().effects(Effects::BOLD))
+        self.style(text, super::style::HEADER)
     }
 
     pub fn yellow_bold(&self, text: &str) -> String {
-        self.style(text, AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+        self.style(text, super::style::WARN)
     }
 
     pub fn red_bold(&self, text: &str) -> String {
-        self.style(text, AnsiColor::Red.on_default().effects(Effects::BOLD))
+        self.style(text, super::style::ERROR)
     }
 
     pub fn cyan_bold(&self, text: &str) -> String {
-        self.style(text, AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+        self.style(text, super::style::LITERAL)
     }
 
     pub fn dim(&self, text: &str) -> String {

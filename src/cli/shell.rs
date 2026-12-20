@@ -146,9 +146,22 @@ impl Shell {
         }
     }
 
+    /// `help: ...`, what to do instead. Cargo prints these in plain text, so
+    /// that they stand out from the colors of the error they belong to.
     pub fn help(&self, message: impl std::fmt::Display) {
         if !self.is_quiet() {
-            self.write_human_line(format!("{}: {message}", self.human_color.cyan_bold("help")));
+            self.write_human_line(format!("help: {message}"));
+        }
+    }
+
+    /// `note: ...`, a remark that qualifies the line before it, such as what is
+    /// left to do before an installation takes effect.
+    pub fn note(&self, message: impl std::fmt::Display) {
+        if !self.is_quiet() {
+            self.write_human_line(format!(
+                "{}: {message}",
+                self.human_color.green_bold("note")
+            ));
         }
     }
 
@@ -470,7 +483,9 @@ mod tests {
             Box::new(std::io::sink()),
         );
         shell.status("Checking", "configuration");
+        shell.note("nothing to do here");
         shell.warning("something is off");
+        shell.help("try again");
         shell.error("still reported");
         assert_eq!("error: still reported\n", human.text());
     }
@@ -484,6 +499,44 @@ mod tests {
             concat!(
                 "  Installing bash completion\r\x1b[2K",
                 "warning: directory missing\n"
+            ),
+            human.text()
+        );
+    }
+
+    #[test]
+    fn status_note_warning_error_and_help_look_like_cargo() {
+        let human = SharedWriter::default();
+        let shell = Shell::with_writers(
+            ShellOptions {
+                color: ColorChoice::Always,
+                verbosity: Verbosity::Normal,
+            },
+            true,
+            true,
+            Some(80),
+            Box::new(human.clone()),
+            Box::new(std::io::sink()),
+        );
+        shell.status("Installed", "bash completion");
+        shell.note("restart bash to load it");
+        shell.warning("bash-completion is missing");
+        shell.error("cannot write there");
+        shell.help("rerun with `sudo`");
+        // The escape codes are those of `cargo --color always`.
+        assert_eq!(
+            concat!(
+                "\x1b[1m\x1b[92m   Installed\x1b[0m bash completion\n",
+                "\x1b[1m\x1b[92m",
+                "note",
+                "\x1b[0m: restart bash to load it\n",
+                "\x1b[1m\x1b[33m",
+                "warning",
+                "\x1b[0m: bash-completion is missing\n",
+                "\x1b[1m\x1b[91m",
+                "error",
+                "\x1b[0m: cannot write there\n",
+                "help: rerun with `sudo`\n",
             ),
             human.text()
         );

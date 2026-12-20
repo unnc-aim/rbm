@@ -10,7 +10,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
   if [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
     exec bash "$0" "$@"
   fi
-  echo "Error: run this script with bash (bash uninstall.sh)" >&2
+  echo "error: run this script with bash (bash uninstall.sh)" >&2
   exit 1
 fi
 set -euo pipefail
@@ -43,13 +43,23 @@ Options:
 EOF
 }
 
+# The two kinds of line Cargo prints: `error:` in bright red on a terminal,
+# and a status verb right-aligned in twelve columns in bright green.
 fail() {
-  echo "Error: $*" >&2
+  if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    printf '\033[1m\033[91m%s\033[0m: %s\n' "error" "$*" >&2
+  else
+    printf 'error: %s\n' "$*" >&2
+  fi
   exit 1
 }
 
-ok() {
-  echo "[OK] $*"
+status() {
+  if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    printf '\033[1m\033[92m%12s\033[0m %s\n' "$1" "$2"
+  else
+    printf '%12s %s\n' "$1" "$2"
+  fi
 }
 
 run() {
@@ -176,4 +186,4 @@ else
   rm -f -- "$BIN"
   rmdir "$(dirname -- "$BIN")" 2>/dev/null || true
 fi
-ok "Uninstalled rbm."
+status Removed "$BIN"

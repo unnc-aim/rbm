@@ -19,18 +19,9 @@ mod completions;
 mod context;
 mod error;
 mod shell;
+pub mod style;
 #[cfg(test)]
 mod test_support;
-
-pub mod style {
-    use anstyle::*;
-
-    pub const HEADER: Style = AnsiColor::Green.on_default().effects(Effects::BOLD);
-    pub const USAGE: Style = AnsiColor::Green.on_default().effects(Effects::BOLD);
-    pub const LITERAL: Style = AnsiColor::Cyan.on_default().effects(Effects::BOLD);
-    pub const PLACEHOLDER: Style = AnsiColor::Cyan.on_default();
-    pub const ERROR: Style = AnsiColor::Red.on_default().effects(Effects::BOLD);
-}
 
 /// `ColorText` is returned by the `Shell` accessors.
 pub use color::ColorText;

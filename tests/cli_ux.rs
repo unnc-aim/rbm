@@ -99,6 +99,14 @@ fn top_level_help_lists_subcommands_and_global_options() {
     assert!(text.contains("--color"), "stdout was: {text}");
     assert!(text.contains("--verbose"), "stdout was: {text}");
     assert!(text.contains("--quiet"), "stdout was: {text}");
+    // Cargo's page: options first, then the commands, then where to read on.
+    let options = text.find("Options:").expect("Options section");
+    let commands = text.find("Commands:").expect("Commands section");
+    assert!(options < commands, "stdout was: {text}");
+    assert!(
+        text.ends_with("See 'rbm help <command>' for more information on a specific command.\n"),
+        "stdout was: {text}"
+    );
     assert!(stderr(&output).is_empty(), "help must not write to stderr");
 }
 
@@ -190,6 +198,55 @@ fn generate_writes_only_the_registration_script_to_stdout() {
             "{shell} generate must not write status lines"
         );
     }
+}
+
+/// A stretch of text between SGR escape sequences, as a terminal shows it.
+fn painted(codes: &[&str], text: &str) -> String {
+    let mut painted = String::new();
+    for code in codes {
+        painted.push_str("\x1b[");
+        painted.push_str(code);
+        painted.push('m');
+    }
+    painted.push_str(text);
+    painted.push_str("\x1b[0m");
+    painted
+}
+
+#[test]
+fn help_and_errors_use_cargo_s_colors() {
+    // The escape codes of `cargo --color always` on a terminal.
+    let help = rbm()
+        .args(["--color", "always", "--help"])
+        .output()
+        .expect("run rbm --help");
+    let text = stdout(&help);
+    for expected in [
+        painted(&["1", "92"], "Usage:"),
+        painted(&["1", "96"], "completions"),
+        painted(&["36"], "<COMMAND>"),
+        painted(&["1", "92"], "Options:"),
+    ] {
+        assert!(
+            text.contains(&expected),
+            "{expected:?} missing from:\n{text:?}"
+        );
+    }
+
+    let rejected = rbm()
+        .args(["--color", "always", "completions", "generate", "--bogus"])
+        .output()
+        .expect("run rbm with an unknown flag");
+    let text = stderr(&rejected);
+    assert!(
+        text.contains(&format!(
+            "{} unexpected argument '{}' found",
+            painted(&["1", "91"], "error:"),
+            painted(&["1", "33"], "--bogus")
+        )),
+        "{text:?}"
+    );
+    assert!(text.contains(&painted(&["1", "96"], "tip:")), "{text:?}");
 }
 
 #[test]
@@ -449,9 +506,29 @@ fn system_install_without_root_is_rejected_with_guidance() {
 
     assert_eq!(Some(101), output.status.code());
     assert!(output.stdout.is_empty());
+    // Cargo's shape: the failure, a blank line, then plain `help: ...`.
     let text = stderr(&output);
-    assert!(text.contains("requires root"), "stderr was: {text}");
-    assert!(text.contains("sudo"), "stderr was: {text}");
+    assert_eq!(
+        1,
+        text.lines()
+            .filter(|line| line.starts_with("error:"))
+            .count(),
+        "stderr was: {text}"
+    );
+    assert!(
+        text.contains("error: writing ") && text.contains("\n\nhelp: rerun with sudo"),
+        "stderr was: {text}"
+    );
+
+    let colored = rbm()
+        .args(["--color", "always", "completions", "install", "--system"])
+        .output()
+        .expect("run rbm with color");
+    assert!(
+        stderr(&colored).contains(&format!("{}: writing ", painted(&["1", "91"], "error"))),
+        "stderr was: {}",
+        stderr(&colored)
+    );
 }
 
 /// Run a command with a private home so that no real startup file is touched.

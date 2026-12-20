@@ -145,6 +145,7 @@ bash, such as a build of Apple's bash 3.2.
 | -------------------------------- | ------------------------------------------------------- |
 | `src/cli/args.rs`                | Command-line definition and parsing                     |
 | `src/cli/shell.rs`               | Cargo-style terminal output boundary                    |
+| `src/cli/style.rs`               | Cargo's terminal palette                                |
 | `src/cli/error.rs`               | Errors and exit codes                                   |
 | `src/cli/completions/mod.rs`     | Embedded dynamic completion, install and uninstall      |
 | `src/cli/completions/paths.rs`   | Where each shell looks for completion files             |
@@ -160,7 +161,9 @@ bash, such as a build of Apple's bash 3.2.
 
 Add a variant to `Commands` in `src/cli/args.rs` and a branch to `dispatch` in
 `src/cli/mod.rs`, then write the command in its own module and use the `Shell`
-for output: status and diagnostics go to stderr, results go to stdout.
+for output: status and diagnostics go to stderr, results go to stdout. Report
+progress with `status`, remarks with `note`, and failures through `CliError`,
+which takes a `help` line whenever there is something to do instead.
 
 Dynamic values, such as service names read from the workspace configuration, are
 completed by attaching a custom completer to the argument:

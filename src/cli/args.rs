@@ -14,6 +14,7 @@ use super::{LONG_VERSION, VERSION};
     version = VERSION,
     long_version = std::sync::LazyLock::force(&LONG_VERSION).as_str(),
     long_about = None,
+    after_help = "See 'rbm help <command>' for more information on a specific command.",
     arg_required_else_help = true
 )]
 pub struct Cli {
@@ -134,15 +135,40 @@ pub fn command() -> Command {
     command_with_color(clap::ColorChoice::Auto)
 }
 
-fn command_with_color(color: clap::ColorChoice) -> Command {
-    Cli::command().color(color).styles(
-        clap::builder::styling::Styles::styled()
-            .header(super::style::HEADER)
-            .usage(super::style::USAGE)
-            .literal(super::style::LITERAL)
-            .placeholder(super::style::PLACEHOLDER)
-            .error(super::style::ERROR),
+/// The sections of the main help page in Cargo's order: options before
+/// commands. Subcommands keep clap's default page.
+fn top_level_help(color: clap::ColorChoice) -> String {
+    // clap's template language cannot style a title of its own, so the heading
+    // is styled here; clap drops the escapes when color is off.
+    let heading = if color == clap::ColorChoice::Never {
+        String::new()
+    } else {
+        format!("{}", super::style::HEADER.render())
+    };
+    let reset = if color == clap::ColorChoice::Never {
+        String::new()
+    } else {
+        format!("{}", super::style::HEADER.render_reset())
+    };
+    format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
     )
+}
+
+fn command_with_color(color: clap::ColorChoice) -> Command {
+    Cli::command()
+        .color(color)
+        .help_template(top_level_help(color))
+        .styles(
+            clap::builder::styling::Styles::styled()
+                .header(super::style::HEADER)
+                .usage(super::style::USAGE)
+                .literal(super::style::LITERAL)
+                .placeholder(super::style::PLACEHOLDER)
+                .error(super::style::ERROR)
+                .valid(super::style::VALID)
+                .invalid(super::style::INVALID),
+        )
 }
 
 fn clap_color_choice(args: &[OsString]) -> clap::ColorChoice {

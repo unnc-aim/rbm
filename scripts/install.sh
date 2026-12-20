@@ -11,7 +11,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
   if [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
     exec bash "$0" "$@"
   fi
-  echo "Error: run the installer with bash (bash install.sh, or curl ... | bash)" >&2
+  echo "error: run the installer with bash (bash install.sh, or curl ... | bash)" >&2
   exit 1
 fi
 set -euo pipefail
@@ -79,13 +79,27 @@ Environment:
 EOF
 }
 
-fail() {
-  echo "Error: $*" >&2
-  exit 1
+# The two kinds of line Cargo prints: a status verb, right-aligned in twelve
+# columns and bright green on a terminal, and `error:` in bright red.
+status() {
+  if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    printf '\033[1m\033[92m%12s\033[0m %s\n' "$1" "$2"
+  else
+    printf '%12s %s\n' "$1" "$2"
+  fi
 }
 
 ok() {
-  $DRY_RUN || echo "[OK] $*"
+  $DRY_RUN || status "$@"
+}
+
+fail() {
+  if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    printf '\033[1m\033[91m%s\033[0m: %s\n' "error" "$*" >&2
+  else
+    printf 'error: %s\n' "$*" >&2
+  fi
+  exit 1
 }
 
 run() {
@@ -251,7 +265,7 @@ bootstrap_online() {
 
   local tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
   local tag asset archive checksums expected
-  echo "No local release package found; downloading rbm for $OS/$ARCH ..."
+  status Downloading "rbm for $OS/$ARCH; no release package was found next to this script"
   if [[ -n "$VERSION" ]]; then
     tag="$VERSION"
   else
@@ -271,7 +285,7 @@ bootstrap_online() {
   [[ -n "$expected" ]] || fail "SHA256SUMS does not list $asset"
   [[ "$(sha256_of "$archive")" == "$expected" ]] ||
     fail "the downloaded archive failed SHA-256 verification"
-  ok "Verified $asset."
+  ok Verified "$asset"
 
   mkdir -p -- "$BOOTSTRAP_DIR/release"
   tar -xzf "$archive" -C "$BOOTSTRAP_DIR/release"
@@ -362,7 +376,7 @@ install_binary() {
       install -m 0755 "$SOURCE_BIN" "$BIN_PATH"
     fi
   fi
-  ok "Installed $PACKAGE_VERSION to $BIN_PATH."
+  ok Installed "$PACKAGE_VERSION to $BIN_PATH"
 }
 
 # rbm knows where each shell looks for completion files on this system and
@@ -406,9 +420,7 @@ print_plan() {
 }
 
 run_wizard() {
-  echo "=== rbm installer ==="
-  echo "Version: $PACKAGE_VERSION"
-  echo "System:  $OS/$ARCH"
+  echo "$PACKAGE_VERSION installer for $OS/$ARCH"
   echo
   if ! can_prompt; then
     [[ -n "$SCOPE" ]] || SCOPE="system"
@@ -447,7 +459,6 @@ run_wizard() {
 
 print_next_steps() {
   echo
-  echo "=== Installation complete ==="
   echo "Binary:      $BIN_PATH"
   echo "Verify:      rbm --version"
   if ! $INSTALL_COMPLETIONS; then
@@ -559,9 +570,9 @@ resolve_paths
 
 echo
 if $DRY_RUN; then
-  echo "=== Dry run: nothing was changed ==="
+  echo "Dry run: nothing was changed"
 else
-  echo "Installing rbm ..."
+  status Installing "$PACKAGE_VERSION"
 fi
 install_binary
 if $INSTALL_COMPLETIONS; then

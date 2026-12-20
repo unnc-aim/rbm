@@ -380,16 +380,19 @@ fn write_failure(target: &InstallTarget, path: &Path, error: io::Error) -> CliEr
     if target.scope == InstallScope::System && target.root.is_none() {
         match error.kind() {
             io::ErrorKind::PermissionDenied => {
-                return CliError::failure(format!(
-                    "writing {} was denied; installing system-wide completions requires root, rerun with sudo or use --user",
-                    path.display()
-                ));
+                return CliError::with_help(
+                    format!(
+                        "writing {} was denied; installing system-wide completions requires root",
+                        path.display()
+                    ),
+                    "rerun with sudo, or install for the current user only: `rbm completions install --user`",
+                );
             }
             io::ErrorKind::ReadOnlyFilesystem => {
-                return CliError::failure(format!(
-                    "{} is on a read-only filesystem, as on immutable distributions; install with --user instead",
-                    path.display()
-                ));
+                return CliError::with_help(
+                    format!("{} is on a read-only filesystem", path.display()),
+                    "immutable distributions such as NixOS and Fedora Silverblue keep /usr read-only; install with `--user` instead",
+                );
             }
             _ => {}
         }
@@ -412,9 +415,9 @@ fn activation_hint(
         // bash-completion loads a new file on the next Tab.
         CompletionShell::Bash => {
             if !target.environment.bash_completion {
-                shell.help(
-                    "Tab completion in bash needs the bash-completion package \
-                     (on macOS: brew install bash-completion@2)",
+                shell.note(
+                    "bash completion needs the bash-completion package \
+                     (on macOS: `brew install bash-completion@2`)",
                 );
             }
         }
@@ -431,7 +434,7 @@ fn activation_hint(
             {
                 // A shell that is not installed yet finds the file by itself.
                 if target.environment.installed.contains(&shell_kind) {
-                    shell.help(format!(
+                    shell.note(format!(
                         "restart {} to load the new completion file",
                         shell_kind.as_str()
                     ));
@@ -439,17 +442,17 @@ fn activation_hint(
             } else if !hooked {
                 if target.environment.installed.contains(&shell_kind) {
                     // Installed, but not among the configured shells.
-                    shell.help(format!(
-                        "{} does not look in {} by default; rerun with --shell {} to add a startup-file hook",
+                    shell.note(format!(
+                        "{} does not look in {} by default; rerun with `--shell {}` to add a startup-file hook",
                         shell_kind.as_str(),
                         directory.display(),
                         shell_kind.as_str()
                     ));
                 } else if shell_kind == CompletionShell::Zsh {
                     // The file is in place for later; only the hook is missing.
-                    shell.help(
+                    shell.note(
                         "zsh is not installed here; after installing it, rerun \
-                         'rbm completions install' to add its startup-file hook",
+                         `rbm completions install` to add its startup-file hook",
                     );
                 }
             }
@@ -488,7 +491,7 @@ fn install_hooks(
                 );
             }
         }
-        shell.help(format!(
+        shell.note(format!(
             "open a new {} to load the startup file changes",
             shell_kind.as_str()
         ));
@@ -696,7 +699,7 @@ mod tests {
         assert!(script.contains("RBM_COMPLETE=\"bash\""));
         assert!(human.text().contains("Installed bash completion"));
         assert!(
-            !human.text().contains("help:"),
+            !human.text().contains("note:"),
             "a staged file activates nothing, so there is no advice:\n{}",
             human.text()
         );
@@ -857,7 +860,7 @@ mod tests {
         assert!(
             human
                 .text()
-                .contains("rerun with --shell zsh to add a startup-file hook"),
+                .contains("rerun with `--shell zsh` to add a startup-file hook"),
             "{}",
             human.text()
         );
