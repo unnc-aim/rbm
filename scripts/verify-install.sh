@@ -89,7 +89,9 @@ for target in bash zsh fish; do
   echo "ok: $target"
 
   echo "=== $target: uninstall.sh"
-  HOME="$home" "$INSTALL_BASH" "$release/uninstall.sh" --yes >/dev/null 2>&1
+  # The scope it was installed with: without it, uninstall.sh would go for a
+  # system-wide rbm of this machine before the one in the private home.
+  HOME="$home" "$INSTALL_BASH" "$release/uninstall.sh" --user --yes >/dev/null 2>&1
   [[ ! -e "$home/.local/bin/rbm" ]] || fail "uninstall.sh left the binary behind"
   leftovers="$(find "$home" -name '*rbm*' -not -path "$home/.local" 2>/dev/null)"
   [[ -z "$leftovers" ]] || fail "uninstall.sh left files behind: $leftovers"
