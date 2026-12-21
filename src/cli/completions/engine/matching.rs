@@ -116,7 +116,7 @@ where
     if typed.is_empty() || matches.iter().any(|(matched, _)| in_sight(matched)) {
         matches.retain(|(matched, _)| in_sight(matched));
     }
-    matches.sort_by(|(left, _), (right, _)| left.cmp(right));
+    matches.sort_by_key(|(matched, _)| *matched);
     matches
         .into_iter()
         .map(|(_, candidate)| candidate)
