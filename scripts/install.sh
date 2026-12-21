@@ -212,6 +212,8 @@ resolve_latest_release_tag() {
 
   final_url="${final_url%/}"
   case "$final_url" in
+    # Without a release, the index answers with its list of releases.
+    "${RELEASES_URL%/}") fail "no rbm release has been published at $RELEASES_URL yet" ;;
     "$RELEASES_URL/tag/"*) ;;
     *) fail "the release index returned an unexpected latest-release URI: $final_url" ;;
   esac
