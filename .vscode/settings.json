@@ -65,6 +65,7 @@
     "rsplit",
     "runuser",
     "rustc",
+    "RUSTDOCFLAGS",
     "saphyr",
     "serde",
     "shellcheck",

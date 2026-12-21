@@ -213,7 +213,10 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
         .output()
         .unwrap();
     assert_eq!(
-        "driver.service\n--------------------------------------------------------\nbringup.service\n",
+        concat!(
+            "driver.service\n--------------------------------------------------------\n",
+            "bringup.service\n"
+        ),
         stdout(&inside)
     );
     // Completing a service name reaches the submodule from the top too.

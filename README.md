@@ -145,7 +145,7 @@ their own, the way a Git repository has submodules.
 - From inside one of them, the same command acts on that workspace alone, and on what it registers.
 - Either way, a service of any of them can be named: `rbm restart driver-node` works from both directories.
 - `rbm status` and `rbm list` show the own services first, then the rest of the family after a divider, those of the files above included, registered or not.
-- A registered directory without a readable `rbm.toml` is skipped with a note.
+- A registered directory that is not there, or whose `rbm.toml` cannot be read, is only warned about: the command goes on with the workspaces that are.
 - `rbm init` inside a workspace asks whether to register the new file in the one above; `--force` answers yes.
 
 ## Commands
@@ -468,6 +468,7 @@ cargo build
 cargo test                # unit and integration tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items   # links in the docs
 shellcheck scripts/*.sh
 ```
 
@@ -482,9 +483,9 @@ bash, such as a build of Apple's bash 3.2.
 
 ### Layout
 
-The layout follows `mmr`: the terminal boundary at the top of `cli/`, then one
-directory per group of commands, with a `mod.rs` that dispatches and one file
-per command.
+A directory is one part of the program, named by what it does: its `mod.rs`
+lists what is inside and holds what the modules share, and a directory that
+outgrows a handful of files is split again by role.
 
 ```text
 src/
@@ -492,35 +493,41 @@ src/
 ├── lib.rs
 └── cli/
     ├── mod.rs                   run, and dispatch to a group
-    ├── args.rs                  the command line
     ├── color.rs, shell.rs, style.rs, context.rs, error.rs   what Cargo's output looks like
     ├── test_support.rs
+    ├── args/                    the command line
     ├── completions/             the dynamic completion
     │   ├── mod.rs               run
-    │   ├── engine.rs            answers a request
-    │   ├── matching.rs          loose matches, ranked
-    │   ├── values.rs            the services of the nearest rbm.toml
-    │   ├── scripts.rs           what the shells load
-    │   ├── install.rs           where the files go, and the startup hooks
-    │   ├── paths.rs, startup.rs
-    │   └── *_tests.rs
+    │   ├── engine/              answers a request
+    │   │   ├── matching.rs      loose matches, ranked
+    │   │   ├── scripts.rs       what the shells load
+    │   │   └── values.rs        the services of the nearest rbm.toml
+    │   └── install/             where the files go, and the startup hooks
+    │       ├── paths/           the directories each shell searches
+    │       └── startup/         the block rbm keeps in a startup file
     └── ros/                     the service commands
-        ├── mod.rs               run, and what the commands share
-        ├── init.rs, add.rs, set.rs
-        ├── install.rs, apply.rs, update.rs, uninstall.rs
-        ├── lifecycle.rs         start, stop, restart, enable, disable
-        ├── status.rs, logs.rs, list.rs, prune.rs
-        ├── config.rs            rbm.toml, and the nearest one
-        ├── unit.rs, registry.rs the unit files, and finding them again
-        ├── deploy.rs, systemd.rs
-        ├── prompt.rs, diff.rs
-        ├── distro.rs, introspect.rs
-        ├── edit.rs, legacy.rs
-        └── *_tests.rs
+        ├── mod.rs               run
+        ├── commands/            one file per command, and what they share
+        │   ├── mod.rs           dispatch; which file a command works on; how it gets to root
+        │   ├── init/            with legacy.rs, for the file of the earlier tool
+        │   ├── add.rs           the wizard over the packages of a workspace
+        │   ├── units.rs         install, apply, update, uninstall, prune
+        │   ├── lifecycle.rs     start, stop, restart, enable, disable
+        │   ├── status.rs, logs.rs, list.rs
+        │   └── set/
+        ├── config/              rbm.toml: what it says, the nearest one, and editing it in place
+        ├── deploy/              the unit files, and systemd brought in line with them
+        │   ├── mod.rs           install, apply, update, uninstall and prune, step by step
+        │   ├── unit.rs          a service as a unit file
+        │   ├── registry.rs      which units on the machine are rbm's
+        │   └── systemd.rs       the calls to systemctl and journalctl
+        ├── inspect/             distro.rs, the ROS installations; introspect.rs, the packages
+        └── terminal/            prompt.rs asks on the terminal; diff.rs shows what changed
 ```
 
-A test module stays inside its file while it is short, and moves next to it as
-`<name>_tests.rs` once it is long. The integration tests under `tests/` are one
+Tests sit at the end of the file they test while they are short. Past about 200
+lines, or when the module is a directory, they move beside the code as
+`tests.rs` next to its `mod.rs`. The integration tests under `tests/` are one
 file per subject, with what they share in `tests/support/`.
 
 | Path                             | Purpose                                                 |
@@ -536,14 +543,16 @@ file per subject, with what they share in `tests/support/`.
 
 ### Adding a command
 
-Add a variant to `Commands` in `src/cli/args.rs` and a branch to the dispatch
-in `src/cli/ros/mod.rs`, then write the command in its own file and use the
-`Shell` for output: status and diagnostics go to stderr, results go to stdout.
-Report progress with `status`, remarks with `note`, and failures through
-`CliError`, which takes a `help` line whenever there is something to do
-instead. `Scope` goes on every command that works on a file, and `Switches` on
-the ones that ask or change something, so that each help page lists only what
-the command takes.
+Add a variant to `Commands` in `src/cli/args/mod.rs` and a branch to the
+dispatch in `src/cli/ros/commands/mod.rs`, then write the command in a file of
+its own under `src/cli/ros/commands/`. A command reads its arguments and
+reports; what it does belongs next to what the others do, in `config/`,
+`deploy/`, `inspect/` or `terminal/`. Use the `Shell` for output: status and
+diagnostics go to stderr, results go to stdout. Report progress with `status`,
+remarks with `note`, and failures through `CliError`, which takes a `help` line
+whenever there is something to do instead. `Scope` goes on every command that
+works on a file, and `Switches` on the ones that ask or change something, so
+that each help page lists only what the command takes.
 
 Dynamic values, such as service names read from the workspace configuration, are
 completed by attaching a custom completer to the argument:

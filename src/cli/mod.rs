@@ -1,3 +1,14 @@
+mod args;
+mod color;
+mod completions;
+mod context;
+mod error;
+mod ros;
+mod shell;
+pub mod style;
+#[cfg(test)]
+mod test_support;
+
 use std::sync::LazyLock;
 
 use args::{Cli, Commands};
@@ -12,17 +23,6 @@ pub const VERSION: &str = match option_env!("RBM_RELEASE_VERSION") {
 };
 
 static LONG_VERSION: LazyLock<String> = LazyLock::new(format_version);
-
-mod args;
-mod color;
-mod completions;
-mod context;
-mod error;
-mod ros;
-mod shell;
-pub mod style;
-#[cfg(test)]
-mod test_support;
 
 /// `ColorText` is returned by the `Shell` accessors.
 pub use color::ColorText;

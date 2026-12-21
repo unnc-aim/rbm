@@ -6,13 +6,13 @@
 //! take effect without regenerating any file: the services of the nearest
 //! `rbm.toml` among them, matched loosely and ranked best first.
 //!
-//! - [`engine`] answers a request, as [`values`] reads the workspace and
-//!   [`matching`] ranks what was typed.
-//! - [`scripts`] holds what the shells load.
-//! - [`install`] puts those files where each shell looks, which [`paths`]
-//!   knows, and adds the startup-file hook some shells need, which
-//!   [`startup`] writes. Both work the same on Linux distributions and on
-//!   macOS.
+//! - [`engine`] answers a request, as [`engine::values`] reads the workspace
+//!   and [`engine::matching`] ranks what was typed.
+//! - [`engine::scripts`] holds what the shells load.
+//! - [`install`] puts those files where each shell looks, which
+//!   [`install::paths`] knows, and adds the startup-file hook some shells need,
+//!   which [`install::startup`] writes. Both work the same on Linux
+//!   distributions and on macOS.
 //!
 //! Dynamic values are completed by attaching a custom completer to an argument.
 //! This example is compiled by `cargo test`, so it cannot drift from the
@@ -42,17 +42,13 @@
 //! assert_eq!(1, complete_services("vi".as_ref()).len());
 //! ```
 
-mod engine;
+pub(crate) mod engine;
 mod install;
-pub(crate) mod matching;
-mod paths;
-mod scripts;
-mod startup;
-pub(crate) mod values;
 
+pub(crate) use engine::values::service_completer;
 pub use engine::{config_file_completer, handle_complete_env};
-pub(crate) use paths::Environment;
-pub(crate) use startup::{Account, current_account, is_root};
+pub(crate) use install::paths::Environment;
+pub(crate) use install::startup::{Account, current_account, is_root};
 
 use super::args::CompletionsCommand;
 use super::error::CliResult;
@@ -61,7 +57,7 @@ use super::shell::Shell;
 pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
     match command {
         CompletionsCommand::Generate { shell: target } => {
-            shell.result_raw(&scripts::generate_registration(*target)?);
+            shell.result_raw(&engine::scripts::generate_registration(*target)?);
             Ok(())
         }
         CompletionsCommand::Install {

@@ -1,0 +1,445 @@
+//! Putting the registration scripts where each shell looks for them, and
+//! writing the startup-file hooks some shells need to get there: [`paths`]
+//! knows where each shell looks, and [`startup`] writes the hooks.
+
+pub(super) mod paths;
+pub(super) mod startup;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+
+use crate::cli::args::CompletionShell;
+use crate::cli::completions::{Account, Environment};
+use crate::cli::error::{CliError, CliResult};
+use crate::cli::shell::{Shell, StatusStyle};
+
+use super::engine::scripts::generate_registration;
+use paths::InstallScope;
+use startup::{Hook, Removal, StartupFile};
+
+/// `rbm completions install`: the scripts written for the shells selected,
+/// then the startup-file hooks.
+pub(super) fn install_command(
+    scope: InstallScope,
+    root: Option<PathBuf>,
+    shells: &[CompletionShell],
+    no_rc: bool,
+    shell: &Shell,
+) -> CliResult<()> {
+    let target = InstallTarget::resolve(scope, root)?;
+    let hooks = hook_shells(&target, shells, no_rc);
+    for shell_kind in selected_or_all(shells) {
+        install(&target, shell_kind, hooks.contains(&shell_kind), shell)?;
+    }
+    install_hooks(&target, &hooks, shell)
+}
+
+/// `rbm completions uninstall`.
+pub(super) fn uninstall_command(
+    scope: InstallScope,
+    root: Option<PathBuf>,
+    shells: &[CompletionShell],
+    no_rc: bool,
+    shell: &Shell,
+) -> CliResult<()> {
+    let target = InstallTarget::resolve(scope, root)?;
+    for shell_kind in selected_or_all(shells) {
+        uninstall(&target, shell_kind, shell)?;
+    }
+    if !no_rc {
+        uninstall_hooks(&target, shells, shell)?;
+    }
+    Ok(())
+}
+
+/// Everything an install or uninstall needs to know about the machine.
+#[derive(Debug, Clone)]
+pub(super) struct InstallTarget {
+    scope: InstallScope,
+    /// Staging root prepended to every absolute path (DESTDIR-style packaging
+    /// and tests). A staged tree is never anyone's home, so startup files are
+    /// left alone and no ownership is changed.
+    root: Option<PathBuf>,
+    account: Account,
+    environment: Environment,
+}
+
+impl InstallTarget {
+    fn new(
+        scope: InstallScope,
+        root: Option<PathBuf>,
+        account: Account,
+        environment: Environment,
+    ) -> Self {
+        Self {
+            scope,
+            root,
+            account,
+            environment,
+        }
+    }
+
+    /// Look at the machine: who is installing, which shells are there, and
+    /// where those shells look for completion files.
+    pub(super) fn resolve(scope: InstallScope, root: Option<PathBuf>) -> CliResult<Self> {
+        let account = startup::current_account()?;
+        let environment = Environment::probe(&account.login_shell);
+        Ok(Self::new(scope, root, account, environment))
+    }
+
+    /// The absolute path, translated into the staging root when there is one.
+    fn staged(&self, path: &Path) -> PathBuf {
+        let Some(root) = &self.root else {
+            return path.to_path_buf();
+        };
+        root.join(path.strip_prefix("/").unwrap_or(path))
+    }
+
+    /// Who files inside the user's home must belong to: the user, when root
+    /// is acting for them through sudo.
+    fn home_owner(&self) -> Option<startup::Owner> {
+        if self.root.is_some() {
+            None
+        } else {
+            self.account.owner
+        }
+    }
+
+    /// Who a completion file must belong to. In the system layout that is
+    /// root, whoever asked for the install: a system-wide file owned by an
+    /// ordinary user would let them put code into every other user's shell.
+    fn completion_owner(&self) -> Option<startup::Owner> {
+        if self.scope == InstallScope::System {
+            None
+        } else {
+            self.home_owner()
+        }
+    }
+
+    /// Directories that may hold the completion file of `shell`, preferred first.
+    fn completion_directories(&self, shell: CompletionShell) -> Vec<PathBuf> {
+        match self.scope {
+            InstallScope::System => paths::system_completion_directories(shell, &self.environment),
+            InstallScope::User => paths::user_completion_directories(
+                shell,
+                &self.account.home,
+                self.account.data_home.as_deref(),
+                self.account.config_home.as_deref(),
+            ),
+        }
+    }
+
+    fn completion_path(&self, shell: CompletionShell) -> PathBuf {
+        self.completion_directories(shell)[0].join(paths::file_name(shell))
+    }
+
+    /// The startup-file hooks an install of this scope needs for `shell`.
+    fn hooks(&self, shell: CompletionShell) -> Vec<Hook> {
+        let home = &self.account.home;
+        match self.scope {
+            // The binary sits in ~/.local/bin, which is on PATH on few systems,
+            // and the completion file is in a directory no zsh scans by default.
+            InstallScope::User => {
+                let mut hooks = vec![Hook::path(shell, &home.join(paths::USER_BIN_DIR), home)];
+                if shell == CompletionShell::Bash {
+                    hooks.push(Hook::bash_completion_loader());
+                }
+                if shell == CompletionShell::Zsh {
+                    hooks.push(Hook::zsh_fpath(
+                        &paths::zsh_completion_directory(
+                            self.scope,
+                            home,
+                            self.account.data_home.as_deref(),
+                        ),
+                        home,
+                    ));
+                }
+                hooks
+            }
+            // /usr/local/bin is on PATH everywhere; the completion files are on
+            // every default search path, except zsh's when zsh was built with
+            // another site directory, as Homebrew does.
+            InstallScope::System => {
+                let directory = paths::zsh_completion_directory(InstallScope::System, home, None);
+                if shell == CompletionShell::Zsh
+                    && !self.environment.searches_by_default(shell, &directory)
+                {
+                    vec![Hook::zsh_fpath(&directory, home)]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn startup_files(&self, shell: CompletionShell, every_file: bool) -> Vec<StartupFile> {
+        let files = if every_file {
+            startup::every_startup_file(shell, &self.account.home)
+        } else {
+            startup::startup_files(shell, &self.account.home)
+        };
+        files
+            .into_iter()
+            .map(|path| StartupFile::new(self.staged(&path), self.home_owner()))
+            .collect()
+    }
+}
+
+fn selected_or_all(selected: &[CompletionShell]) -> Vec<CompletionShell> {
+    if selected.is_empty() {
+        CompletionShell::ALL.to_vec()
+    } else {
+        selected.to_vec()
+    }
+}
+
+/// The shells whose startup files get a hook: those that were selected, or,
+/// when none was, those that are installed. Only shells that need one are
+/// listed, and never for a staged tree or with `--no-rc`.
+pub(super) fn hook_shells(
+    target: &InstallTarget,
+    selected: &[CompletionShell],
+    no_rc: bool,
+) -> Vec<CompletionShell> {
+    if no_rc || target.root.is_some() {
+        return Vec::new();
+    }
+    let shells = if selected.is_empty() {
+        target.environment.installed.clone()
+    } else {
+        selected.to_vec()
+    };
+    shells
+        .into_iter()
+        .filter(|shell| !target.hooks(*shell).is_empty())
+        .collect()
+}
+
+pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {
+    if global {
+        return InstallScope::System;
+    }
+    if user {
+        return InstallScope::User;
+    }
+    if startup::is_root() {
+        InstallScope::System
+    } else {
+        InstallScope::User
+    }
+}
+
+/// `hooked` says whether a startup-file hook for the same shell is about to be
+/// written, which is what makes the file reachable when its directory is not
+/// on a default search path.
+pub(super) fn install(
+    target: &InstallTarget,
+    shell_kind: CompletionShell,
+    hooked: bool,
+    shell: &Shell,
+) -> CliResult<()> {
+    let destination = target.staged(&target.completion_path(shell_kind));
+    let script = generate_registration(shell_kind)?;
+    startup::write_text(&destination, &script, target.completion_owner())
+        .map_err(|error| write_failure(target, &destination, error))?;
+    shell.status(
+        "Installed",
+        format!(
+            "{} completion {}",
+            shell_kind.as_str(),
+            destination.display()
+        ),
+    );
+    activation_hint(target, shell_kind, hooked, shell);
+    Ok(())
+}
+
+pub(super) fn uninstall(
+    target: &InstallTarget,
+    shell_kind: CompletionShell,
+    shell: &Shell,
+) -> CliResult<()> {
+    let file_name = paths::file_name(shell_kind);
+    let mut removed = false;
+    for directory in target.completion_directories(shell_kind) {
+        let path = target.staged(&directory.join(file_name));
+        if !path.exists() {
+            continue;
+        }
+        fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))?;
+        shell.status(
+            "Removed",
+            format!("{} completion {}", shell_kind.as_str(), path.display()),
+        );
+        removed = true;
+    }
+    if !removed {
+        shell.status_with_style(
+            "Skipped",
+            format!("{} completion is not installed", shell_kind.as_str()),
+            StatusStyle::Muted,
+        );
+    }
+    Ok(())
+}
+
+/// A refused write in the system directories is a privilege problem almost
+/// always; say so, and what to do about it.
+fn write_failure(target: &InstallTarget, path: &Path, error: io::Error) -> CliError {
+    if target.scope == InstallScope::System && target.root.is_none() {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied => {
+                return CliError::with_help(
+                    format!(
+                        "writing {} was denied; installing system-wide completions requires root",
+                        path.display()
+                    ),
+                    "rerun with sudo, or install for the current user only: `rbm completions install --user`",
+                );
+            }
+            io::ErrorKind::ReadOnlyFilesystem => {
+                return CliError::with_help(
+                    format!("{} is on a read-only filesystem", path.display()),
+                    "immutable distributions such as NixOS and Fedora Silverblue keep /usr read-only; install with `--user` instead",
+                );
+            }
+            _ => {}
+        }
+    }
+    CliError::from(anyhow::Error::new(error).context(format!("failed to write {}", path.display())))
+}
+
+/// Tell the user what is left to do before the new file is in use. A staged
+/// file activates nothing, so it gets no advice.
+fn activation_hint(
+    target: &InstallTarget,
+    shell_kind: CompletionShell,
+    hooked: bool,
+    shell: &Shell,
+) {
+    if target.root.is_some() {
+        return;
+    }
+    match shell_kind {
+        // bash-completion loads a new file on the next Tab.
+        CompletionShell::Bash => {
+            if !target.environment.bash_completion {
+                shell.note(
+                    "bash completion needs the bash-completion package \
+                     (on macOS: `brew install bash-completion@2`)",
+                );
+            }
+        }
+        // zsh and fish read their completion directories at startup.
+        CompletionShell::Zsh | CompletionShell::Fish => {
+            let directory = target.completion_directories(shell_kind).remove(0);
+            // A user-scope zsh file is on no default fpath, whatever zsh reports.
+            let may_be_on_a_default_path =
+                target.scope == InstallScope::System || shell_kind == CompletionShell::Fish;
+            if may_be_on_a_default_path
+                && target
+                    .environment
+                    .searches_by_default(shell_kind, &directory)
+            {
+                // A shell that is not installed yet finds the file by itself.
+                if target.environment.installed.contains(&shell_kind) {
+                    shell.note(format!(
+                        "restart {} to load the new completion file",
+                        shell_kind.as_str()
+                    ));
+                }
+            } else if !hooked {
+                if target.environment.installed.contains(&shell_kind) {
+                    // Installed, but not among the configured shells.
+                    shell.note(format!(
+                        "{} does not look in {} by default; rerun with `--shell {}` to add a startup-file hook",
+                        shell_kind.as_str(),
+                        directory.display(),
+                        shell_kind.as_str()
+                    ));
+                } else if shell_kind == CompletionShell::Zsh {
+                    // The file is in place for later; only the hook is missing.
+                    shell.note(
+                        "zsh is not installed here; after installing it, rerun \
+                         `rbm completions install` to add its startup-file hook",
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Write the startup-file hooks for `shells`, which come from `hook_shells`.
+pub(super) fn install_hooks(
+    target: &InstallTarget,
+    shells: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    if target.root.is_some() {
+        return Ok(());
+    }
+    for shell_kind in shells {
+        let hooks = target.hooks(*shell_kind);
+        let effects = hooks
+            .iter()
+            .map(|hook| hook.effect)
+            .collect::<Vec<_>>()
+            .join(", ");
+        for file in target.startup_files(*shell_kind, false) {
+            let changed = file
+                .upsert(&hooks)
+                .with_context(|| format!("failed to update {}", file.path().display()))?;
+            if changed {
+                shell.status(
+                    "Updated",
+                    format!(
+                        "{} ({}: {effects})",
+                        file.path().display(),
+                        shell_kind.as_str()
+                    ),
+                );
+            }
+        }
+        shell.note(format!(
+            "open a new {} to load the startup file changes",
+            shell_kind.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// Startup files of every shell are cleaned, installed or not: the shell may
+/// have been removed since the block was written.
+pub(super) fn uninstall_hooks(
+    target: &InstallTarget,
+    selected: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    if target.root.is_some() {
+        return Ok(());
+    }
+    for shell_kind in selected_or_all(selected) {
+        for file in target.startup_files(shell_kind, true) {
+            let path = file.path().display();
+            match file
+                .remove()
+                .with_context(|| format!("failed to update {path}"))?
+            {
+                Removal::NotFound => {}
+                Removal::Updated => {
+                    shell.status("Removed", format!("the rbm block from {path}"));
+                }
+                Removal::Deleted => {
+                    shell.status("Removed", format!("{path}, which only held the rbm block"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
