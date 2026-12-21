@@ -57,7 +57,7 @@ pub fn body(unit: &Unit) -> String {
     text.push_str(&format!(
         "ExecStart={} -lc {}\n",
         unit.shell.display(),
-        shell_argument(&unit.setup, &unit.command)
+        shell_arguments(&unit.setup, &unit.command)
     ));
     for line in &unit.options {
         text.push_str(line);
@@ -151,42 +151,58 @@ fn assignment(key: &str, value: &str) -> String {
     }
 }
 
-/// The last word of `ExecStart`: sources the setup scripts, then runs the
-/// command, in a form that survives systemd's own parsing of the line.
+/// The words `ExecStart` gives the shell: a login shell sources the setup
+/// scripts and hands the command on to a shell of its own, which takes its
+/// place. So the command is a line as it would be typed, with a variable in
+/// front of it, a `cd` or a pipe, and a plain program ends up as the main
+/// process of the unit, where the signals of systemd reach it.
 ///
 /// systemd unquotes and expands `ExecStart` itself before Bash sees it, so
 /// anything unusual goes through a double-quoted, escaped form. Plain paths
 /// and commands keep the simpler single-quoted form.
-pub fn shell_argument(scripts: &[PathBuf], command: &str) -> String {
-    let command = format!("exec {command}");
-    let plain_command = !command
-        .chars()
-        .any(|character| matches!(character, '\'' | '\\' | '$' | '%' | '\t' | '\r' | '\n'));
-    let plain_scripts = !scripts.iter().any(|script| {
-        script.to_string_lossy().chars().any(|character| {
-            matches!(
-                character,
-                '\'' | '"' | '\\' | '$' | '%' | '\t' | '\r' | '\n'
-            )
-        })
-    });
-    if plain_command && plain_scripts {
-        let sources = scripts
-            .iter()
-            .map(|script| format!("source \"{}\" && ", script.display()))
-            .collect::<String>();
-        return format!("'{sources}{command}'");
-    }
+pub fn shell_arguments(scripts: &[PathBuf], command: &str) -> String {
+    let line = shell_line(scripts);
+    // Between single quotes systemd still reads backslashes and `%`; the
+    // quotes and the dollar of the line are left to Bash.
+    let first = if simple(&line) {
+        format!("'{line}'")
+    } else {
+        format!("\"{}\"", systemd_escape(&line))
+    };
+    // A dollar of the command is for Bash too, and goes in double quotes,
+    // where systemd reads it from `$$`.
+    let last = if simple(command) && !command.contains('$') {
+        format!("'{command}'")
+    } else {
+        format!("\"{}\"", systemd_escape(command))
+    };
+    format!("{first} rbm {last}")
+}
 
-    let mut text = String::new();
-    for script in scripts {
-        text.push_str(&format!(
-            "source {} && ",
-            shell_quote(&script.to_string_lossy())
-        ));
-    }
-    text.push_str(&command);
-    format!("\"{}\"", systemd_escape(&text))
+/// What the shell of a unit runs: the setup scripts, then the command as it
+/// was given, in a shell that takes its place.
+fn shell_line(scripts: &[PathBuf]) -> String {
+    let sources = scripts
+        .iter()
+        .map(|script| {
+            let path = script.to_string_lossy();
+            // Bash reads a quote, a dollar or a backslash between double quotes.
+            let quoted = if path.contains(['"', '$', '\\', '`']) {
+                shell_quote(&path)
+            } else {
+                format!("\"{path}\"")
+            };
+            format!("source {quoted} && ")
+        })
+        .collect::<String>();
+    format!("{sources}exec bash -c \"$1\"")
+}
+
+/// Whether systemd takes `text` as it is between single quotes.
+fn simple(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|character| matches!(character, '\'' | '\\' | '%' | '\t' | '\r' | '\n'))
 }
 
 /// Quote a word for Bash.
@@ -320,7 +336,7 @@ command = "ros2 run power on"
         assert!(text.starts_with(expected), "{text}");
         assert!(
             text.contains(&format!(
-                "WorkingDirectory={}\nEnvironment=HOME=/home/ros\nEnvironment=ROS_DOMAIN_ID=7\nEnvironment=RCUTILS_CONSOLE_OUTPUT_FORMAT=message\nEnvironment=\"RUST_LOG=a b\"\nExecStart=/bin/bash -lc 'source \"/opt/ros/jazzy/setup.bash\" && exec ros2 launch chassis bringup.launch.py'\nCPUAffinity=1 2\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
+                "WorkingDirectory={}\nEnvironment=HOME=/home/ros\nEnvironment=ROS_DOMAIN_ID=7\nEnvironment=RCUTILS_CONSOLE_OUTPUT_FORMAT=message\nEnvironment=\"RUST_LOG=a b\"\nExecStart=/bin/bash -lc 'source \"/opt/ros/jazzy/setup.bash\" && exec bash -c \"$1\"' rbm 'ros2 launch chassis bringup.launch.py'\nCPUAffinity=1 2\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
                 unit.directory.display()
             )),
             "{text}"
@@ -347,6 +363,97 @@ command = "ros2 run power on"
         assert!(text.contains("User=root\nWorkingDirectory="), "{text}");
         assert!(!text.contains("Group="), "{text}");
         assert!(text.contains("Environment=HOME=/root"), "{text}");
+    }
+
+    #[test]
+    fn a_command_stays_whole_between_the_quotes_of_systemd() {
+        // A quote is passed on between single quotes; a dollar takes the
+        // double-quoted form, where systemd reads it from `$$`.
+        let quoted = unit("[[service]]\nname = \"a\"\ncommand = \"echo \\\"a b\\\"\"\n");
+        assert!(
+            body(&quoted).contains("-lc 'exec bash -c \"$1\"' rbm 'echo \"a b\"'\n"),
+            "{}",
+            body(&quoted)
+        );
+
+        let unit = unit(
+            "[[service]]\nname = \"a\"\nsetup = [\"/opt/ros foxy/setup.bash\", \"/home/a$b/setup.bash\"]\ncommand = \"PYTHONPATH=$PWD/patch:$PYTHONPATH ros2 launch a b.launch.py\"\n",
+        );
+        let text = body(&unit);
+        assert!(
+            text.contains(
+                "ExecStart=/bin/bash -lc \"source \\\"/opt/ros foxy/setup.bash\\\" && source '/home/a$$b/setup.bash' && exec bash -c \\\"$$1\\\"\" rbm "
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "rbm \"PYTHONPATH=$$PWD/patch:$$PYTHONPATH ros2 launch a b.launch.py\"\n"
+            ),
+            "{text}"
+        );
+    }
+
+    /// What the shell of a unit does with a command, without the login flag,
+    /// which only says which startup files are read.
+    fn bash(scripts: &[PathBuf], command: &str) -> std::process::Output {
+        std::process::Command::new("/bin/bash")
+            .arg("-c")
+            .arg(shell_line(scripts))
+            .arg("rbm")
+            .arg(command)
+            .output()
+            .expect("bash runs the line")
+    }
+
+    #[test]
+    fn a_command_is_a_line_as_it_would_be_typed() {
+        for (command, expected) in [
+            ("FOO=bar printenv FOO", "bar\n"),
+            ("export X=1; Y=2 printenv Y X", "2\n1\n"),
+            ("cd / && pwd", "/\n"),
+            ("echo one | tr o 0", "0ne\n"),
+            ("echo \"a b\"", "a b\n"),
+            ("echo 'a b'", "a b\n"),
+        ] {
+            let output = bash(&[], command);
+            assert!(output.status.success(), "{command}: {output:?}");
+            assert_eq!(
+                expected,
+                String::from_utf8_lossy(&output.stdout),
+                "{command}"
+            );
+        }
+
+        // A plain program takes the place of both shells: it is the process
+        // the unit started, the one the signals of systemd go to.
+        let output = bash(&[], "sh -c 'echo $PPID'");
+        assert_eq!(
+            format!("{}\n", std::process::id()),
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn a_command_runs_once_the_setup_was_sourced_and_only_then() {
+        let root = TempDir::new().unwrap();
+        std::fs::write(root.path().join("ok.sh"), "export FROM_SETUP=1\n").unwrap();
+        std::fs::write(root.path().join("broken.sh"), "false\n").unwrap();
+        std::fs::create_dir(root.path().join("it's dir")).unwrap();
+        std::fs::write(root.path().join("it's dir/quoted.sh"), "export QUOTED=1\n").unwrap();
+
+        let scripts = [
+            root.path().join("ok.sh"),
+            root.path().join("it's dir/quoted.sh"),
+        ];
+        let output = bash(&scripts, "printenv FROM_SETUP QUOTED");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!("1\n1\n", String::from_utf8_lossy(&output.stdout));
+
+        let broken = [root.path().join("broken.sh"), scripts[0].clone()];
+        let output = bash(&broken, "echo ran");
+        assert!(!output.status.success());
+        assert_eq!("", String::from_utf8_lossy(&output.stdout));
     }
 
     #[test]

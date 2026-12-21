@@ -262,7 +262,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
     assert!(
         fs::read_to_string(fixture.unit_file("d.service"))
             .unwrap()
-            .contains("exec ros2 run demo twice")
+            .contains("rbm 'ros2 run demo twice'")
     );
 }
 

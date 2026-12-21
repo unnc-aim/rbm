@@ -308,7 +308,7 @@ WorkingDirectory=/home/ros/robot_ws
 Environment=HOME=/home/ros
 Environment=ROS_DOMAIN_ID=42
 Environment=ROS_LOCALHOST_ONLY=1
-ExecStart=/bin/bash -lc 'source "/opt/ros/jazzy/setup.bash" && source "/home/ros/robot_ws/install/setup.bash" && exec ros2 launch robot_bringup robot.launch.py'
+ExecStart=/bin/bash -lc 'source "/opt/ros/jazzy/setup.bash" && source "/home/ros/robot_ws/install/setup.bash" && exec bash -c "$1"' rbm 'ros2 launch robot_bringup robot.launch.py'
 Restart=on-failure
 RestartSec=3
 
@@ -316,6 +316,11 @@ RestartSec=3
 WantedBy=multi-user.target
 # rbm checksum: 5846658ed997353d
 ```
+
+The login shell sources `setup` and hands the last word to a shell of its own,
+so a command runs as the line that was typed: `ROS_DOMAIN_ID=1 ros2 …`,
+`cd log && …`, a pipe. One that is a single program takes the place of both
+shells and becomes the main process of the unit.
 
 There is no other record of what rbm installed: the first line says which
 `rbm.toml` a unit came from, and the checksum tells a file rbm wrote from one
