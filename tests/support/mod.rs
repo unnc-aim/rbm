@@ -94,14 +94,18 @@ pub fn on_a_terminal(
             let _ = child.kill();
             break;
         }
+        // With a question to wait for, once its text has come up; without
+        // one, once the program has had a moment to start.
         let ready = {
             let shown = shown.lock().unwrap();
-            match wait_for {
-                Some(text) => shown
-                    .windows(text.len())
-                    .any(|window| window == text.as_bytes()),
-                None => started.elapsed() > Duration::from_millis(1500),
-            }
+            wait_for.map_or_else(
+                || started.elapsed() > Duration::from_millis(1500),
+                |text| {
+                    shown
+                        .windows(text.len())
+                        .any(|window| window == text.as_bytes())
+                },
+            )
         };
         if ready && !pressed {
             std::thread::sleep(Duration::from_millis(300));

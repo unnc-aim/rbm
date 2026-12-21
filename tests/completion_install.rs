@@ -62,13 +62,10 @@ fn bash(script: &str, source: &Path, path: PathBuf, envs: &[(&str, Option<&str>)
     command.args(["--noprofile", "--norc", "-c", script, "probe"]);
     command.arg(source);
     for (key, value) in envs {
-        match value {
-            Some(value) => {
-                command.env(key, value);
-            }
-            None => {
-                command.env_remove(key);
-            }
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
         }
     }
     command.env("PATH", path).output().expect("run bash")

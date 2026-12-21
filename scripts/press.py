@@ -21,7 +21,9 @@ import time
 
 # bash comes up as a login shell, which is where the distributions load
 # bash-completion from.
-SHELLS = {"bash": ["bash", "-l", "-i"], "zsh": ["zsh", "-i"], "fish": ["fish", "-i"]}
+SHELLS = {"bash": ["bash", "-l", "-i"],
+          "zsh": ["zsh", "-i"], "fish": ["fish", "-i"]}
+KEYS = ("<tab>", "<enter>")
 
 # Seconds of silence after which the terminal is taken as done: once the
 # prompt has appeared, after a key that changes the line, and after a run of
@@ -32,10 +34,14 @@ LIMIT = 15.0
 # What a terminal answers when a shell asks what it can do, here as an xterm.
 # fish asks before it shows its first prompt, and waits for the answers.
 ANSWERS = [
-    (b"\x1b[?u", b"\x1b[?0u"),  # keyboard protocol: none
-    (b"\x1b[>0q", b"\x1bP>| xterm(380)\x1b\\"),  # name and version
-    (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\"),  # background color
-    (b"\x1b[0c", b"\x1b[?1;2c"),  # what the terminal is
+    # The keyboard protocol: none.
+    (b"\x1b[?u", b"\x1b[?0u"),
+    # The name and the version.
+    (b"\x1b[>0q", b"\x1bP>| xterm(380)\x1b\\"),
+    # The background color.
+    (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\"),
+    # What the terminal is.
+    (b"\x1b[0c", b"\x1b[?1;2c"),
 ]
 # A request for a terminfo capability, named in hexadecimal, is declined.
 CAPABILITY = re.compile(rb"\x1bP\+q[0-9a-f]+\x1b\\\\")
@@ -70,15 +76,15 @@ def read(fd, idle):
 def keystrokes(typed):
     """Split KEYS into one write per key; a run of plain characters is one."""
     while typed:
-        if typed.startswith("<tab>"):
+        if typed.startswith(KEYS[0]):
             yield b"\t", "key"
-            typed = typed[5:]
-        elif typed.startswith("<enter>"):
+            typed = typed[len(KEYS[0]):]
+        elif typed.startswith(KEYS[1]):
             yield b"\r", "key"
-            typed = typed[7:]
+            typed = typed[len(KEYS[1]):]
         else:
             end = 0
-            while typed[end:] and not typed.startswith(("<tab>", "<enter>"), end):
+            while typed[end:] and not typed.startswith(KEYS, end):
                 end += 1
             yield typed[:end].encode(), "text"
             typed = typed[end:]
