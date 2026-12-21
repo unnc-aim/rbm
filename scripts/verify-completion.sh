@@ -29,11 +29,11 @@ have() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# A workspace that registers two below it as submodules, with services whose
-# names only match loosely.
-mkdir -p "$work/robot/src" "$work/sim"
+# A workspace that registers two below it as submodules, one of them two
+# directories down, with services whose names only match loosely.
+mkdir -p "$work/robot/src" "$work/nested/sim"
 cat >"$work/rbm.toml" <<'EOF'
-submodules = ["robot", "sim"]
+submodules = ["robot", "nested/sim"]
 
 [[service]]
 name = "base"
@@ -56,7 +56,7 @@ name = "ros2-soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.xml"
 description = "SOEM bringup"
 EOF
-cat >"$work/sim/rbm.toml" <<'EOF'
+cat >"$work/nested/sim/rbm.toml" <<'EOF'
 [[service]]
 name = "sim-world"
 command = "ros2 launch sim_bringup world.launch.xml"
@@ -131,7 +131,7 @@ for shell in "${shells[@]}"; do
   shows "$shell" 'rbm status bri<tab>' "$work" '<ros2-soem-bringup.service>' 'Services: 1,'
   shows "$shell" 'rbm status dlt<tab>' "$work/robot" '<ros2-demo-listener.service>' 'Services: 1,'
   shows "$shell" 'rbm status sim<tab>' "$work/robot/src" '<sim-world.service>' 'Services: 1,'
-  shows "$shell" 'rbm status bas<tab>' "$work/sim" '<base.service>' 'Services: 1,'
+  shows "$shell" 'rbm status bas<tab>' "$work/nested/sim" '<base.service>' 'Services: 1,'
   shows "$shell" 'rbm lis<tab>' "$work/robot" 'base.service' 'sim-world.service'
 
   # A command by its short form, which is a word of its own.

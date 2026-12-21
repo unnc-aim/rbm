@@ -52,9 +52,9 @@ to write.
 ### What the file says
 
 ```toml
-# Directories below this one that have an rbm.toml of their own. The commands
-# run here cover their services too.
-submodules = ["perception", "driver_ws"]
+# Directories below this one that have an rbm.toml of their own, at any depth.
+# The commands run here cover their services too.
+submodules = ["perception", "src/driver_ws"]
 
 # How the services run, unless one of them says otherwise.
 [runtime]
@@ -83,6 +83,9 @@ options = ["CPUAffinity=2 3"]
 [[service]]
 name = "power"
 command = "ros2 run power_driver power_node"
+# A driver that must come back whatever happened: in place of [runtime].
+restart = "always"
+restart_sec = 1
 
 [[service]]
 name = "foxglove-bridge"
@@ -102,20 +105,20 @@ enable = false
 environment = { RCUTILS_COLORIZED_OUTPUT = "0" }
 ```
 
-| Key                                | What it says                                                                                       |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `submodules`                       | Directories below this one that have an `rbm.toml` of their own. See [Submodules](#submodules).    |
-| `[systemd] unit_dir`               | Where the unit files go: `/etc/systemd/system` unless set                                          |
-| `[systemd] wanted_by`              | The target that brings the services up at boot: `multi-user.target` unless set                     |
-| `[runtime] user`, `group`          | The account the services run as. `user` is `root` unless set                                       |
-| `[runtime] home`                   | Its `HOME`: the home directory of the account unless set                                           |
-| `[runtime] shell`                  | The shell that sources `setup` and runs `command`: `/bin/bash`                                     |
-| `[runtime] restart`, `restart_sec` | `Restart=` and `RestartSec=` of the units: `on-failure` and `3`                                    |
-| `[runtime] setup`                  | Scripts a shell sources before it runs a command. Relative to the directory of the service         |
-| `[environment]`                    | Variables for every service, each a string, an integer or a boolean                                |
+| Key                                | What it says                                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `submodules`                       | Directories below this one that have an `rbm.toml` of their own, at any depth. See [Submodules](#submodules) |
+| `[systemd] unit_dir`               | Where the unit files go: `/etc/systemd/system` unless set                                                    |
+| `[systemd] wanted_by`              | The target that brings the services up at boot: `multi-user.target` unless set                               |
+| `[runtime] user`, `group`          | The account the services run as. `user` is `root` unless set                                                 |
+| `[runtime] home`                   | Its `HOME`: the home directory of the account unless set                                                     |
+| `[runtime] shell`                  | The shell that sources `setup` and runs `command`: `/bin/bash`                                               |
+| `[runtime] restart`, `restart_sec` | `Restart=` and `RestartSec=` of the units: `on-failure` and `3`                                              |
+| `[runtime] setup`                  | Scripts a shell sources before it runs a command. Relative to the directory of the service                   |
+| `[environment]`                    | Variables for every service, each a string, an integer or a boolean                                          |
 
-Every key of `[runtime]` can be set on one service alone, and every service
-has these keys of its own:
+Apart from `shell`, every key of `[runtime]` can be set on one service
+alone, and every service has these keys of its own:
 
 | Key                              | What it says                                                                                                                  |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -127,6 +130,7 @@ has these keys of its own:
 | `options`                        | More lines for the `[Service]` section, as systemd takes them                                                                 |
 | `user`, `group`, `home`, `setup` | What `[runtime]` says, for this service alone                                                                                 |
 | `environment`                    | Variables on top of `[environment]`, written on one line as `{ KEY = "value" }`                                               |
+| `restart`, `restart_sec`         | `Restart=` and `RestartSec=` for this unit alone, in place of `[runtime]`                                                     |
 | `start = "manual"`               | Started only when named, and not on boot                                                                                      |
 | `stop = "manual"`                | Stopped, disabled or removed only when named. `apply`, `update` and `uninstall` leave it running unless its unit file changed |
 | `enable`                         | Whether to start on boot: `true` unless set                                                                                   |
@@ -137,6 +141,7 @@ A workspace can register directories below it that have an `rbm.toml` of
 their own, the way a Git repository has submodules.
 
 - From the directory that registers them, a command without service names acts on its own services and on those of every registered submodule, recursively.
+- The path may go as deep as it needs to: `src/driver_ws` is a workspace two directories down, and what it registers in turn is followed as well.
 - From inside one of them, the same command acts on that workspace alone, and on what it registers.
 - Either way, a service of any of them can be named: `rbm restart driver-node` works from both directories.
 - `rbm status` and `rbm list` show the own services first, then the rest of the family after a divider, those of the files above included, registered or not.

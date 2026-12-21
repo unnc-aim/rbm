@@ -37,7 +37,8 @@ const SUFFIX: &str = ".service";
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct File {
-    /// Directories below this one that have an `rbm.toml` of their own.
+    /// Directories below this one that have an `rbm.toml` of their own, at
+    /// any depth.
     #[serde(default)]
     pub submodules: Vec<PathBuf>,
     #[serde(default)]
@@ -104,6 +105,12 @@ pub struct Service {
     /// Variables in addition to `[environment]`, or in place of its values.
     #[serde(default)]
     pub environment: IndexMap<String, Variable>,
+    /// `Restart=` of this unit, in place of what `[runtime]` says.
+    #[serde(default)]
+    pub restart: Option<String>,
+    /// `RestartSec=` of this unit, in place of what `[runtime]` says.
+    #[serde(default)]
+    pub restart_sec: Option<Variable>,
     /// `manual`: started only when named, and not on boot.
     #[serde(default)]
     pub start: Policy,
@@ -401,12 +408,12 @@ impl File {
                 length: 0,
             });
         }
+        // A submodule is named by its path below the file, at any depth: as
+        // `perception` or as `src/driver_ws`. A leading `./` is harmless.
         let outside = self.submodules.iter().find(|submodule| {
-            submodule.as_os_str().is_empty()
-                || submodule.is_absolute()
-                || submodule
-                    .components()
-                    .any(|component| !matches!(component, std::path::Component::Normal(_)))
+            let mut components = directories_of(submodule);
+            !matches!(components.next(), Some(std::path::Component::Normal(_)))
+                || components.any(|component| !matches!(component, std::path::Component::Normal(_)))
         });
         if let Some(submodule) = outside {
             return Err(ConfigError {
@@ -560,9 +567,16 @@ impl Workspace {
                 .unwrap_or_else(|| PathBuf::from("/bin/bash")),
             setup,
             environment: environment.into_iter().collect(),
-            restart: filled(runtime.restart.as_deref(), "on-failure"),
+            restart: filled(
+                service.restart.as_deref().or(runtime.restart.as_deref()),
+                "on-failure",
+            ),
             restart_sec: filled(
-                runtime.restart_sec.as_ref().map(|value| value.0.as_str()),
+                service
+                    .restart_sec
+                    .as_ref()
+                    .or(runtime.restart_sec.as_ref())
+                    .map(|value| value.0.as_str()),
                 "3",
             ),
             wanted_by: self
@@ -736,6 +750,13 @@ impl Family {
         directories.dedup();
         directories
     }
+}
+
+/// The directories a submodule's path names, with a leading `./` left out.
+fn directories_of(submodule: &Path) -> impl Iterator<Item = std::path::Component<'_>> {
+    submodule
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
 }
 
 /// `setting`, or `default` when it was left out or empty.

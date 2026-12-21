@@ -9,7 +9,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 use crate::cli::ros::config;
 
 /// The comment that goes with a `submodules` list rbm writes itself.
-const SUBMODULES_NOTE: &str = "# Directories below this one that have an rbm.toml of their own; commands\n# here cover them too.\n";
+const SUBMODULES_NOTE: &str = "# Directories below this one that have an rbm.toml of their own, at any depth;\n# commands here cover them too.\n";
 
 /// Add `submodule` to the `submodules` of the file at `path`, creating the
 /// list when there is none. Whether anything was written.
@@ -247,7 +247,7 @@ mod tests {
     }
 
     /// The file `rbm init` writes, around its settings.
-    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own; commands\n# run here cover them too.\n# submodules = [\"perception\", \"driver_ws\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n";
+    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n# submodules = [\"perception\", \"src/driver_ws\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n";
 
     #[test]
     fn the_commented_example_of_a_fresh_file_is_filled_in_where_it_is() {
@@ -257,7 +257,7 @@ mod tests {
 
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
-            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own; commands\n# run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
+            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
             std::fs::read_to_string(&path).unwrap()
         );
         // The next one joins the list that is there now.

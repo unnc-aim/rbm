@@ -244,6 +244,9 @@ fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) 
 # requires = ["{requires}"]
 # # Lines for the [Service] section, as systemd takes them.
 # options = ["CPUAffinity=2 3"]
+# # How systemd restarts this one, in place of [runtime].
+# restart = "always"
+# restart_sec = 10
 # # Where it runs, and where relative `setup` paths start; this directory.
 # dir = "."
 # # Started only when named, and not on boot.
@@ -253,12 +256,12 @@ fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) 
 # # Start on boot, which is the default.
 # enable = true
 #
-# Directories below this one that have an rbm.toml of their own; the commands
-# run here cover them too.
-# submodules = ["perception", "driver_ws"]
+# Directories below this one that have an rbm.toml of their own, at any depth:
+# the commands run here cover them too.
+# submodules = ["perception", "src/driver_ws"]
 
 # How the services run, unless one of them says otherwise. A service sets
-# user, group, home or setup of its own.
+# user, group, home, setup, restart or restart_sec of its own.
 [runtime]
 user = {user}
 group = {group}

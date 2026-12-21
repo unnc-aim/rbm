@@ -3,6 +3,7 @@ use std::fs;
 use tempfile::TempDir;
 
 use super::*;
+use crate::cli::ros::unit;
 
 const CONFIG: &str = r#"
 submodules = ["perception"]
@@ -205,6 +206,137 @@ fn a_tree_follows_the_registered_submodules_and_notes_what_is_missing() {
         )],
         notes
     );
+}
+
+#[test]
+fn a_service_sets_its_own_restart_and_delay() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[runtime]\nrestart = \"always\"\nrestart_sec = 3\n\
+         [[service]]\nname = \"a\"\ncommand = \"a\"\n\
+         [[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
+    );
+    let units = Workspace::open(&path).unwrap().units();
+
+    // What the file says, and what one service says over it.
+    assert_eq!(
+        ("always", "3"),
+        (units[0].restart.as_str(), units[0].restart_sec.as_str())
+    );
+    assert_eq!(
+        ("on-abnormal", "10"),
+        (units[1].restart.as_str(), units[1].restart_sec.as_str())
+    );
+    let body = unit::body(&units[1]);
+    assert!(
+        body.contains("Restart=on-abnormal\nRestartSec=10\n"),
+        "{body}"
+    );
+
+    // With neither, systemd gets the defaults.
+    write(&path, "[[service]]\nname = \"a\"\ncommand = \"a\"\n");
+    let units = Workspace::open(&path).unwrap().units();
+    assert_eq!(
+        ("on-failure", "3"),
+        (units[0].restart.as_str(), units[0].restart_sec.as_str())
+    );
+}
+
+#[test]
+fn a_submodule_sits_at_any_depth_and_brings_its_own() {
+    let root = TempDir::new().unwrap();
+    for directory in [
+        "robot",
+        "robot/src/driver_ws",
+        "robot/src/driver_ws/src/vendored/bridge",
+        "robot/perception",
+        "robot/src/empty",
+    ] {
+        std::fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    // Two levels down, one written with a leading `./`, and one missing.
+    write(
+        &root.path().join("robot/rbm.toml"),
+        "submodules = [\"src/driver_ws\", \"./perception\", \"src/empty\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+    );
+    write(
+        &root.path().join("robot/src/driver_ws/rbm.toml"),
+        "submodules = [\"src/vendored/bridge\"]\n[[service]]\nname = \"driver\"\ncommand = \"b\"\n",
+    );
+    write(
+        &root
+            .path()
+            .join("robot/src/driver_ws/src/vendored/bridge/rbm.toml"),
+        "[[service]]\nname = \"bridge\"\ncommand = \"c\"\n",
+    );
+    write(
+        &root.path().join("robot/perception/rbm.toml"),
+        "[[service]]\nname = \"vision\"\ncommand = \"d\"\n",
+    );
+
+    let own = Workspace::open(&root.path().join("robot/rbm.toml")).unwrap();
+    let mut notes = Vec::new();
+    let tree = own.tree(&mut notes).unwrap();
+    assert_eq!(
+        ["bringup", "driver", "bridge", "vision"]
+            .map(str::to_string)
+            .to_vec(),
+        names(&tree)
+    );
+    assert_eq!(
+        vec![format!(
+            "submodule `src/empty` has no rbm.toml in {}",
+            root.path().join("robot/src/empty").display()
+        )],
+        notes
+    );
+
+    // From inside the deepest one, its own tree comes first, and everything
+    // the files above register can still be reached by name.
+    let deep = root
+        .path()
+        .join("robot/src/driver_ws/src/vendored/bridge/nodes");
+    std::fs::create_dir_all(&deep).unwrap();
+    let family = Family::from(Workspace::nearest(&deep).unwrap()).unwrap();
+    assert_eq!(vec!["bridge.service"], unit_names(&family.tree));
+    let (workspace, service) = family.find("vision").unwrap();
+    assert_eq!(root.path().join("robot/perception"), workspace.directory);
+    assert_eq!("vision.service", workspace.resolve(service).unit);
+    assert!(
+        family
+            .find("unregistered")
+            .unwrap_err()
+            .help_text()
+            .unwrap()
+            .contains("bridge, driver, bringup, vision")
+    );
+}
+
+fn unit_names(tree: &[Workspace]) -> Vec<String> {
+    tree.iter()
+        .flat_map(Workspace::units)
+        .map(|unit| unit.unit)
+        .collect()
+}
+
+#[test]
+fn a_submodule_that_leaves_the_workspace_is_refused() {
+    for refused in [
+        "submodules = [\"/opt/ros\"]\n",
+        "submodules = [\".\"]\n",
+        "submodules = [\"src/../../elsewhere\"]\n",
+        "submodules = [\"\"]\n",
+    ] {
+        let error =
+            Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), refused).unwrap_err();
+        assert!(
+            error.message.contains("is not a directory below /ws"),
+            "{refused:?} gave: {}",
+            error.message
+        );
+    }
 }
 
 #[test]

@@ -140,8 +140,8 @@ fn a_file_inside_a_workspace_joins_it() {
     assert!(stderr(&output).contains("Created"), "{}", stderr(&output));
     assert!(root.path().join("robot/perception/src/rbm.toml").is_file());
     assert_eq!(
-        "# The robot\n\n# Directories below this one that have an rbm.toml of their own; commands\n\
-         # here cover them too.\nsubmodules = [\"perception/src\"]\n\n[runtime]\nuser = \"ros\"\n",
+        "# The robot\n\n# Directories below this one that have an rbm.toml of their own, at any depth;\n\
+         # commands here cover them too.\nsubmodules = [\"perception/src\"]\n\n[runtime]\nuser = \"ros\"\n",
         std::fs::read_to_string(root.path().join("robot/rbm.toml")).unwrap()
     );
     assert!(
@@ -165,6 +165,65 @@ fn a_file_inside_a_workspace_joins_it() {
         "{}",
         stderr(&found)
     );
+}
+
+#[test]
+fn a_file_two_levels_down_is_registered_by_its_path() {
+    let root = fresh();
+    std::fs::create_dir_all(root.path().join("robot/src/driver_ws/src")).unwrap();
+    std::fs::write(
+        root.path().join("robot/rbm.toml"),
+        "[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+    )
+    .unwrap();
+
+    let output = rbm()
+        .args(["init", "--force"])
+        .current_dir(root.path().join("robot/src/driver_ws"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Registered src/driver_ws in"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        std::fs::read_to_string(root.path().join("robot/rbm.toml"))
+            .unwrap()
+            .contains("submodules = [\"src/driver_ws\"]")
+    );
+    std::fs::write(
+        root.path().join("robot/src/driver_ws/rbm.toml"),
+        "[[service]]\nname = \"driver\"\ncommand = \"ros2 run driver driver_node\"\n",
+    )
+    .unwrap();
+
+    // From the top: both. From a directory of the submodule: its own first,
+    // then the file above.
+    let top = rbm()
+        .args(["list"])
+        .current_dir(root.path().join("robot"))
+        .output()
+        .unwrap();
+    assert_eq!("bringup.service\ndriver.service\n", stdout(&top));
+    let inside = rbm()
+        .args(["list"])
+        .current_dir(root.path().join("robot/src/driver_ws/src"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        "driver.service\n--------------------------------------------------------\nbringup.service\n",
+        stdout(&inside)
+    );
+    // Completing a service name reaches the submodule from the top too.
+    let offered = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(["--", "rbm", "start", "dri"])
+        .env("RBM_COMPLETE", "bash")
+        .current_dir(root.path().join("robot"))
+        .output()
+        .unwrap();
+    assert_eq!("driver", stdout(&offered));
 }
 
 #[test]
