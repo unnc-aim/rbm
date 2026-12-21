@@ -1,0 +1,249 @@
+use std::path::Path;
+
+use super::*;
+
+fn completions(arguments: &[&str]) -> Result<CompletionsCommand, clap::Error> {
+    let mut all = vec!["rbm", "completions"];
+    all.extend(arguments);
+    let cli = parse_from(all)?;
+    // The only subcommand today; revisit when more top-level commands exist.
+    let Commands::Completions { command } = cli.command else {
+        panic!("expected the completions command")
+    };
+    Ok(command)
+}
+
+#[test]
+fn generate_accepts_supported_shells_only() {
+    for (input, expected) in [
+        ("bash", CompletionShell::Bash),
+        ("zsh", CompletionShell::Zsh),
+        ("fish", CompletionShell::Fish),
+    ] {
+        assert!(matches!(
+            completions(&["generate", input]).unwrap(),
+            CompletionsCommand::Generate { shell } if shell == expected
+        ));
+    }
+    assert!(completions(&["generate", "tcsh"]).is_err());
+    assert!(completions(&["generate"]).is_err());
+}
+
+#[test]
+fn install_scope_flags_conflict_and_root_stages_either_scope() {
+    assert!(completions(&["install", "--global", "--user"]).is_err());
+    assert!(completions(&["uninstall", "--global", "--user"]).is_err());
+
+    assert!(matches!(
+        completions(&["install", "--global", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
+        CompletionsCommand::Install {
+            shell,
+            global: true,
+            user: false,
+            no_rc: false,
+            root: Some(path),
+        } if shell == vec![CompletionShell::Zsh] && path == Path::new("/tmp/stage")
+    ));
+    assert!(matches!(
+        completions(&["install", "--user"]).unwrap(),
+        CompletionsCommand::Install {
+            shell,
+            global: false,
+            user: true,
+            no_rc: false,
+            root: None,
+        } if shell.is_empty()
+    ));
+    assert!(matches!(
+        completions(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
+        CompletionsCommand::Uninstall {
+            shell,
+            global: false,
+            user: true,
+            no_rc: true,
+            root: Some(path),
+        } if shell.is_empty() && path == Path::new("/tmp/stage")
+    ));
+    assert!(matches!(
+        completions(&["uninstall", "--global"]).unwrap(),
+        CompletionsCommand::Uninstall {
+            shell,
+            global: true,
+            user: false,
+            no_rc: false,
+            root: None,
+        } if shell.is_empty()
+    ));
+}
+
+#[test]
+fn the_shell_option_is_repeatable_and_keeps_the_given_order() {
+    let CompletionsCommand::Install { shell, .. } =
+        completions(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
+    else {
+        panic!("install expected");
+    };
+    assert_eq!(vec![CompletionShell::Fish, CompletionShell::Bash], shell);
+    // An unknown shell is rejected rather than silently ignored.
+    assert!(completions(&["install", "--shell", "tcsh"]).is_err());
+}
+
+#[test]
+fn the_file_is_named_before_or_after_the_command_and_the_command_s_wins() {
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+
+    assert!(options(&["rbm", "--user", "list"]).user);
+    assert!(options(&["rbm", "list", "--global"]).global);
+    assert!(
+        options(&["rbm", "-c", "x.toml", "status", "-l"])
+            .config
+            .is_some()
+    );
+    assert!(options(&["rbm", "prune", "--user"]).user);
+    let both = options(&["rbm", "--user", "list", "-c", "x.toml"]);
+    assert_eq!(Some(Path::new("x.toml")), both.config.as_deref());
+    assert!(!both.user);
+
+    // The switches are the command's own: they have no place before it.
+    let switches = options(&["rbm", "start", "-a", "-d"]);
+    assert!(switches.all && switches.dry_run);
+    assert!(parse_from(["rbm", "--all", "status"]).is_err());
+}
+
+#[test]
+fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
+    for arguments in [
+        vec!["rbm", "--user", "set"],
+        vec!["rbm", "-c", "x.toml", "set", "--global"],
+        vec!["rbm", "--global", "completions", "install"],
+    ] {
+        let cli = parse_from(arguments.clone()).unwrap();
+        let error = Options::from(&cli).expect_err("a command without a file");
+        assert!(
+            error.message().contains("does not act on a rbm.toml"),
+            "{arguments:?}: {}",
+            error.message()
+        );
+    }
+}
+
+#[test]
+fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
+    // `add` and `set` ask their questions themselves, `list` and `status`
+    // only read, and `start` and its kind ask nothing `--force` could answer.
+    for arguments in [
+        vec!["rbm", "add", "--force"],
+        vec!["rbm", "list", "--all"],
+        vec!["rbm", "status", "--dry-run"],
+        vec!["rbm", "set", "--all"],
+        vec!["rbm", "logs", "--force"],
+        vec!["rbm", "start", "--force"],
+        vec!["rbm", "prune", "--all"],
+    ] {
+        let error = parse_from(arguments.clone()).expect_err("refused");
+        assert_eq!(2, error.exit_code(), "{arguments:?}");
+    }
+    // What a command takes, it takes after its name.
+    for arguments in [
+        vec!["rbm", "set", "--force", "--dry-run", "--global"],
+        vec!["rbm", "init", "-f", "-d"],
+        vec!["rbm", "uninstall", "-a", "-f", "-d", "--user"],
+        vec!["rbm", "start", "-a", "-d"],
+        vec!["rbm", "prune", "-f", "-d", "--global"],
+        vec!["rbm", "add", "-c", "x.toml", "--all-packages"],
+    ] {
+        parse_from(arguments.clone()).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
+    }
+}
+
+#[test]
+fn rejects_unknown_color_choice() {
+    let error = parse_from([
+        "rbm",
+        "--color",
+        "rainbow",
+        "completions",
+        "generate",
+        "bash",
+    ])
+    .expect_err("unknown color choice must fail");
+    assert_eq!(clap::error::ErrorKind::InvalidValue, error.kind());
+}
+
+#[test]
+fn quiet_and_verbose_conflict() {
+    let error = parse_from([
+        "rbm",
+        "--quiet",
+        "--verbose",
+        "completions",
+        "generate",
+        "bash",
+    ])
+    .expect_err("quiet and verbose must conflict");
+    assert_eq!(clap::error::ErrorKind::ArgumentConflict, error.kind());
+}
+
+#[test]
+fn clap_help_uses_the_cli_color_policy_and_actual_output_stream() {
+    let always = ["rbm", "--color", "always", "--help"]
+        .into_iter()
+        .map(OsString::from)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        clap::ColorChoice::Always,
+        clap_color_choice_for_streams(&always, false, false)
+    );
+
+    let never = ["rbm", "--color=never", "--help"]
+        .into_iter()
+        .map(OsString::from)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        clap::ColorChoice::Never,
+        clap_color_choice_for_streams(&never, true, true)
+    );
+
+    let automatic_help = ["rbm", "--help"]
+        .into_iter()
+        .map(OsString::from)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        clap::ColorChoice::Always,
+        clap_color_choice_for_streams(&automatic_help, true, false)
+    );
+    assert_eq!(
+        clap::ColorChoice::Never,
+        clap_color_choice_for_streams(&automatic_help, false, true)
+    );
+
+    let automatic_usage = [OsString::from("rbm")];
+    assert_eq!(
+        clap::ColorChoice::Always,
+        clap_color_choice_for_streams(&automatic_usage, false, true)
+    );
+}
+
+#[test]
+fn a_command_answers_to_its_short_form_as_to_its_name() {
+    for (short, name, option) in [
+        ("ls", "list", "--machine"),
+        ("st", "status", "--long"),
+        ("log", "logs", "--recent"),
+        ("up", "apply", "--dry-run"),
+        ("down", "uninstall", "--force"),
+        ("on", "start", "--all"),
+        ("off", "stop", "--dry-run"),
+        ("cycle", "restart", "--dry-run"),
+    ] {
+        let by_short = parse_from(["rbm", short]).unwrap();
+        // A message calls the command by its name, whichever way it was given.
+        assert_eq!(name, by_short.command.name(), "{short}");
+
+        // It is the same command: what it takes after its name is the same.
+        parse_from(["rbm", short, option])
+            .unwrap_or_else(|error| panic!("{short} {option}: {error}"));
+        let refused = parse_from(["rbm", short, "--bogus"]).expect_err("no such option");
+        assert_eq!(2, refused.exit_code(), "{short}");
+    }
+}

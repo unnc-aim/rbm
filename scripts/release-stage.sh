@@ -57,7 +57,7 @@ fi
   find . -mindepth 1 | LC_ALL=C sort
 ) > "$stage.list"
 
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+if [[ "$(tar --version 2>/dev/null)" == *"GNU tar"* ]]; then
   options=(--numeric-owner --owner=0 --group=0 --no-recursion)
 else
   # bsdtar, the tar of macOS; it takes ownership but no timestamp.

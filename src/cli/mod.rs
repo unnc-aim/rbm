@@ -18,6 +18,7 @@ mod color;
 mod completions;
 mod context;
 mod error;
+mod ros;
 mod shell;
 pub mod style;
 #[cfg(test)]
@@ -53,8 +54,11 @@ pub fn run() -> i32 {
 }
 
 fn dispatch(cli: &Cli, context: &CommandContext) -> CliResult {
+    // Read first: a file option given to a command that has none is refused.
+    let options = args::Options::from(cli)?;
     match &cli.command {
         Commands::Completions { command } => completions::run(command, context.shell()),
+        command => ros::run(command, &options, context.shell()),
     }
 }
 

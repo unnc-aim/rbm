@@ -1,0 +1,188 @@
+//! What the integration tests share. rbm runs on a real terminal, under a
+//! pseudo-terminal that gets the same keys a person would press, or as a
+//! plain program. Each test file takes what it needs from here.
+#![allow(dead_code)]
+
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub const ENTER: &[u8] = b"\r";
+pub const DOWN: &[u8] = b"\x1b[B";
+pub const SPACE: &[u8] = b" ";
+
+/// Where a program is, when this machine has it at all.
+pub fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|directory| directory.join(program))
+            .find(|program| program.is_file())
+    })
+}
+
+/// A `systemctl` that only writes down what it was asked, in `log`.
+pub fn fake_systemctl(directory: &Path, log: &Path) {
+    let path = directory.join("systemctl");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(log, "").unwrap();
+}
+
+/// Run `rbm` in `directory` under a pseudo-terminal, with `variables` in its
+/// environment. Once the terminal has shown `wait_for` (after a moment, when
+/// there is nothing to wait for) `keys` are pressed. Returns what the
+/// terminal showed, without its escape sequences. A process that is still
+/// waiting after a minute is stopped, and what it showed is returned.
+pub fn on_a_terminal(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+    wait_for: Option<&str>,
+    keys: &[u8],
+) -> String {
+    let program = env!("CARGO_BIN_EXE_rbm");
+    let line = format!("{} {}", program, shell_words(arguments));
+    // util-linux returns the exit status of the command with -e; the BSD
+    // script of macOS has no such option.
+    let util_linux = Command::new("script")
+        .arg("--version")
+        .output()
+        .is_ok_and(|version| String::from_utf8_lossy(&version.stdout).contains("util-linux"));
+    let mut script = Command::new("script");
+    if util_linux {
+        script.args(["-q", "-e", "-c", &line, "/dev/null"]);
+    } else {
+        script.args(["-q", "/dev/null", &line]);
+    }
+    for (key, value) in variables {
+        script.env(key, value);
+    }
+    let mut child = script
+        .current_dir(directory)
+        .env("TERM", "xterm")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    // One thread collects what the terminal shows, piece by piece; this one
+    // acts on it.
+    let collected = std::sync::Arc::clone(&shown);
+    let reader = std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match stdout.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => collected.lock().unwrap().extend_from_slice(&buffer[..read]),
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let mut pressed = false;
+    while !reader.is_finished() {
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            break;
+        }
+        let ready = {
+            let shown = shown.lock().unwrap();
+            match wait_for {
+                Some(text) => shown
+                    .windows(text.len())
+                    .any(|window| window == text.as_bytes()),
+                None => started.elapsed() > Duration::from_millis(1500),
+            }
+        };
+        if ready && !pressed {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = stdin.write_all(keys);
+            let _ = stdin.flush();
+            pressed = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(stdin);
+    let _ = child.wait();
+    let _ = reader.join();
+    plain(&String::from_utf8_lossy(&shown.lock().unwrap()))
+}
+
+/// Words as a shell takes them: only quotes and backslashes need care here.
+fn shell_words(words: &[&str]) -> String {
+    words
+        .iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The text of a terminal, without its escape sequences.
+pub fn plain(shown: &str) -> String {
+    let mut text = String::new();
+    let mut characters = shown.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\x1b' {
+            for code in characters.by_ref() {
+                if code.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            text.push(character);
+        }
+    }
+    text
+}
+
+/// A stretch of text between SGR escape sequences, as a terminal shows it.
+pub fn painted(codes: &[&str], text: &str) -> String {
+    let mut painted = String::new();
+    for code in codes {
+        painted.push_str("\x1b[");
+        painted.push_str(code);
+        painted.push('m');
+    }
+    painted.push_str(text);
+    painted.push_str("\x1b[0m");
+    painted
+}
+
+/// `rbm` as a command to run, to add to before it runs.
+pub fn program() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rbm"))
+}
+
+/// What a run printed on standard output.
+pub fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// What a run printed on standard error.
+pub fn stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Run `rbm` in `directory` with its input closed, as a script would.
+pub fn rbm_run(directory: &Path, arguments: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(arguments)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// What `rbm` printed on standard output, with its input closed.
+pub fn rbm(directory: &Path, arguments: &[&str]) -> String {
+    String::from_utf8_lossy(&rbm_run(directory, arguments).stdout).into_owned()
+}

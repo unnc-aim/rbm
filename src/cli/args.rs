@@ -2,10 +2,20 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use clap::{Command, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
+use super::error::{CliError, CliResult};
+use super::ros::config::FILE_NAME;
 use super::shell::ColorChoice;
 use super::{LONG_VERSION, VERSION};
+
+/// Where a help page lists an option, after the common ones, which come first
+/// as they do in Cargo: the command's own, then its switches, then the file
+/// it acts on.
+const OWN: usize = 10;
+const SWITCHES: usize = 20;
+const SCOPE: usize = 30;
+const COMMON: usize = 0;
 
 #[derive(Debug, Parser)]
 #[command(name = "rbm")]
@@ -19,7 +29,13 @@ use super::{LONG_VERSION, VERSION};
 )]
 pub struct Cli {
     /// Coloring policy for terminal output
-    #[arg(long, global = true, value_enum, default_value_t)]
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t,
+        display_order = COMMON
+    )]
     pub color: ColorChoice,
 
     /// Show diagnostic details
@@ -28,25 +44,469 @@ pub struct Cli {
         long,
         global = true,
         action = clap::ArgAction::Count,
-        conflicts_with = "quiet"
+        conflicts_with = "quiet",
+        display_order = COMMON + 1
     )]
     pub verbose: u8,
 
     /// Hide normal human-facing status output
-    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    #[arg(
+        short,
+        long,
+        global = true,
+        conflicts_with = "verbose",
+        display_order = COMMON + 2
+    )]
     pub quiet: bool,
+
+    /// Which rbm.toml to act on; the commands that work on one take the same
+    /// options after their name.
+    #[command(flatten)]
+    pub scope: Scope,
 
     #[command(subcommand)]
     pub command: Commands,
 }
 
+/// Which `rbm.toml` a command acts on.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Scope {
+    /// Config file to act on, and nothing above it (default: rbm.toml, here or above)
+    #[arg(
+        short,
+        long,
+        value_name = "FILE",
+        add = super::completions::config_file_completer(),
+        conflicts_with_all = ["user", "global"],
+        display_order = SCOPE
+    )]
+    pub config: Option<PathBuf>,
+
+    /// Act on the rbm.toml in the home directory
+    #[arg(
+        long,
+        conflicts_with_all = ["config", "global"],
+        display_order = SCOPE + 1
+    )]
+    pub user: bool,
+
+    /// Act on the rbm.toml of the whole machine, /etc/rbm.toml
+    #[arg(
+        long,
+        conflicts_with_all = ["config", "user"],
+        display_order = SCOPE + 2
+    )]
+    pub global: bool,
+}
+
+impl Scope {
+    /// Whether one of the three was given.
+    fn given(&self) -> bool {
+        self.config.is_some() || self.user || self.global
+    }
+}
+
+/// The switches of the commands that change what systemd runs.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Switches {
+    /// Include services with start or stop set to manual
+    #[arg(short, long, display_order = SWITCHES)]
+    pub all: bool,
+
+    /// Skip confirmation prompts, taking yes for an answer
+    #[arg(short, long, display_order = SWITCHES + 1)]
+    pub force: bool,
+
+    /// List what would be done without changing anything
+    #[arg(short, long, display_order = SWITCHES + 2)]
+    pub dry_run: bool,
+}
+
+/// The switches of the commands that change files rather than services.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Confirmation {
+    /// Skip confirmation prompts, taking yes for an answer
+    #[arg(short, long, display_order = SWITCHES)]
+    pub force: bool,
+
+    /// List what would be done without changing anything
+    #[arg(short, long, display_order = SWITCHES + 1)]
+    pub dry_run: bool,
+}
+
+impl From<&Confirmation> for Switches {
+    fn from(confirmation: &Confirmation) -> Self {
+        Switches {
+            all: false,
+            force: confirmation.force,
+            dry_run: confirmation.dry_run,
+        }
+    }
+}
+
+/// The switches of `start`, `stop`, `restart`, `enable` and `disable`, which
+/// ask nothing that `--force` could answer.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Selection {
+    /// Include services with start or stop set to manual
+    #[arg(short, long, display_order = SWITCHES)]
+    pub all: bool,
+
+    /// List what would be done without changing anything
+    #[arg(short, long, display_order = SWITCHES + 2)]
+    pub dry_run: bool,
+}
+
+impl From<&Selection> for Switches {
+    fn from(selection: &Selection) -> Self {
+        Switches {
+            all: selection.all,
+            force: false,
+            dry_run: selection.dry_run,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Create rbm.toml for the workspace in the current directory
+    Init {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+
+    /// Write the unit files without starting them
+    Install {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        switches: Switches,
+    },
+
+    /// Write the unit files, then start them and enable them on boot
+    #[command(visible_alias = "up")]
+    Apply {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        switches: Switches,
+    },
+
+    /// Stop the services, drop what the file no longer has, start the rest
+    Update {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        switches: Switches,
+    },
+
+    /// Stop, disable, and remove the services
+    #[command(visible_alias = "down")]
+    Uninstall {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        switches: Switches,
+    },
+
+    /// Start services (default: all that start on their own)
+    #[command(visible_alias = "on")]
+    Start {
+        /// Services to start, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        selection: Selection,
+    },
+
+    /// Stop services (default: all that are not kept running)
+    #[command(visible_alias = "off")]
+    Stop {
+        /// Services to stop, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        selection: Selection,
+    },
+
+    /// Restart services (default: all that are neither on demand nor kept running)
+    #[command(visible_alias = "cycle")]
+    Restart {
+        /// Services to restart, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        selection: Selection,
+    },
+
+    /// Enable services to start on boot
+    Enable {
+        /// Services to enable, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        selection: Selection,
+    },
+
+    /// Disable services from starting on boot
+    Disable {
+        /// Services to disable, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        selection: Selection,
+    },
+
+    /// Show what the services are doing
+    #[command(visible_alias = "st")]
+    Status {
+        /// Services to show (default: every service of this workspace, then of those above it)
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        /// Show the full `systemctl status`, with the last log lines
+        #[arg(short, long, display_order = OWN)]
+        long: bool,
+        /// Show every unit rbm manages on this machine, whichever file declares it
+        #[arg(long, display_order = OWN + 1)]
+        machine: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+
+    /// Show what the services wrote to the journal
+    #[command(visible_alias = "log")]
+    Logs {
+        /// Services to show (default: every service of this workspace and its submodules)
+        #[arg(value_name = "SERVICE", add = super::completions::values::service_completer())]
+        services: Vec<String>,
+        /// Show the last lines and exit instead of following
+        #[arg(short, long, display_order = OWN)]
+        recent: bool,
+        /// How many lines of the past to show
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = 100,
+            display_order = OWN + 1
+        )]
+        lines: usize,
+        #[command(flatten)]
+        scope: Scope,
+    },
+
+    /// Print the unit names, one per line
+    #[command(visible_alias = "ls")]
+    List {
+        /// Show every unit rbm manages on this machine, whichever file declares it
+        #[arg(long, display_order = OWN)]
+        machine: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+
+    /// Stop, disable and remove the units whose rbm.toml is gone
+    Prune {
+        /// Also look through the unit directory this file chose
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+
+    /// Add services by looking into the packages of the workspace
+    Add {
+        /// A package name, or a path in the workspace
+        #[arg(value_name = "TARGET")]
+        target: Option<String>,
+        /// Add every package of the workspace
+        #[arg(long, display_order = OWN)]
+        all_packages: bool,
+        /// Run `rbm update` afterwards
+        #[arg(short, long, display_order = OWN + 1)]
+        update: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+
+    /// Write ROS DDS variables into shell startup files
+    Set {
+        /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
+        #[arg(
+            long,
+            value_name = "N",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            display_order = OWN
+        )]
+        domain_id: Option<String>,
+        /// RMW_IMPLEMENTATION, as cyclonedds, fastrtps or an rmw_* name
+        #[arg(
+            long,
+            value_name = "NAME",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            display_order = OWN + 1
+        )]
+        rmw: Option<String>,
+        /// ROS_LOCALHOST_ONLY, 0 or 1
+        #[arg(
+            long,
+            value_name = "0|1",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            display_order = OWN + 2
+        )]
+        localhost_only: Option<String>,
+        /// Write into /etc for every user instead of the files of this user
+        #[arg(long, display_order = OWN + 3)]
+        global: bool,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+
     /// Generate, install, or remove dynamic shell completions
     Completions {
         #[command(subcommand)]
         command: CompletionsCommand,
     },
+}
+
+impl Commands {
+    /// The file and the switches the command takes, as it was given. `None`
+    /// for a command that has no file to act on.
+    fn options(&self) -> (Option<&Scope>, Switches) {
+        match self {
+            Commands::Init { scope, confirm } => (Some(scope), Switches::from(confirm)),
+            Commands::Install { scope, switches }
+            | Commands::Apply { scope, switches }
+            | Commands::Update { scope, switches }
+            | Commands::Uninstall { scope, switches } => (Some(scope), switches.clone()),
+            Commands::Start {
+                scope, selection, ..
+            }
+            | Commands::Stop {
+                scope, selection, ..
+            }
+            | Commands::Restart {
+                scope, selection, ..
+            }
+            | Commands::Enable {
+                scope, selection, ..
+            }
+            | Commands::Disable {
+                scope, selection, ..
+            } => (Some(scope), Switches::from(selection)),
+            Commands::Status { scope, .. } | Commands::Logs { scope, .. } => {
+                (Some(scope), Switches::default())
+            }
+            Commands::List { scope, .. } | Commands::Add { scope, .. } => {
+                (Some(scope), Switches::default())
+            }
+            Commands::Prune { scope, confirm } => (Some(scope), Switches::from(confirm)),
+            Commands::Set { confirm, .. } => (None, Switches::from(confirm)),
+            Commands::Completions { .. } => (None, Switches::default()),
+        }
+    }
+}
+
+/// These options select and scope; they are read by every command.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub config: Option<PathBuf>,
+    pub user: bool,
+    pub global: bool,
+    /// Include the services kept out of the group by `start` or `stop`.
+    pub all: bool,
+    pub force: bool,
+    pub dry_run: bool,
+    pub verbose: bool,
+}
+
+impl Options {
+    pub fn from(cli: &Cli) -> CliResult<Options> {
+        // A command's own choice wins over one given before its name.
+        let (scope, switches) = cli.command.options();
+        let scope = match scope {
+            Some(scope) if scope.given() => scope,
+            Some(_) => &cli.scope,
+            None if cli.scope.given() => {
+                return Err(CliError::with_help(
+                    format!(
+                        "`rbm {}` does not act on a {FILE_NAME}",
+                        cli.command.name()
+                    ),
+                    "leave the file options out, or name a command that has one, such as `rbm list --user`".to_string(),
+                ));
+            }
+            None => &cli.scope,
+        };
+        Ok(Options {
+            config: scope.config.clone(),
+            user: scope.user,
+            global: scope.global,
+            all: switches.all,
+            force: switches.force,
+            dry_run: switches.dry_run,
+            verbose: cli.verbose > 0,
+        })
+    }
+}
+
+impl Commands {
+    /// What the command is called on the command line.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Commands::Init { .. } => "init",
+            Commands::Install { .. } => "install",
+            Commands::Apply { .. } => "apply",
+            Commands::Update { .. } => "update",
+            Commands::Uninstall { .. } => "uninstall",
+            Commands::Start { .. } => "start",
+            Commands::Stop { .. } => "stop",
+            Commands::Restart { .. } => "restart",
+            Commands::Enable { .. } => "enable",
+            Commands::Disable { .. } => "disable",
+            Commands::Status { .. } => "status",
+            Commands::Logs { .. } => "logs",
+            Commands::List { .. } => "list",
+            Commands::Prune { .. } => "prune",
+            Commands::Add { .. } => "add",
+            Commands::Set { .. } => "set",
+            Commands::Completions { .. } => "completions",
+        }
+    }
+}
+
+/// What a `set` option was given as: a value, or nothing at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Given {
+    Value(String),
+    Bare,
+}
+
+impl Given {
+    /// `None` when the option was left out, `Bare` when it stands alone.
+    pub fn parse(option: Option<String>) -> Option<Given> {
+        option.map(|value| {
+            if value == "?" {
+                Given::Bare
+            } else {
+                Given::Value(value)
+            }
+        })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -60,37 +520,49 @@ pub enum CompletionsCommand {
     /// Install dynamic shell completion files so Tab completion works automatically
     Install {
         /// Install only for this shell; may be repeated (defaults to bash, zsh, and fish)
-        #[arg(short, long, value_enum, action = clap::ArgAction::Append)]
+        #[arg(
+            short,
+            long,
+            value_enum,
+            action = clap::ArgAction::Append,
+            display_order = OWN
+        )]
         shell: Vec<CompletionShell>,
         /// Install into system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user")]
-        system: bool,
+        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        global: bool,
         /// Install into the current user's completion directories
-        #[arg(long, conflicts_with = "system")]
+        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
         user: bool,
         /// Leave shell startup files alone, even where a shell needs a hook to load its completion
-        #[arg(long)]
+        #[arg(long, display_order = OWN + 3)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
         root: Option<PathBuf>,
     },
     /// Remove previously installed shell completion files and startup-file hooks
     Uninstall {
         /// Remove only for this shell; may be repeated (defaults to bash, zsh, and fish)
-        #[arg(short, long, value_enum, action = clap::ArgAction::Append)]
+        #[arg(
+            short,
+            long,
+            value_enum,
+            action = clap::ArgAction::Append,
+            display_order = OWN
+        )]
         shell: Vec<CompletionShell>,
         /// Remove from system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user")]
-        system: bool,
+        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        global: bool,
         /// Remove from the current user's completion directories
-        #[arg(long, conflicts_with = "system")]
+        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
         user: bool,
         /// Leave shell startup files alone and only remove the completion files
-        #[arg(long)]
+        #[arg(long, display_order = OWN + 3)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
         root: Option<PathBuf>,
     },
 }
@@ -227,160 +699,5 @@ fn clap_color_choice_for_streams(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-
-    fn completions(arguments: &[&str]) -> Result<CompletionsCommand, clap::Error> {
-        let mut all = vec!["rbm", "completions"];
-        all.extend(arguments);
-        let cli = parse_from(all)?;
-        // The only subcommand today; revisit when more top-level commands exist.
-        let Commands::Completions { command } = cli.command;
-        Ok(command)
-    }
-
-    #[test]
-    fn generate_accepts_supported_shells_only() {
-        for (input, expected) in [
-            ("bash", CompletionShell::Bash),
-            ("zsh", CompletionShell::Zsh),
-            ("fish", CompletionShell::Fish),
-        ] {
-            assert!(matches!(
-                completions(&["generate", input]).unwrap(),
-                CompletionsCommand::Generate { shell } if shell == expected
-            ));
-        }
-        assert!(completions(&["generate", "tcsh"]).is_err());
-        assert!(completions(&["generate"]).is_err());
-    }
-
-    #[test]
-    fn install_scope_flags_conflict_and_root_stages_either_scope() {
-        assert!(completions(&["install", "--system", "--user"]).is_err());
-        assert!(completions(&["uninstall", "--system", "--user"]).is_err());
-
-        assert!(matches!(
-            completions(&["install", "--system", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
-            CompletionsCommand::Install {
-                shell,
-                system: true,
-                user: false,
-                no_rc: false,
-                root: Some(path),
-            } if shell == vec![CompletionShell::Zsh] && path == Path::new("/tmp/stage")
-        ));
-        assert!(matches!(
-            completions(&["install", "--user"]).unwrap(),
-            CompletionsCommand::Install {
-                shell,
-                system: false,
-                user: true,
-                no_rc: false,
-                root: None,
-            } if shell.is_empty()
-        ));
-        assert!(matches!(
-            completions(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
-            CompletionsCommand::Uninstall {
-                shell,
-                system: false,
-                user: true,
-                no_rc: true,
-                root: Some(path),
-            } if shell.is_empty() && path == Path::new("/tmp/stage")
-        ));
-        assert!(matches!(
-            completions(&["uninstall", "--system"]).unwrap(),
-            CompletionsCommand::Uninstall {
-                shell,
-                system: true,
-                user: false,
-                no_rc: false,
-                root: None,
-            } if shell.is_empty()
-        ));
-    }
-
-    #[test]
-    fn the_shell_option_is_repeatable_and_keeps_the_given_order() {
-        let CompletionsCommand::Install { shell, .. } =
-            completions(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
-        else {
-            panic!("install expected");
-        };
-        assert_eq!(vec![CompletionShell::Fish, CompletionShell::Bash], shell);
-        // An unknown shell is rejected rather than silently ignored.
-        assert!(completions(&["install", "--shell", "tcsh"]).is_err());
-    }
-
-    #[test]
-    fn rejects_unknown_color_choice() {
-        let error = parse_from([
-            "rbm",
-            "--color",
-            "rainbow",
-            "completions",
-            "generate",
-            "bash",
-        ])
-        .expect_err("unknown color choice must fail");
-        assert_eq!(clap::error::ErrorKind::InvalidValue, error.kind());
-    }
-
-    #[test]
-    fn quiet_and_verbose_conflict() {
-        let error = parse_from([
-            "rbm",
-            "--quiet",
-            "--verbose",
-            "completions",
-            "generate",
-            "bash",
-        ])
-        .expect_err("quiet and verbose must conflict");
-        assert_eq!(clap::error::ErrorKind::ArgumentConflict, error.kind());
-    }
-
-    #[test]
-    fn clap_help_uses_the_cli_color_policy_and_actual_output_stream() {
-        let always = ["rbm", "--color", "always", "--help"]
-            .into_iter()
-            .map(OsString::from)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            clap::ColorChoice::Always,
-            clap_color_choice_for_streams(&always, false, false)
-        );
-
-        let never = ["rbm", "--color=never", "--help"]
-            .into_iter()
-            .map(OsString::from)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            clap::ColorChoice::Never,
-            clap_color_choice_for_streams(&never, true, true)
-        );
-
-        let automatic_help = ["rbm", "--help"]
-            .into_iter()
-            .map(OsString::from)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            clap::ColorChoice::Always,
-            clap_color_choice_for_streams(&automatic_help, true, false)
-        );
-        assert_eq!(
-            clap::ColorChoice::Never,
-            clap_color_choice_for_streams(&automatic_help, false, true)
-        );
-
-        let automatic_usage = [OsString::from("rbm")];
-        assert_eq!(
-            clap::ColorChoice::Always,
-            clap_color_choice_for_streams(&automatic_usage, false, true)
-        );
-    }
-}
+#[path = "args_tests.rs"]
+mod tests;

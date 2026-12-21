@@ -8,7 +8,7 @@ use super::{Shell, Verbosity};
 // Shared capture clones and assertion readers need coherent append/snapshot
 // access to bytes. Shell may hold its writer lock before this guard; never
 // call Shell while holding it.
-pub(super) struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct SharedWriter(Arc<Mutex<Vec<u8>>>);
 
 impl SharedWriter {
     pub(super) fn text(&self) -> String {
@@ -31,7 +31,25 @@ impl Write for SharedWriter {
     }
 }
 
-pub(super) fn text_shell() -> (Shell, SharedWriter) {
+/// A shell whose status and result streams are both captured.
+pub(crate) fn captured_shell() -> (Shell, SharedWriter, SharedWriter) {
+    let human = SharedWriter::default();
+    let result = SharedWriter::default();
+    let shell = Shell::with_writers(
+        ShellOptions {
+            color: ColorChoice::Never,
+            verbosity: Verbosity::Normal,
+        },
+        false,
+        false,
+        None,
+        Box::new(human.clone()),
+        Box::new(result.clone()),
+    );
+    (shell, human, result)
+}
+
+pub(crate) fn text_shell() -> (Shell, SharedWriter) {
     let human = SharedWriter::default();
     let shell = Shell::with_writers(
         ShellOptions {

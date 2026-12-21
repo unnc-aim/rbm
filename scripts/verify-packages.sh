@@ -22,23 +22,20 @@ case "$FLAVOR" in
   ubuntu* | debian) PACKAGE_ZSH=/usr/share/zsh/vendor-completions/_rbm ;;
   *) PACKAGE_ZSH=/usr/share/zsh/site-functions/_rbm ;;
 esac
-# install.sh uses the local-software layout instead, the same on every system.
+# install.sh uses the local-software layout instead, the same on every system,
+# except that the bash completion goes next to the bash-completion package when
+# there is one, because a login shell on openSUSE looks in /usr/share alone.
+if [[ -d /usr/share/bash-completion/completions ]]; then
+  SYSTEM_BASH=/usr/share/bash-completion/completions/rbm
+else
+  SYSTEM_BASH=/usr/local/share/bash-completion/completions/rbm
+fi
 LOCAL_FILES=(
-  /usr/local/share/bash-completion/completions/rbm
+  "$SYSTEM_BASH"
   /usr/local/share/zsh/site-functions/_rbm
   /etc/fish/completions/rbm.fish
 )
-# Snippets in other shells are kept as plain text so they are parsed only by
-# the shell that runs them, which is why the expansions must stay literal.
-# shellcheck disable=SC2016
-ZSH_CANDIDATES='
-_describe() { local name="${@: -1}"; print -r -- "${(P)name}"; }
-words=(rbm completions g); CURRENT=3; _clap_dynamic_completer_rbm
-'
-# shellcheck disable=SC2016
-ZSH_REGISTERED='autoload -Uz compinit && compinit -u; [[ ${_comps[rbm]-} == _rbm ]] || exit 9; _rbm'
-# shellcheck disable=SC2016
-FISH_USER='complete --do-complete="rbm completions g"; or exit 9; contains $HOME/.local/bin $PATH'
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 fail() {
   echo "FAIL [$FLAVOR]: $*" >&2
@@ -49,29 +46,11 @@ say() {
   printf '\n=== [%s] %s\n' "$FLAVOR" "$*"
 }
 
-# Complete `rbm completions g` through the real bash-completion machinery.
-bash_candidates() {
-  # shellcheck disable=SC1090,SC1091 # the location differs per distribution
-  {
-    source "${BASH_COMPLETION:-/usr/share/bash-completion/bash_completion}" ||
-      source /etc/bash_completion
-  } 2>/dev/null || fail "bash-completion is not installed"
-  local loader
-  for loader in _comp_load_completion __load_completion _completion_loader; do
-    if declare -F "$loader" >/dev/null; then
-      "$loader" rbm
-      break
-    fi
-  done
-  local COMP_WORDS=(rbm completions g) COMP_CWORD=3 COMP_TYPE=9 COMPREPLY=()
-  _clap_complete_rbm rbm g completions g
-  echo "${COMPREPLY[*]}"
-}
-
-expect_generate() {
-  local what="$1" output="$2"
-  [[ "$output" == *generate* ]] || fail "$what did not offer 'generate' (got: $output)"
-  echo "ok: $what -> $output"
+# Press Tab in a new bash, zsh, and fish of the current user.
+complete_by_tab() {
+  local label="$1"
+  shift
+  env HOME="$HOME" PATH="$PATH" "$HERE/verify-completion.sh" "$label" "$@"
 }
 
 as_tester() {
@@ -118,16 +97,8 @@ for entry in \
   echo "ok: $file"
 done
 
-say "bash: completion is live without restarting"
-expect_generate "bash system" \
-  "$(bash --noprofile --norc -c "$(declare -f bash_candidates); bash_candidates")"
-
-say "zsh: the default fpath picks the file up"
-expect_generate "zsh system" "$(zsh -c "$ZSH_REGISTERED; $ZSH_CANDIDATES")"
-
-say "fish: the vendor directory is scanned"
-expect_generate "fish system" \
-  "$(fish -c 'complete --do-complete="rbm completions g"')"
+say "a new bash, zsh, and fish pick the files up"
+complete_by_tab package
 
 say "uninstalling the package removes every installed file"
 case "$FLAVOR" in
@@ -170,7 +141,7 @@ exercise_installers() {
   done
   # A plain user runs install.sh --system through sudo, which hands rbm
   # SUDO_USER: the system files must still be root's, not that user's.
-  SUDO_USER=tester "$extract/bin/rbm" completions install --system >/dev/null ||
+  SUDO_USER=tester "$extract/bin/rbm" completions install --global >/dev/null ||
     fail "[$label] the install a user starts through sudo failed"
   for file in "${LOCAL_FILES[@]}"; do
     [[ "$(stat -c '%U %a' "$file")" == "root 644" ]] ||
@@ -180,11 +151,8 @@ exercise_installers() {
     fail "[$label] a system install on Linux edited the user's ~/.zshenv"
   echo "ok: system files belong to root"
 
-  expect_generate "[$label] bash, system install" \
-    "$(bash --noprofile --norc -c "$(declare -f bash_candidates); bash_candidates")"
-  expect_generate "[$label] zsh, system install" "$(zsh -c "$ZSH_REGISTERED; $ZSH_CANDIDATES")"
-  expect_generate "[$label] fish, system install" \
-    "$(fish -c 'complete --do-complete="rbm completions g"')"
+  say "[$label] a new bash, zsh, and fish complete by pressing Tab"
+  complete_by_tab "system $label"
 
   "$interpreter" "$extract/uninstall.sh" --system --yes >/dev/null ||
     fail "[$label] uninstall.sh --system failed"
@@ -202,13 +170,14 @@ exercise_installers() {
   grep -q "rbm >>>" /home/tester/.zshenv ||
     fail "[$label] install.sh did not update ~/.zshenv"
   # rbm itself must be reachable: a new zsh finds it through ~/.local/bin.
-  expect_generate "[$label] zsh user" \
-    "$(as_tester zsh -c "command -v rbm >/dev/null || exit 9; $ZSH_REGISTERED; $ZSH_CANDIDATES" 2>/dev/null)"
+  as_tester zsh -c 'command -v rbm' >/dev/null ||
+    fail "[$label] a new zsh does not find rbm through ~/.local/bin"
+  as_tester "$HERE/verify-completion.sh" "user $label" zsh
 
   say "[$label] install.sh --user again (fish login shell, over the zsh install)"
   as_tester env SHELL=/bin/fish "$interpreter" "$extract/install.sh" --user --yes >/dev/null ||
     fail "[$label] the second install.sh --user failed"
-  expect_generate "[$label] fish user" "$(as_tester fish -c "$FISH_USER" 2>/dev/null)"
+  as_tester "$HERE/verify-completion.sh" "user $label" fish
 
   say "[$label] uninstall.sh restores the user's home"
   as_tester env SHELL=/bin/bash "$interpreter" "$extract/uninstall.sh" --yes >/dev/null ||
@@ -234,8 +203,7 @@ exercise_installers() {
     /home/tester/.local/share/zsh/site-functions/_rbm; do
     owned_by_tester "$file"
   done
-  expect_generate "[$label] zsh user after a root install" \
-    "$(as_tester zsh -c "command -v rbm >/dev/null || exit 9; $ZSH_REGISTERED; $ZSH_CANDIDATES" 2>/dev/null)"
+  as_tester "$HERE/verify-completion.sh" "user $label" zsh
   SUDO_USER=tester "$interpreter" "$extract/uninstall.sh" --user --yes >/dev/null ||
     fail "[$label] uninstall.sh as root failed"
   [[ ! -e /home/tester/.local/bin/rbm ]] ||
@@ -247,7 +215,7 @@ exercise_installers() {
   say "[$label] a dry run changes nothing"
   plan="$("$interpreter" "$extract/install.sh" --dry-run --system)"
   [[ "$plan" == *"[dry-run] install -m 0755"* &&
-    "$plan" == *"completions install --system"* ]] ||
+    "$plan" == *"completions install --global"* ]] ||
     fail "[$label] the dry run printed no plan"
   [[ ! -e /usr/local/bin/rbm ]] || fail "[$label] the dry run installed the binary"
   echo "ok: dry run"

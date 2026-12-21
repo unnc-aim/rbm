@@ -10,6 +10,9 @@ pub type CliResult<T = ()> = Result<T, CliError>;
 #[derive(Debug)]
 pub struct CliError {
     report: Option<Error>,
+    /// What went wrong in detail, printed after the error line: the excerpt
+    /// of a rejected config file, or the output of a failed command.
+    details: Option<String>,
     /// What to do instead, printed as `help: ...` below the error.
     help: Option<String>,
     exit_code: i32,
@@ -34,9 +37,23 @@ impl CliError {
         self
     }
 
+    /// An error with something to show for it, after the error line.
+    pub fn with_details(message: impl Into<String>, details: impl Into<String>) -> Self {
+        let mut error = Self::failure(message);
+        error.details = Some(details.into());
+        error
+    }
+
+    /// Attach something to show for an error that came from elsewhere.
+    pub fn details(mut self, details: impl Into<String>) -> Self {
+        self.details = Some(details.into());
+        self
+    }
+
     pub fn new(error: Error, exit_code: i32) -> Self {
         Self {
             report: Some(error),
+            details: None,
             help: None,
             exit_code,
         }
@@ -45,6 +62,7 @@ impl CliError {
     pub fn reported(exit_code: i32) -> Self {
         Self {
             report: None,
+            details: None,
             help: None,
             exit_code,
         }
@@ -54,8 +72,38 @@ impl CliError {
         Self::reported(EXIT_CANCELLED)
     }
 
+    /// An operation the user backed out of, with the usual exit code of an interruption.
+    pub fn interrupted(message: impl Into<String>) -> Self {
+        Self::new(anyhow::anyhow!(message.into()), EXIT_CANCELLED)
+    }
+
     pub fn exit_code(&self) -> i32 {
         self.exit_code
+    }
+
+    /// The `help: ...` line, when the error says what to do instead.
+    pub fn help_text(&self) -> Option<&str> {
+        self.help.as_deref()
+    }
+
+    /// What there is to show for the error, when there is something.
+    pub fn detail_text(&self) -> Option<String> {
+        self.details.clone()
+    }
+
+    /// What went wrong, as one line; empty for a reported exit code.
+    pub fn message(&self) -> String {
+        self.report
+            .as_ref()
+            .map(|report| {
+                report
+                    .to_string()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 
     pub fn render(&self, shell: &Shell) {
@@ -66,6 +114,9 @@ impl CliError {
         let mut causes = error.chain();
         if let Some(error) = causes.next() {
             shell.error(error);
+        }
+        if let Some(details) = &self.details {
+            shell.diagnostic(format!("\n{details}"));
         }
         // Cargo names every cause of the chain under its own heading.
         for cause in causes {
@@ -151,6 +202,20 @@ mod tests {
                 "\nCaused by:\n",
                 "  disk\n",
             ),
+            human.text()
+        );
+    }
+
+    #[test]
+    fn details_follow_the_error_line() {
+        let (shell, human) = text_shell();
+        CliError::with_details(
+            "config is not valid: bad key",
+            "  --> rbm.toml:3:1\n   |\n 3 | bad: yes\n   | ^^^",
+        )
+        .render(&shell);
+        assert_eq!(
+            "error: config is not valid: bad key\n\n  --> rbm.toml:3:1\n   |\n 3 | bad: yes\n   | ^^^\n",
             human.text()
         );
     }

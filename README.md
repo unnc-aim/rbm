@@ -2,12 +2,379 @@
 
 Boot Manager for ROS projects.
 
-`rbm` is a single binary that replaces the per-workspace Makefile wrappers of
-`ros2-systemd-manager`. It runs on Linux distributions and on macOS, and ships
-its own shell completion: the installed script calls back into `rbm` on every
-Tab, so new subcommands and dynamic values work without regenerating any file.
+`rbm` turns what a ROS workspace declares in one `rbm.toml` into systemd
+services. It replaces the `ros2_services.yaml` and the generated Makefile of
+`ros2-systemd-manager` with a single binary that ships its own dynamic shell
+completion: on every Tab the installed script asks `rbm` for the candidates,
+so services, commands and options complete without regenerating any file.
 
-> Status: framework only. The service management commands are still to come.
+```bash
+cd ~/robot_ws
+rbm init            # writes rbm.toml, filled in from this machine
+rbm add             # asks which packages to run, and how
+sudo rbm apply      # writes the unit files, starts the services, enables them on boot
+rbm status
+```
+
+```text
+Services: 5, Active: 4, Inactive: 1, Failed: 0
+========================================================
+  [00] [ACTIVE] <talker.service> starts on boot  ROS 2 demo: publishes Hello World
+  [01] [ACTIVE] <listener.service> starts on boot  ROS 2 demo: hears what the talker says
+  [02] [ACTIVE] <py-listener.service> starts on boot  ROS 2 demo in Python, renamed
+  [03] [INACTIVE] <manual-demo.service> does not start on boot  Started only when named
+  [04] [MISSING] <driver-node.service> not installed; run `rbm apply`
+```
+
+## The config file
+
+Every command works on the nearest `rbm.toml`: the one in the current
+directory, or in the nearest directory above it. A directory anywhere below a
+workspace belongs to it.
+
+```text
+$ rbm list
+error: no rbm.toml was found in /home/ros or any directory above it
+
+help: run `rbm init` here to create one, or select one with `--config FILE`, `--user` or `--global`
+```
+
+Three options name another file. Each goes before or after the command name,
+and one given after it wins. `rbm init` takes the same options to say where
+to write.
+
+| Option                  | Works on                                                           |
+| ----------------------- | ------------------------------------------------------------------ |
+| `--config FILE` (`-c`)  | That file alone, wherever it is                                    |
+| `--user`                | The `rbm.toml` in the home directory, as if the command ran there  |
+| `--global`              | `/etc/rbm.toml`, as if the command ran there                       |
+
+### What the file says
+
+```toml
+# Directories below this one that have an rbm.toml of their own. The commands
+# run here cover their services too.
+submodules = ["perception", "driver_ws"]
+
+# How the services run, unless one of them says otherwise.
+[runtime]
+user = "ros"
+group = "ros"
+home = "/home/ros"
+shell = "/bin/bash"
+restart = "on-failure"
+restart_sec = 3
+# Sourced before a command runs; a relative path starts at the workspace.
+setup = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
+
+# Variables for every service.
+[environment]
+ROS_DOMAIN_ID = 42
+ROS_LOCALHOST_ONLY = "1"
+
+# A service becomes <name>.service. Only name and command are needed.
+[[service]]
+name = "bringup"
+command = "ros2 launch robot_bringup robot.launch.py"
+description = "Everything the robot needs before it moves"
+requires = ["power"]
+options = ["CPUAffinity=2 3"]
+
+[[service]]
+name = "power"
+command = "ros2 run power_driver power_node"
+
+[[service]]
+name = "foxglove-bridge"
+command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
+# A package that came with ROS: the service sources only that.
+setup = ["/opt/ros/jazzy/setup.bash"]
+# Started only when named, and not on boot.
+start = "manual"
+
+[[service]]
+name = "teleop"
+command = "ros2 run teleop teleop_node"
+# Left running by apply, update and uninstall.
+stop = "manual"
+# Started, but not on boot.
+enable = false
+environment = { RCUTILS_COLORIZED_OUTPUT = "0" }
+```
+
+| Key                                | What it says                                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `submodules`                       | Directories below this one that have an `rbm.toml` of their own. See [Submodules](#submodules).    |
+| `[systemd] unit_dir`               | Where the unit files go: `/etc/systemd/system` unless set                                          |
+| `[systemd] wanted_by`              | The target that brings the services up at boot: `multi-user.target` unless set                     |
+| `[runtime] user`, `group`          | The account the services run as. `user` is `root` unless set                                       |
+| `[runtime] home`                   | Its `HOME`: the home directory of the account unless set                                           |
+| `[runtime] shell`                  | The shell that sources `setup` and runs `command`: `/bin/bash`                                     |
+| `[runtime] restart`, `restart_sec` | `Restart=` and `RestartSec=` of the units: `on-failure` and `3`                                    |
+| `[runtime] setup`                  | Scripts a shell sources before it runs a command. Relative to the directory of the service         |
+| `[environment]`                    | Variables for every service, each a string, an integer or a boolean                                |
+
+Every key of `[runtime]` can be set on one service alone, and every service
+has these keys of its own:
+
+| Key                              | What it says                                                                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `name`                           | Required. The service is `<name>.service`, and is called that on the command line with or without the suffix                  |
+| `command`                        | Required. What runs once `setup` is sourced, as it would be typed                                                             |
+| `description`                    | What systemd shows for the unit: the unit name unless set                                                                     |
+| `dir`                            | Where it runs, and where a relative `setup` starts: the directory of the file                                                 |
+| `requires`                       | Services of the same file that must be up first: `Requires=` and `After=`                                                     |
+| `options`                        | More lines for the `[Service]` section, as systemd takes them                                                                 |
+| `user`, `group`, `home`, `setup` | What `[runtime]` says, for this service alone                                                                                 |
+| `environment`                    | Variables on top of `[environment]`, written on one line as `{ KEY = "value" }`                                               |
+| `start = "manual"`               | Started only when named, and not on boot                                                                                      |
+| `stop = "manual"`                | Stopped, disabled or removed only when named. `apply`, `update` and `uninstall` leave it running unless its unit file changed |
+| `enable`                         | Whether to start on boot: `true` unless set                                                                                   |
+
+### Submodules
+
+A workspace can register directories below it that have an `rbm.toml` of
+their own, the way a Git repository has submodules.
+
+- From the directory that registers them, a command without service names acts on its own services and on those of every registered submodule, recursively.
+- From inside one of them, the same command acts on that workspace alone, and on what it registers.
+- Either way, a service of any of them can be named: `rbm restart driver-node` works from both directories.
+- `rbm status` and `rbm list` show the own services first, then the rest of the family after a divider, those of the files above included, registered or not.
+- A registered directory without a readable `rbm.toml` is skipped with a note.
+- `rbm init` inside a workspace asks whether to register the new file in the one above; `--force` answers yes.
+
+## Commands
+
+Commands that change what systemd runs need root: `sudo rbm apply`. The others
+run as anyone.
+
+| Command                       | Short form | What it does                                                                | Replaces                    |
+| ----------------------------- | ---------- | --------------------------------------------------------------------------- | --------------------------- |
+| `rbm init`                    |            | Writes `rbm.toml` for a workspace                                           | `ros2-systemd-manager init` |
+| `rbm add [TARGET]`            |            | Adds services by looking into the packages of the workspace                 | `ros2-systemd-manager add`  |
+| `sudo rbm install`            |            | Writes the unit files; nothing is started                                   | `make install`              |
+| `sudo rbm apply`              | `up`       | Writes the unit files, starts the services, enables them on boot            | `make apply`                |
+| `sudo rbm update`             |            | Stops what it deployed before, removes what the file no longer has, applies | `make update`               |
+| `sudo rbm start [SERVICE…]`   | `on`       | Starts services                                                             | `make start`                |
+| `sudo rbm stop [SERVICE…]`    | `off`      | Stops services                                                              | `make stop`                 |
+| `sudo rbm restart [SERVICE…]` | `cycle`    | Restarts services                                                           | `make restart`              |
+| `sudo rbm enable [SERVICE…]`  |            | Enables services on boot                                                    | `make enable`               |
+| `sudo rbm disable [SERVICE…]` |            | Disables services on boot                                                   | `make disable`              |
+| `sudo rbm uninstall`          | `down`     | Stops, disables and removes the services                                    | `make uninstall`            |
+| `sudo rbm prune`              |            | Removes the units whose `rbm.toml` is gone                                  |                             |
+| `rbm status [SERVICE…]`       | `st`       | Shows what the services are doing                                           | `make status`               |
+| `rbm logs [SERVICE…]`         | `log`      | Follows the journal of the services                                         | `make logs`                 |
+| `rbm list`                    | `ls`       | Prints the unit names, one per line                                         | `make list`                 |
+| `rbm set`                     |            | Writes the ROS DDS variables into shell startup files                       | `ros2-systemd-manager set`  |
+| `rbm completions …`           |            | Installs or removes the shell completion                                    |                             |
+
+A short form is the same command under another name: `rbm ls` is `rbm list`,
+it takes the same options, and it completes on its own.
+
+A service is named by its unit or without the suffix: `talker` is
+`talker.service`. Without names, a command takes a group of the workspace:
+
+- `start` and `enable` take every service that is not `start = "manual"`.
+- `stop` and `disable` take every service that is not `stop = "manual"`.
+- `restart` takes both.
+- `--all` includes the ones left out.
+
+`--dry-run` lists what would be done without changing anything, and `--force`
+takes yes for every question. Each help page lists only what its command
+takes:
+
+| Option                     | Commands                                                             | What it does                                                                          |
+| -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `-c`, `--user`, `--global` | Every command but `set` and `completions`                            | Which `rbm.toml` is worked on                                                         |
+| `-a`, `--all`              | `install`, `apply`, `update`, `uninstall`, and `start` with its kind | Include the services kept out of the group by `start = "manual"` or `stop = "manual"` |
+| `-f`, `--force`            | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`    | Take yes for every question                                                           |
+| `-d`, `--dry-run`          | The same, and `start` with its kind                                  | List what would be done without changing anything                                     |
+| `--color`, `-v`, `-q`      | Every command                                                        | As in Cargo: coloring, diagnostic details, no status lines                            |
+
+`start` and its kind ask nothing, so they take no `--force`. What is left is
+each command's own: `-l` and `--machine` for `status`, `-r` and `--lines N`
+for `logs`, `--machine` for `list`, `--all-packages` and `-u` for `add`.
+
+### `rbm init`
+
+Writes `rbm.toml` into the current directory, filled in from what the machine
+has: the account running the command, and the ROS installation under
+`/opt/ros`, the one the shell already sourced or the only one installed. ROS 2
+and ROS 1 are found the same way, since all a workspace needs from either is
+its `setup.bash`; what follows it differs. A ROS 2 workspace is built by
+colcon into `install`, a ROS 1 one by catkin into `devel`, and ROS 1 needs a
+master before anything else runs, so its file starts with a commented
+`roscore` service.
+
+A `ros2_services.yaml` of `ros2-systemd-manager` in the directory is turned
+into `rbm.toml` when agreed to; the old file stays as it is. An existing
+`rbm.toml` is only written again with `--force`. `--user` and `--global` write
+`~/rbm.toml` and `/etc/rbm.toml`, the latter as root.
+
+### `rbm add`
+
+A wizard over the packages of the workspace, looked into through the ROS
+command line after `setup` is sourced: `ros2` for ROS 2, `rospack` and
+`roslaunch` for ROS 1. For each package it asks how to run it, a launch file or
+an executable, then asks for every argument of a launch file and, on ROS 2,
+for parameters. What it learns is appended to `rbm.toml` around the comments
+already there.
+
+ROS is asked in a clean environment with only the setup scripts sourced, which
+is what a service gets, so that what the wizard finds is what the unit will
+run. In ROS 1, a launch file below `launch/` is written by its path, since
+`roslaunch` only knows the files at the top by name, and an executable is
+whatever `rosrun` would find: under `lib/<package>` or in the package itself.
+
+`TARGET` is a package name or a path inside the workspace, and `--all-packages`
+takes every package. A new service is named after its package, with hyphens:
+`demo_nodes_py` becomes `demo-nodes-py`. `-u` runs `rbm update` afterwards,
+which needs root, so the whole thing is `sudo rbm add -u`.
+
+Only packages installed under the workspace are offered. For one that came
+with ROS, write the service by hand and give it a `setup` of its own.
+
+### `rbm status`
+
+One line per service, as above. `--long` shows the full `systemctl status`
+with the last log lines. `--machine` shows every unit rbm manages on the
+machine, whichever file declares it, grouped by that file.
+
+### `rbm logs`
+
+`journalctl` over the services, following until Ctrl+C. `--recent` prints the
+last lines and exits; `--lines N` says how many, 100 by default. Reading the
+journal of the machine needs root or a group such as `systemd-journal`.
+
+### `rbm list`
+
+The unit names, one per line, for a script to read one from each. With
+`--machine`, every unit rbm manages on the machine.
+
+### `rbm uninstall`
+
+From the workspace that registers submodules, their services are asked about
+first; from inside one, it is the only one on the line. A service with
+`stop = "manual"` is kept unless `--all` is given.
+
+### `rbm prune`
+
+Git has `git prune` for what nothing refers to any more; `rbm prune` stops,
+disables and removes the units whose `rbm.toml` is gone, after a directory
+was moved or deleted. `--dry-run` lists them.
+
+### `rbm set`
+
+Writes the ROS DDS variables into the startup files of the user's shells, for
+the terminals where `ros2 topic echo` and the like run. The services get
+theirs from `[environment]` instead.
+
+| Option                     | Variable                                     | Default                    |
+| -------------------------- | -------------------------------------------- | -------------------------- |
+| `--domain-id [N]`          | `ROS_DOMAIN_ID`                              | `0`                        |
+| `--rmw [NAME]`             | `RMW_IMPLEMENTATION`                         | `rmw_cyclonedds_cpp`       |
+| `--localhost-only [0\|1]`  | `ROS_LOCALHOST_ONLY`                         | `1`                        |
+
+Only what was asked for is written. A flag given without a value, or no flag
+at all, takes its default after a confirmation. `cyclonedds` and `fastrtps`
+are short for the two middleware implementations ROS 2 ships with. An
+assignment a file already has is changed where it is; the rest goes into one
+block of rbm's at the end of the file, which `rbm set` finds again next time.
+`--global` writes `/etc/profile` and `/etc/environment` instead, as root.
+
+## What a service becomes
+
+Each service is one unit file, in `/etc/systemd/system` unless `unit_dir` says
+otherwise, with two lines of rbm's own:
+
+```ini
+# Managed by rbm from /home/ros/robot_ws/rbm.toml
+[Unit]
+Description=Everything the robot needs before it moves
+Requires=power.service
+After=network-online.target power.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ros
+Group=ros
+WorkingDirectory=/home/ros/robot_ws
+Environment=HOME=/home/ros
+Environment=ROS_DOMAIN_ID=42
+Environment=ROS_LOCALHOST_ONLY=1
+ExecStart=/bin/bash -lc 'source "/opt/ros/jazzy/setup.bash" && source "/home/ros/robot_ws/install/setup.bash" && exec ros2 launch robot_bringup robot.launch.py'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+# rbm checksum: 5846658ed997353d
+```
+
+There is no other record of what rbm installed: the first line says which
+`rbm.toml` a unit came from, and the checksum tells a file rbm wrote from one
+somebody edited by hand. Such a file is shown as a diff before it is replaced.
+
+A unit is only written, started or removed on what its `rbm.toml` says. Under
+`sudo`, a file counts only when root or the user who ran `sudo` owns it, so
+that nobody can put a service in a shared directory and wait for root to run
+it.
+
+## Shell completion
+
+Completion is dynamic. Each installed file is a small registration script that
+asks `rbm` for the current candidates, which keeps it in sync with the binary.
+
+- Commands and options complete by their beginning, and options only where the command takes them.
+- A service completes by its beginning, by a word inside its name (`bri` for `ros2-soem-bringup`) or by scattered letters (`dlt` for `ros2-demo-listener`), from the nearest `rbm.toml` and its family.
+- zsh and fish show what each service is, its description or its command, and the file it comes from when that is another one.
+- `--config` completes directories and the `rbm.toml` files inside them.
+
+| Shell | Works after install                |
+| ----- | ---------------------------------- |
+| bash  | Immediately, on the next Tab       |
+| zsh   | A new zsh session, or `exec zsh`   |
+| fish  | A new fish session, or `exec fish` |
+
+Where a shell does not look by itself, `rbm` adds a small managed block to the
+startup file of each installed shell and removes it again on uninstall:
+
+| Shell | Startup file                      | The block arranges                               |
+| ----- | --------------------------------- | ------------------------------------------------ |
+| bash  | `~/.bashrc` and `~/.bash_profile` | `~/.local/bin` on `PATH` (user install)          |
+| zsh   | `~/.zshenv`                       | `PATH`, and the completion directory on `$fpath` |
+| fish  | `~/.config/fish/config.fish`      | `PATH` (user install)                            |
+
+Completions can also be managed by hand:
+
+```bash
+rbm completions generate bash             # print the script
+rbm completions install --user            # user directories, plus startup files
+rbm completions install --user --no-rc    # files only
+rbm completions install --user --shell zsh --shell fish
+rbm completions install --global          # /usr/local/share, /etc/fish (root)
+rbm completions uninstall --user
+```
+
+To load the script from a startup file instead, without installing anything:
+
+```bash
+source <(RBM_COMPLETE=bash rbm)    # bash
+source <(RBM_COMPLETE=zsh rbm)    # zsh, after compinit
+RBM_COMPLETE=fish rbm | source    # fish
+```
+
+## Exit codes
+
+| Code  | When                                                             |
+| ----- | ---------------------------------------------------------------- |
+| `0`   | It worked, or there was nothing to do                            |
+| `2`   | The command line was wrong, as `clap` reports it                 |
+| `101` | rbm could not do it; the error says what, and often what to do   |
+
+`rbm status --long` and `rbm logs` run `systemctl` and `journalctl` as they
+are, and exit with their status.
 
 ## Install
 
@@ -61,6 +428,14 @@ sudo apt install ./rbm_0.1.0-1_amd64.deb
 | macOS 11 and later                         | Yes      | Yes       | Installer run on Mac runners when a release is built  |
 
 The Linux binaries are static, so no particular glibc version is required.
+Services need systemd, so they run on Linux only; on macOS the binary
+installs and completes, and has nothing to manage.
+
+| ROS                   | Status                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| ROS 2 Jazzy           | On a real machine: every command. In a container: `init`, and `add` for a launch file and an executable             |
+| Other ROS 2 releases  | Same layout, expected to work; the `--show-args` output of Humble is covered by tests                               |
+| ROS 1 Noetic          | In a container: `init`, and `add` for a launch file and an executable. Not yet run as services; `set` is ROS 2 only |
 
 | Shell | Completion is loaded by                              | Needs the framework                               |
 | ----- | ---------------------------------------------------- | ------------------------------------------------- |
@@ -70,45 +445,6 @@ The Linux binaries are static, so no particular glibc version is required.
 
 `rbm` asks the installed zsh and fish where they look for completion files, so
 shells installed by Homebrew or MacPorts work as well as the system ones.
-
-## Shell completion
-
-Completion is dynamic. Each installed file is a small registration script that
-asks `rbm` for the current candidates, which keeps it in sync with the binary.
-
-| Shell | Works after install                |
-| ----- | ---------------------------------- |
-| bash  | Immediately, on the next Tab       |
-| zsh   | A new zsh session, or `exec zsh`   |
-| fish  | A new fish session, or `exec fish` |
-
-Where a shell does not look by itself, `rbm` adds a small managed block to the
-startup file of each installed shell and removes it again on uninstall:
-
-| Shell | Startup file                         | The block arranges                               |
-| ----- | ------------------------------------ | ------------------------------------------------ |
-| bash  | `~/.bashrc` and `~/.bash_profile`    | `~/.local/bin` on `PATH` (user install)          |
-| zsh   | `~/.zshenv`                          | `PATH`, and the completion directory on `$fpath` |
-| fish  | `~/.config/fish/config.fish`         | `PATH` (user install)                            |
-
-Completions can also be managed by hand:
-
-```bash
-rbm completions generate bash             # print the script
-rbm completions install --user            # user directories, plus startup files
-rbm completions install --user --no-rc    # files only
-rbm completions install --user --shell zsh --shell fish
-rbm completions install --system          # /usr/local/share, /etc/fish (root)
-rbm completions uninstall --user
-```
-
-To load the script from a startup file instead, without installing anything:
-
-```bash
-source <(RBM_COMPLETE=bash rbm)    # bash
-source <(RBM_COMPLETE=zsh rbm)    # zsh, after compinit
-RBM_COMPLETE=fish rbm | source    # fish
-```
 
 ## Uninstall
 
@@ -141,29 +477,68 @@ bash, such as a build of Apple's bash 3.2.
 
 ### Layout
 
+The layout follows `mmr`: the terminal boundary at the top of `cli/`, then one
+directory per group of commands, with a `mod.rs` that dispatches and one file
+per command.
+
+```text
+src/
+├── main.rs                      the executable
+├── lib.rs
+└── cli/
+    ├── mod.rs                   run, and dispatch to a group
+    ├── args.rs                  the command line
+    ├── color.rs, shell.rs, style.rs, context.rs, error.rs   what Cargo's output looks like
+    ├── test_support.rs
+    ├── completions/             the dynamic completion
+    │   ├── mod.rs               run
+    │   ├── engine.rs            answers a request
+    │   ├── matching.rs          loose matches, ranked
+    │   ├── values.rs            the services of the nearest rbm.toml
+    │   ├── scripts.rs           what the shells load
+    │   ├── install.rs           where the files go, and the startup hooks
+    │   ├── paths.rs, startup.rs
+    │   └── *_tests.rs
+    └── ros/                     the service commands
+        ├── mod.rs               run, and what the commands share
+        ├── init.rs, add.rs, set.rs
+        ├── install.rs, apply.rs, update.rs, uninstall.rs
+        ├── lifecycle.rs         start, stop, restart, enable, disable
+        ├── status.rs, logs.rs, list.rs, prune.rs
+        ├── config.rs            rbm.toml, and the nearest one
+        ├── unit.rs, registry.rs the unit files, and finding them again
+        ├── deploy.rs, systemd.rs
+        ├── prompt.rs, diff.rs
+        ├── distro.rs, introspect.rs
+        ├── edit.rs, legacy.rs
+        └── *_tests.rs
+```
+
+A test module stays inside its file while it is short, and moves next to it as
+`<name>_tests.rs` once it is long. The integration tests under `tests/` are one
+file per subject, with what they share in `tests/support/`.
+
 | Path                             | Purpose                                                 |
 | -------------------------------- | ------------------------------------------------------- |
-| `src/cli/args.rs`                | Command-line definition and parsing                     |
-| `src/cli/shell.rs`               | Cargo-style terminal output boundary                    |
-| `src/cli/style.rs`               | Cargo's terminal palette                                |
-| `src/cli/error.rs`               | Errors and exit codes                                   |
-| `src/cli/completions/mod.rs`     | Embedded dynamic completion, install and uninstall      |
-| `src/cli/completions/paths.rs`   | Where each shell looks for completion files             |
-| `src/cli/completions/startup.rs` | Managed blocks in shell startup files                   |
 | `scripts/install.sh`             | Installer for Linux and macOS                           |
 | `scripts/release-stage.sh`       | Builds one platform into `dist/`                        |
 | `scripts/release-package.sh`     | Builds the distribution packages from `dist/`           |
 | `scripts/verify-install.sh`      | Installs a build as a user and completes in real shells |
 | `scripts/verify-packages.sh`     | Installs and checks a release inside a container        |
+| `scripts/verify-completion.sh`   | Presses Tab in bash, zsh and fish and checks the result |
+| `scripts/verify-in-docker.sh`    | Runs the above on one distribution                      |
 | `packaging/nfpm.yaml`            | Package metadata for deb, rpm, apk and Arch Linux       |
 
 ### Adding a command
 
-Add a variant to `Commands` in `src/cli/args.rs` and a branch to `dispatch` in
-`src/cli/mod.rs`, then write the command in its own module and use the `Shell`
-for output: status and diagnostics go to stderr, results go to stdout. Report
-progress with `status`, remarks with `note`, and failures through `CliError`,
-which takes a `help` line whenever there is something to do instead.
+Add a variant to `Commands` in `src/cli/args.rs` and a branch to the dispatch
+in `src/cli/ros/mod.rs`, then write the command in its own file and use the
+`Shell` for output: status and diagnostics go to stderr, results go to stdout.
+Report progress with `status`, remarks with `note`, and failures through
+`CliError`, which takes a `help` line whenever there is something to do
+instead. `Scope` goes on every command that works on a file, and `Switches` on
+the ones that ask or change something, so that each help page lists only what
+the command takes.
 
 Dynamic values, such as service names read from the workspace configuration, are
 completed by attaching a custom completer to the argument:

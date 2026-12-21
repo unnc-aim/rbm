@@ -16,6 +16,9 @@ dist
 # Contains mutation testing data
 **/mutants.out*/
 
+# Bytecode Python writes next to a script of ours it imported
+__pycache__/
+
 # rustc will dump stack traces when hitting an internal compiler error to PWD
 rustc-ice-*.txt
 

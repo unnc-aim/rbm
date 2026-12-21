@@ -382,7 +382,8 @@ install_binary() {
 # rbm knows where each shell looks for completion files on this system and
 # which startup files it has to adjust; it also writes as the target user.
 install_completions() {
-  local arguments=(completions install "--$SCOPE") shell
+  # rbm calls the system-wide scope of its completion files `--global`.
+  local arguments=(completions install "--${SCOPE/system/global}") shell
   [[ -z "$ROOT" ]] || arguments+=(--root "$ROOT")
   $MODIFY_RC || arguments+=(--no-rc)
   for shell in $SHELLS; do

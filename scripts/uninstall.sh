@@ -178,7 +178,7 @@ ask_yes_no "Remove $BIN, its shell completions, and the rbm startup file blocks?
 }
 
 if [[ "$SCOPE" == "system" ]]; then
-  privileged "$BIN" completions uninstall --system ${ROOT:+--root "$ROOT"}
+  privileged "$BIN" completions uninstall --global ${ROOT:+--root "$ROOT"}
   privileged rm -f -- "$BIN"
 else
   # rbm resolves the user it uninstalls for itself: whoever ran sudo.

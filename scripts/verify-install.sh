@@ -63,6 +63,9 @@ for target in bash zsh fish; do
     "$INSTALL_BASH" "$release/install.sh" --user --yes --shell "$target" >/dev/null
   [[ -x "$home/.local/bin/rbm" ]] || fail "install.sh did not install the binary"
 
+  # The user's own configuration runs compinit later than ~/.zshenv.
+  [[ "$target" != zsh ]] || echo 'autoload -Uz compinit && compinit' >"$home/.zshrc"
+
   case "$target" in
     bash)
       for mode in --login -i; do
@@ -71,29 +74,18 @@ for target in bash zsh fish; do
           fail "bash $mode did not find rbm through the startup file (got: $found)"
       done
       ;;
-    zsh)
-      # The user's own configuration runs compinit later than ~/.zshenv.
-      # shellcheck disable=SC2016 # the code runs in zsh, where it expands
-      shell zsh -c '
-        command -v rbm >/dev/null || exit 9
-        autoload -Uz compinit && compinit -u
-        (( $+functions[_rbm] )) || exit 8
-        _rbm
-        _describe() { local name="${@: -1}"; print -r -- "${(P)name}"; }
-        words=(rbm comp); CURRENT=2; _clap_dynamic_completer_rbm
-      ' >"$home/out" 2>/dev/null || fail "zsh did not register the rbm completion"
-      grep -q '^completions' "$home/out" || fail "zsh offered no candidates (got: $(cat "$home/out"))"
-      ;;
-    fish)
-      # shellcheck disable=SC2016 # the code runs in fish, where it expands
-      shell fish -c '
-        command -v rbm >/dev/null; or exit 9
-        contains $HOME/.local/bin $PATH; or exit 8
-        complete --do-complete="rbm comp"
-      ' >"$home/out" 2>/dev/null || fail "fish did not find rbm through the startup file"
-      grep -q '^completions' "$home/out" || fail "fish offered no candidates (got: $(cat "$home/out"))"
+    zsh | fish)
+      # shellcheck disable=SC2016 # the code runs in the other shell
+      found="$(shell "$target" -c 'command -v rbm' 2>/dev/null | tail -n 1)" || true
+      [[ "$found" == "$home/.local/bin/rbm" ]] ||
+        fail "$target did not find rbm through the startup file (got: $found)"
       ;;
   esac
+  echo "ok: $target finds rbm"
+
+  echo "=== $target: complete in a new $target by pressing Tab"
+  env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
+    HOME="$home" PATH="$BASE_PATH" "$HERE/verify-completion.sh" "$target" "$target"
   echo "ok: $target"
 
   echo "=== $target: uninstall.sh"
