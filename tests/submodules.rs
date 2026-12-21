@@ -76,14 +76,17 @@ fn warnings(workspace: &Path) -> String {
 
 #[test]
 fn a_registered_submodule_that_is_not_there_is_only_a_warning() {
-    let (_temp, workspace, _units, _log) = workspace();
+    let (temp, workspace, _units, _log) = workspace();
+    let systemctl = temp.path().join("systemctl");
 
     let listed = run(&workspace, None, &["list"]);
     assert!(listed.status.success(), "{}", stderr(&listed));
     assert_eq!("base.service\ndriver.service\n", stdout(&listed));
     assert_eq!(warnings(&workspace), stderr(&listed));
 
-    let status = run(&workspace, None, &["status"]);
+    // The stand-in for `systemctl` answers for it, so that this also runs on
+    // a machine without systemd; nothing is installed, so all is inactive.
+    let status = run(&workspace, Some(&systemctl), &["status"]);
     assert!(status.status.success(), "{}", stderr(&status));
     assert!(
         stdout(&status).starts_with("Services: 2, Active: 0, Inactive: 2, Failed: 0\n"),
