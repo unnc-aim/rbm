@@ -1,0 +1,102 @@
+name: CI
+
+# Documentation-only changes do not build anything.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".vscode/**"
+      - ".editorconfig"
+      - ".markdownlint.json"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".vscode/**"
+      - ".editorconfig"
+      - ".markdownlint.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# CI runs on x86_64 Linux only. The other release targets (Linux aarch64 and
+# both Mac architectures) are built and checked by the Release workflow.
+jobs:
+  rust:
+    name: Rust x86_64-unknown-linux-musl
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-musl
+
+      # zsh and bash-completion ship with the image; fish does not.
+      - name: Install fish
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fish
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy on the release target
+        run: cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings
+
+      # Runs against the real shells of the platform: bash-completion, zsh, fish.
+      - name: Test on the release target
+        run: cargo test --locked --target x86_64-unknown-linux-musl
+
+      # The modules are private, so their links are checked only when private
+      # items are documented: a file that moves must take its links along.
+      - name: Doc links
+        run: cargo doc --locked --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Install as a user and complete in a new shell
+        run: scripts/verify-install.sh target/x86_64-unknown-linux-musl/debug/rbm
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+
+      - name: Bash syntax
+        run: for script in scripts/*.sh; do bash -n "$script"; done
+
+      # macOS only has Apple's bash 3.2, so every script that may run there has
+      # to work with it; parsing is checked for all, the installers for real.
+      - name: Installers under Apple's bash 3.2
+        run: |
+          set -euo pipefail
+          version=3.2.57
+          curl -fsSL -o "bash-$version.tar.gz" "https://ftp.gnu.org/gnu/bash/bash-$version.tar.gz"
+          tar -xzf "bash-$version.tar.gz"
+          sudo apt-get install -y -qq build-essential bison zsh fish >/dev/null
+          (cd "bash-$version" && ./configure >/dev/null && make bash >/dev/null 2>&1)
+          test_bash="$PWD/bash-$version/bash"
+          "$test_bash" --version | head -n 1
+          for script in scripts/*.sh; do "$test_bash" -n "$script"; done
+          cargo build --locked
+          RBM_TEST_BASH="$test_bash" scripts/verify-install.sh target/debug/rbm

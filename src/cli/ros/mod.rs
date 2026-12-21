@@ -1,0 +1,39 @@
+//! Running ROS workspaces as systemd services: the successor of the
+//! `ros2-systemd-manager` Makefile.
+//!
+//! Where the Makefile had a target per operation, with or without a service
+//! name, `rbm` has a command: `rbm start chassis` for one service, `rbm start`
+//! for the workspace, `rbm start --all` to include the services that stand
+//! aside by default.
+//!
+//! Every command works on the nearest `rbm.toml`. A command that takes no
+//! service names acts on that workspace and the submodules it registers; a
+//! service of any workspace above it can still be named.
+//!
+//! A directory per part of the job:
+//!
+//! - [`commands`] is the command line of each command, and what they share:
+//!   which file a command works on, and how it gets to root.
+//! - [`config`] reads `rbm.toml` and finds the nearest one; [`config::edit`]
+//!   changes the file in place.
+//! - [`deploy`] writes the unit files and brings systemd in line with them:
+//!   [`deploy::unit`] turns a service into a unit file, and reads back what
+//!   rbm wrote into one; [`deploy::registry`] says which units on the machine
+//!   are rbm's; [`deploy::systemd`] spells out the calls to systemctl.
+//! - [`inspect`] finds the ROS installations of the machine and looks into the
+//!   packages of a workspace.
+//! - [`terminal`] asks on the terminal, and shows what changed.
+
+mod commands;
+pub(super) mod config;
+mod deploy;
+mod inspect;
+mod terminal;
+
+use crate::cli::args::{Commands, Options};
+use crate::cli::error::CliResult;
+use crate::cli::shell::Shell;
+
+pub fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
+    commands::run(command, options, shell)
+}

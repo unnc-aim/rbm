@@ -1,0 +1,90 @@
+//! Embedded, dynamic shell completion.
+//!
+//! `rbm` is its own completion engine. Each installed shell script is a small
+//! registration stub that calls back into the binary with
+//! `RBM_COMPLETE=<shell> rbm -- <words>`, so new subcommands, flags and values
+//! take effect without regenerating any file: the services of the nearest
+//! `rbm.toml` among them, matched loosely and ranked best first.
+//!
+//! - [`engine`] answers a request, as [`engine::values`] reads the workspace
+//!   and [`engine::matching`] ranks what was typed.
+//! - [`engine::scripts`] holds what the shells load.
+//! - [`install`] puts those files where each shell looks, which
+//!   [`install::paths`] knows, and adds the startup-file hook some shells need,
+//!   which [`install::startup`] writes. Both work the same on Linux
+//!   distributions and on macOS.
+//!
+//! Dynamic values are completed by attaching a custom completer to an argument.
+//! This example is compiled by `cargo test`, so it cannot drift from the
+//! `clap_complete` API:
+//!
+//! ```
+//! use clap::Parser;
+//! use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
+//!
+//! fn complete_services(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+//!     let current = current.to_string_lossy();
+//!     ["chassis", "vision-autoaim"]
+//!         .into_iter()
+//!         .filter(|name| name.starts_with(current.as_ref()))
+//!         .map(CompletionCandidate::new)
+//!         .collect()
+//! }
+//!
+//! #[derive(Parser)]
+//! struct Cli {
+//!     #[arg(add = ArgValueCompleter::new(complete_services))]
+//!     service: String,
+//! }
+//!
+//! let cli = Cli::try_parse_from(["rbm", "chassis"]).unwrap();
+//! assert_eq!(cli.service, "chassis");
+//! assert_eq!(1, complete_services("vi".as_ref()).len());
+//! ```
+
+pub(crate) mod engine;
+mod install;
+
+pub(crate) use engine::values::service_completer;
+pub use engine::{config_file_completer, handle_complete_env};
+pub(crate) use install::paths::Environment;
+pub(crate) use install::startup::{Account, current_account, is_root};
+
+use super::args::CompletionsCommand;
+use super::error::CliResult;
+use super::shell::Shell;
+
+pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
+    match command {
+        CompletionsCommand::Generate { shell: target } => {
+            shell.result_raw(&engine::scripts::generate_registration(*target)?);
+            Ok(())
+        }
+        CompletionsCommand::Install {
+            shell: shells,
+            global,
+            user,
+            no_rc,
+            root,
+        } => install::install_command(
+            install::resolve_scope(*global, *user),
+            root.clone(),
+            shells,
+            *no_rc,
+            shell,
+        ),
+        CompletionsCommand::Uninstall {
+            shell: shells,
+            global,
+            user,
+            no_rc,
+            root,
+        } => install::uninstall_command(
+            install::resolve_scope(*global, *user),
+            root.clone(),
+            shells,
+            *no_rc,
+            shell,
+        ),
+    }
+}

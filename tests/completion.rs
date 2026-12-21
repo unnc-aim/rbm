@@ -1,0 +1,382 @@
+//! What a shell is offered on Tab inside a workspace. The shells only show
+//! what rbm's own engine answers to `RBM_COMPLETE=<shell> rbm -- <words>`:
+//! the services of the nearest `rbm.toml`, matched exactly and then loosely,
+//! best first.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+mod support;
+
+use support::stdout;
+
+const CONFIG: &str = r#"[runtime]
+setup = ["/opt/ros/jazzy/setup.bash"]
+
+[[service]]
+name = "ros2-demo-talker.service"
+command = "ros2 launch demo_nodes_cpp talker.launch.xml"
+description = "ROS 2 demo talker"
+
+[[service]]
+name = "ros2-demo-listener.service"
+command = "ros2 launch demo_nodes_cpp listener.launch.xml"
+
+[[service]]
+name = "ros2-soem-bringup.service"
+command = "ros2 launch soem_bringup bringup.launch.xml"
+description = "SOEM bringup"
+
+[[service]]
+name = "sim-world.service"
+command = "ros2 launch sim_bringup world.launch.xml"
+"#;
+
+/// A workspace with the config, a directory inside it, and a directory
+/// outside of it, all under one temporary directory.
+struct Fixture {
+    temp: tempfile::TempDir,
+    root: PathBuf,
+    inner: PathBuf,
+    outside: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().expect("create the fixture");
+    let root = temp.path().join("robot");
+    let inner = root.join("src/demo");
+    let outside = temp.path().join("elsewhere");
+    for directory in [&root, &inner, &outside] {
+        fs::create_dir_all(directory).expect("create a directory");
+    }
+    fs::write(root.join("rbm.toml"), CONFIG).expect("write the config");
+    fs::write(root.join("notes.txt"), "not a config").expect("write a file");
+    fs::write(root.join("other.toml"), "not the config either").expect("write a file");
+    Fixture {
+        temp,
+        root,
+        inner,
+        outside,
+    }
+}
+
+/// What `shell` is offered for the last word when Tab is pressed with the
+/// current directory at `directory`: one candidate per line.
+fn offered(shell: &str, directory: &Path, words: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .env("RBM_COMPLETE", shell)
+        .current_dir(directory)
+        .arg("--")
+        .args(words)
+        .output()
+        .expect("run the completion engine");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("candidates are UTF-8")
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn a_name_starting_with_what_was_typed_is_offered_alone() {
+    let fixture = fixture();
+    let services = |typed: &str| offered("bash", &fixture.root, &["rbm", "status", typed]);
+
+    // Nothing else is mixed in with it.
+    assert_eq!("ros2-demo-talker", services("ros2-demo-t"));
+    assert_eq!("sim-world", services("s"));
+}
+
+#[test]
+fn loose_matches_come_only_when_no_name_starts_with_what_was_typed() {
+    let fixture = fixture();
+    let services = |typed: &str| offered("bash", &fixture.root, &["rbm", "status", typed]);
+
+    // A word inside the name, and letters scattered through it.
+    assert_eq!("ros2-soem-bringup", services("br"));
+    assert_eq!("ros2-demo-listener", services("dlt"));
+}
+
+#[test]
+fn loose_matches_are_offered_best_first() {
+    let fixture = fixture();
+    // `rdt` are the initials of the talker's words, and scattered letters of
+    // the listener's name.
+    assert_eq!(
+        concat!("ros2-demo-talker", "\n", "ros2-demo-listener"),
+        offered("bash", &fixture.root, &["rbm", "status", "rdt"])
+    );
+}
+
+#[test]
+fn zsh_and_fish_get_what_tells_the_services_apart() {
+    let fixture = fixture();
+    // The description of a service, or else the command it runs.
+    let told = [
+        ("ros2-demo-talker", "ROS 2 demo talker"),
+        (
+            "ros2-demo-listener",
+            "ros2 launch demo_nodes_cpp listener.launch.xml",
+        ),
+        ("ros2-soem-bringup", "SOEM bringup"),
+        ("sim-world", "ros2 launch sim_bringup world.launch.xml"),
+    ]
+    .map(|(name, told)| format!("{name}\t{told}"))
+    .join("\n");
+    for shell in ["zsh", "fish"] {
+        assert_eq!(
+            told,
+            offered(shell, &fixture.root, &["rbm", "status", ""]),
+            "{shell}"
+        );
+    }
+    // bash has no room for a description and gets the names alone.
+    assert_eq!(
+        concat!(
+            "ros2-demo-talker",
+            "\n",
+            "ros2-demo-listener",
+            "\n",
+            "ros2-soem-bringup",
+            "\n",
+            "sim-world",
+        ),
+        offered("bash", &fixture.root, &["rbm", "status", ""])
+    );
+}
+
+#[test]
+fn only_files_called_rbm_tom_are_offered_to_config() {
+    let fixture = fixture();
+    // The directories on the way, and the files that have the name rbm
+    // looks for.
+    let candidates = offered("bash", &fixture.root, &["rbm", "--config", ""]);
+    let files: Vec<&str> = candidates.lines().collect();
+    for expected in [".", "src/", "rbm.toml"] {
+        assert!(
+            files.contains(&expected),
+            "{expected} missing from {files:?}"
+        );
+    }
+    assert!(!files.contains(&"notes.txt"), "{files:?}");
+    assert!(!files.contains(&"other.toml"), "{files:?}");
+}
+
+#[test]
+fn the_config_comes_from_the_directory_or_from_the_line() {
+    let fixture = fixture();
+    let config = fixture.root.join("rbm.toml");
+    let named = [
+        "rbm",
+        "--config",
+        config.to_str().expect("the path is UTF-8"),
+        "status",
+        "br",
+    ];
+
+    // Found from the current directory upwards.
+    assert_eq!(
+        "ros2-demo-listener",
+        offered("bash", &fixture.inner, &["rbm", "status", "lis"])
+    );
+    // Named on the line, which works from anywhere.
+    assert_eq!(
+        "ros2-soem-bringup",
+        offered("bash", &fixture.outside, &named)
+    );
+    // Named in the attached form too.
+    let attached = [
+        "rbm",
+        &format!("--config={}", config.display()),
+        "status",
+        "lis",
+    ];
+    assert_eq!(
+        "ros2-demo-listener",
+        offered("bash", &fixture.outside, &attached)
+    );
+    // Without a config there is no service to offer, only the options.
+    let none = offered("bash", &fixture.outside, &["rbm", "status", ""]);
+    assert!(!none.is_empty());
+    assert!(none.lines().all(|option| option.starts_with('-')), "{none}");
+}
+
+#[test]
+fn user_and_global_select_their_file_from_anywhere() {
+    let fixture = fixture();
+    // `--user` is the rbm.toml of the home directory.
+    let home = fixture.temp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("rbm.toml"), CONFIG).unwrap();
+    let in_home = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .env("RBM_COMPLETE", "bash")
+        .env("HOME", &home)
+        .current_dir(&fixture.outside)
+        .arg("--")
+        .args(["rbm", "--user", "status", "br"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&in_home.stdout).contains("ros2-soem-bringup"),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&in_home.stdout),
+        String::from_utf8_lossy(&in_home.stderr)
+    );
+    // Without it, the same directory has nothing to offer.
+    assert!(
+        offered("bash", &fixture.outside, &["rbm", "status", "br"])
+            .lines()
+            .all(|option| option.starts_with('-'))
+    );
+}
+
+#[test]
+fn a_submodule_sees_the_rest_of_the_family_after_its_own_services() {
+    let temp = tempfile::tempdir().unwrap();
+    let robot = temp.path().join("robot");
+    let perception = robot.join("perception");
+    fs::create_dir_all(perception.join("src")).unwrap();
+    fs::write(
+        robot.join("rbm.toml"),
+        concat!(
+            "submodules = [\"perception\"]\n",
+            "[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        perception.join("rbm.toml"),
+        "[[service]]\nname = \"vision\"\ncommand = \"b\"\ndescription = \"Vision\"\n",
+    )
+    .unwrap();
+
+    // Above: the workspace and its submodule, in that order, as its own.
+    assert_eq!(
+        "bringup\nvision",
+        offered("bash", &robot, &["rbm", "status", ""]),
+        "at the top"
+    );
+    assert_eq!(
+        "bringup\ta\nvision\tVision",
+        offered("zsh", &robot, &["rbm", "status", ""]),
+        "at the top, zsh"
+    );
+    // Below: its own first, then what the file above declares, said to be
+    // from there.
+    let below = offered("zsh", &perception.join("src"), &["rbm", "status", ""]);
+    assert_eq!(
+        format!(
+            "vision{tab}Vision{newline}bringup{tab}a (from {})",
+            robot.join("rbm.toml").display(),
+            tab = '\t',
+            newline = '\n',
+        ),
+        below
+    );
+    // A service of the workspace above can be named from below.
+    assert_eq!(
+        "bringup",
+        offered("bash", &perception, &["rbm", "start", "br"])
+    );
+}
+
+#[test]
+fn a_short_form_of_a_command_completes_on_its_own() {
+    let fixture = fixture();
+    // `ls` is a whole short form of `list`, and the beginning of nothing.
+    assert_eq!("ls", offered("bash", &fixture.root, &["rbm", "ls"]));
+    // `st` is one too, though `start` and `stop` begin the same: it comes
+    // first, so that a menu opens on it.
+    assert_eq!(
+        "st\nstart\nstop",
+        offered("bash", &fixture.root, &["rbm", "st"])
+    );
+
+    // It is a command of its own: what follows is what `list` takes.
+    let options = offered("bash", &fixture.root, &["rbm", "ls", "--mac"]);
+    assert_eq!("--machine", options);
+}
+
+#[test]
+fn options_are_offered_where_a_service_belongs_only_as_a_last_resort() {
+    let fixture = fixture();
+    // Where a service belongs, the services and nothing else.
+    let services = offered("bash", &fixture.root, &["rbm", "status", ""]);
+    assert!(
+        services.lines().all(|service| !service.starts_with('-')),
+        "{services}"
+    );
+    // An option is still completed by its beginning.
+    assert_eq!(
+        "--long",
+        offered("bash", &fixture.root, &["rbm", "status", "--lo"])
+    );
+}
+
+/// Ask the embedded engine for candidates, the way a shell stub does: the
+/// word at `index` is the one being completed.
+/// Ask the embedded completion engine for candidates, the way a shell stub does.
+fn complete(shell: &str, index: usize, words: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .env("RBM_COMPLETE", shell)
+        .env("_CLAP_COMPLETE_INDEX", index.to_string())
+        .arg("--")
+        .args(words)
+        .output()
+        .expect("run completion callback")
+}
+
+#[test]
+fn completion_engine_answers_subcommands_flags_and_values() {
+    let subcommand = complete("bash", 1, &["rbm", "comp"]);
+    assert!(subcommand.status.success());
+    assert_eq!("completions", stdout(&subcommand));
+
+    let flag = complete("bash", 1, &["rbm", "--col"]);
+    assert!(flag.status.success());
+    assert_eq!("--color", stdout(&flag));
+
+    let nested = complete("bash", 2, &["rbm", "completions", ""]);
+    assert!(nested.status.success());
+    for expected in ["generate", "install", "uninstall"] {
+        assert!(
+            stdout(&nested).lines().any(|line| line == expected),
+            "'{expected}' missing from: {}",
+            stdout(&nested)
+        );
+    }
+
+    let shells = complete("bash", 3, &["rbm", "completions", "generate", ""]);
+    assert!(shells.status.success());
+    for expected in ["bash", "zsh", "fish"] {
+        assert!(
+            stdout(&shells).lines().any(|line| line == expected),
+            "'{expected}' missing from: {}",
+            stdout(&shells)
+        );
+    }
+}
+
+#[test]
+fn completion_engine_adds_descriptions_for_zsh_and_fish() {
+    let zsh = complete("zsh", 3, &["rbm", "completions", "generate", ""]);
+    assert!(zsh.status.success());
+    assert!(
+        stdout(&zsh).contains("zsh\tZsh (auto-loaded from $fpath)"),
+        "zsh candidates were: {}",
+        stdout(&zsh)
+    );
+
+    let fish = complete("fish", 1, &["rbm", "comp"]);
+    assert!(fish.status.success());
+    assert!(
+        stdout(&fish).starts_with("completions\t"),
+        "fish candidates were: {}",
+        stdout(&fish)
+    );
+}

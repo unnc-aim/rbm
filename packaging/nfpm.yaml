@@ -1,0 +1,89 @@
+# Distribution packages for rbm, built by scripts/release-package.sh.
+#
+# One package per architecture. ARCH, VERSION and RBM_BIN come from the
+# environment; the binary is a static musl build, so nothing is depended on.
+name: rbm
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: Robert He <hnrobert@qq.com>
+description: |-
+  Boot Manager for ROS projects.
+  A single binary that ships its own dynamic shell completion for bash, zsh
+  and fish, replacing per-workspace Makefile wrappers.
+homepage: https://github.com/unnc-aim/rbm
+license: Apache-2.0
+
+contents:
+  - src: ${RBM_BIN}
+    dst: /usr/bin/rbm
+    expand: true
+    file_info:
+      mode: 0755
+  # bash-completion loads these on first Tab; fish scans vendor_completions.d.
+  - src: dist/completions/rbm.bash
+    dst: /usr/share/bash-completion/completions/rbm
+    file_info:
+      mode: 0644
+  - src: dist/completions/rbm.fish
+    dst: /usr/share/fish/vendor_completions.d/rbm.fish
+    file_info:
+      mode: 0644
+  # Debian registers /usr/share/zsh/vendor-completions on the default $fpath;
+  # every other distribution uses zsh's own site directory instead.
+  - src: dist/completions/_rbm
+    dst: /usr/share/zsh/vendor-completions/_rbm
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: dist/completions/_rbm
+    dst: /usr/share/zsh/site-functions/_rbm
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: dist/completions/_rbm
+    dst: /usr/share/zsh/site-functions/_rbm
+    packager: apk
+    file_info:
+      mode: 0644
+  - src: dist/completions/_rbm
+    dst: /usr/share/zsh/site-functions/_rbm
+    packager: archlinux
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/rbm/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/rbm/LICENSE
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/rbm/LICENSE
+    packager: apk
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/rbm/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    recommends:
+      - bash-completion
+
+rpm:
+  group: Applications/System
+  summary: Boot Manager for ROS projects
+  packager: Robert He <hnrobert@qq.com>
+
+archlinux:
+  packager: Robert He <hnrobert@qq.com>

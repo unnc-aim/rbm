@@ -1,0 +1,355 @@
+name: Release
+
+# Publishes a GitHub Release with tarballs for Linux and macOS, Linux
+# .deb/.rpm/.apk/Arch packages, and SHA256SUMS.
+#
+# - Tag push (vX.Y.Z): builds and publishes that tag.
+# - Manual run with a version: bumps Cargo.toml and Cargo.lock, commits the
+#   bump, tags vX.Y.Z, then builds and publishes. Rerunning a failed release is
+#   safe: an existing tag is reused and the draft release is completed.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (semver), e.g. 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # branch and tag history for the bump commit
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve version and tag
+        id: release
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          current="$(sed -n '/^\[package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p')"
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            version="$(scripts/bump-version.sh "$REQUESTED_VERSION" | head -n 1)"
+            if ! git diff --quiet; then
+              git add Cargo.toml Cargo.lock
+              git commit -m "chore(release): bump version to $version"
+              git push origin "HEAD:$GITHUB_REF_NAME"
+            fi
+          else
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" != "$current" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the Cargo.toml version $current"
+              exit 1
+            fi
+          fi
+
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "tag $tag already exists; resuming the release"
+          else
+            git tag -a "$tag" -m "Release $tag"
+            git push origin "$tag"
+          fi
+
+          # Bot pushes do not trigger sync-develop.yml, so keep develop aligned
+          # with main here. A rejected push means develop has its own commits.
+          if [[ "$GITHUB_REF_NAME" == "main" ]] && git fetch origin develop 2>/dev/null; then
+            if ! git push origin "HEAD:develop"; then
+              echo "::error::develop has commits that are not in main; merge them first"
+              exit 1
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.asset }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Static Linux binaries; no particular glibc version is needed.
+          - asset: linux-x64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - asset: linux-arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          # Built natively on each Mac architecture.
+          - asset: macos-arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+          - asset: macos-x64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+    steps:
+      # The bump commit and the tag are created by the prepare job, so the
+      # workflow's own commit is already outdated here.
+      - name: Checkout the tagged commit
+        uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.prepare.outputs.version }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Stamp version and build time
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_time="$(git log -1 --format=%ct)"
+          {
+            echo "RBM_RELEASE_VERSION=${{ needs.prepare.outputs.version }}"
+            echo "RBM_BUILD_TIMESTAMP_SECS=$commit_time"
+            echo "SOURCE_DATE_EPOCH=$commit_time"
+          } >> "$GITHUB_ENV"
+
+      - name: Stage binary and tarball
+        run: scripts/release-stage.sh ${{ matrix.target }} ${{ matrix.asset }}
+
+      # The release binary, installed the way users do it: Apple's bash 3.2
+      # and zsh on macOS, bash-completion and zsh on Linux.
+      - name: Install fish (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fish
+
+      - name: Install fish (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fish
+
+      - name: Install as a user and complete in a new shell
+        run: scripts/verify-install.sh dist/${{ matrix.asset }}/rbm
+
+      - name: Upload staged files
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download staged files
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: v2.49.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/goreleaser/nfpm/releases/download/$NFPM_VERSION"
+          archive="nfpm_${NFPM_VERSION#v}_Linux_x86_64.tar.gz"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o checksums.txt "$base/checksums.txt"
+          grep " $archive\$" checksums.txt | sha256sum -c -
+          tar -xzf "$archive" nfpm
+          install -m 0755 nfpm "$RUNNER_TEMP/nfpm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Build deb, rpm, apk and Arch packages
+        run: scripts/release-package.sh
+
+      - name: Upload packages and tarballs
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            dist/*.tar.gz
+            dist/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify on ${{ matrix.flavor }}
+    needs: package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download packages and tarballs
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - name: Install and complete inside the distribution
+        run: scripts/verify-in-docker.sh ${{ matrix.flavor }}
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages and tarballs
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - name: Collect assets
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p dist/upload
+          cp dist/*.tar.gz dist/packages/* dist/upload/
+
+          version="$(basename dist/upload/rbm-v*-linux-x64.tar.gz |
+            sed -E 's/^rbm-v(.*)-linux-x64\.tar\.gz$/\1/')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '$version'"
+            exit 1
+          fi
+
+          expected=(
+            "rbm-v${version}-linux-x64.tar.gz"
+            "rbm-v${version}-linux-arm64.tar.gz"
+            "rbm-v${version}-macos-arm64.tar.gz"
+            "rbm-v${version}-macos-x64.tar.gz"
+            "rbm_${version}-1_amd64.deb"
+            "rbm_${version}-1_arm64.deb"
+            "rbm-${version}-1.x86_64.rpm"
+            "rbm-${version}-1.aarch64.rpm"
+            "rbm_${version}-r1_x86_64.apk"
+            "rbm_${version}-r1_aarch64.apk"
+            "rbm-${version}-1-x86_64.pkg.tar.zst"
+            "rbm-${version}-1-aarch64.pkg.tar.zst"
+          )
+          for asset in "${expected[@]}"; do
+            if [[ ! -f "dist/upload/$asset" ]]; then
+              echo "::error::Release asset '$asset' is missing or has a mismatched version"
+              exit 1
+            fi
+          done
+
+          # Asset names must match what install.sh looks up in SHA256SUMS.
+          (cd dist/upload && sha256sum "${expected[@]}" > SHA256SUMS)
+          expected+=("SHA256SUMS")
+
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "expected=${expected[*]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.assets.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.assets.outputs.version }}
+        run: |
+          set -euo pipefail
+          read -r -a expected <<< "${{ steps.assets.outputs.expected }}"
+
+          state="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          case "$state" in
+            false)
+              echo "Release $RELEASE_TAG is already published"
+              exit 0
+              ;;
+            true)
+              echo "Resuming draft release $RELEASE_TAG"
+              ;;
+            "")
+              gh release create "$RELEASE_TAG" \
+                --draft \
+                --target "$GITHUB_SHA" \
+                --title "rbm v$RELEASE_VERSION" \
+                --generate-notes
+              ;;
+            *)
+              echo "::error::Unexpected release state '$state'"
+              exit 1
+              ;;
+          esac
+
+          gh release upload "$RELEASE_TAG" dist/upload/* --clobber
+
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
+          )
+          for asset in "${expected[@]}"; do
+            if ! printf '%s\n' "${uploaded[@]}" | grep -Fqx -- "$asset"; then
+              echo "::error::Release asset '$asset' was renamed or is missing"
+              exit 1
+            fi
+          done
+
+          gh release edit "$RELEASE_TAG" \
+            --title "rbm v$RELEASE_VERSION" \
+            --draft=false \
+            --latest
+
+          {
+            echo "## rbm v$RELEASE_VERSION"
+            echo ""
+            echo "Install the latest release:"
+            echo ""
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | bash"
+            echo '```'
+            echo ""
+            echo "The same command installs on macOS (Apple Silicon and Intel)."
+            echo ""
+            echo "Or download a package for your Linux distribution from the assets below."
+          } >> "$GITHUB_STEP_SUMMARY"

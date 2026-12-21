@@ -1,0 +1,41 @@
+[package]
+name = "rbm"
+version = "0.1.0"
+edition = "2024"
+description = "Boot Manager for ROS projects"
+license = "Apache-2.0"
+repository = "https://github.com/unnc-aim/rbm"
+readme = "README.md"
+authors = ["Robert He <hnrobert@qq.com>"]
+keywords = ["ros", "ros2", "systemd", "cli"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anstyle = "1.0"
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+crossterm = "0.28"
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+# Pure Rust on purpose: the Linux binaries are static, so no C library may creep in.
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+shlex = "1.3"
+time = { version = "0.3", features = ["local-offset"] }
+# Reading and editing rbm.toml; the editing keeps comments and order, which
+# `rbm add` needs. Pure Rust as well.
+toml_edit = { version = "0.25", features = ["serde"] }
+unicode-width = "0.2"
+
+# User, group and home-directory lookup through the system password database,
+# which is the same on Linux and macOS (no getent or dscl involved).
+[target.'cfg(unix)'.dependencies]
+uzers = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
