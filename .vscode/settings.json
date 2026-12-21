@@ -1,4 +1,11 @@
 {
+  // In the Explorer, `tests.rs` is folded under the `mod.rs` beside it; click
+  // the arrow to open one. Explorer: File Nesting decides what folds.
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.expand": false,
+  "explorer.fileNesting.patterns": {
+    "mod.rs": "tests.rs"
+  },
   // `brige` and `vison` are misspelled on purpose in tests, as input.
   "cSpell.words": [
     "adduser",
