@@ -171,6 +171,9 @@ impl From<&Selection> for Switches {
 pub enum Commands {
     /// Create rbm.toml for the workspace in the current directory
     Init {
+        /// Write a short file: the commands, one example service and the sections
+        #[arg(long, display_order = OWN)]
+        minimal: bool,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -397,7 +400,7 @@ impl Commands {
     /// for a command that has no file to act on.
     fn options(&self) -> (Option<&Scope>, Switches) {
         match self {
-            Commands::Init { scope, confirm } => (Some(scope), Switches::from(confirm)),
+            Commands::Init { scope, confirm, .. } => (Some(scope), Switches::from(confirm)),
             Commands::Install { scope, switches }
             | Commands::Apply { scope, switches }
             | Commands::Update { scope, switches }

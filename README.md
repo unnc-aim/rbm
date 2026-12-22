@@ -209,16 +209,16 @@ takes:
 | `--color`, `-v`, `-q`      | Every command                                                                                   | As in Cargo: coloring, diagnostic details, no status lines                            |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule
-status` only looks. What is left is each command's own: `-l` and `--machine`
-for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`,
-`--all-packages`, `--external` (`-e`) and `-u` for `add`. `rbm submodule`
-takes the file options before or after its subcommand.
+status` only looks. What is left is each command's own: `--minimal` for
+`init`, `-l` and `--machine` for `status`, `-r` and `--lines N` for `logs`,
+`--machine` for `list`, `--all-packages`, `--external` (`-e`) and `-u` for
+`add`. `rbm submodule` takes the file options before or after its subcommand.
 
 **Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `submodule` · `set`
 
 ### Action reference
 
-- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[runtime]` filled in with the account running the command and the ROS installation under `/opt/ros`. The `ROS_DOMAIN_ID` of the shell goes into `[environment]`. Use `--force` to write it again, or `--config FILE` to write elsewhere. See [Init](#init).
+- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[runtime]` filled in with the account running the command and the ROS installation under `/opt/ros`. The `ROS_DOMAIN_ID` of the shell goes into `[environment]`. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
 - **`install`** — Writes the unit files and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service whose `setup` script is missing is skipped with a warning, and the others are still installed. **Requires root.**
 - **`apply`** — Writes the unit files, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started; one with `enable = false` is started but not enabled. **Requires root.**
 - **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Only the units this file owns are touched. **Requires root.**
@@ -451,6 +451,10 @@ rbm init
 Generates:
 
 - `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[runtime]` filled in from the account running the command and the ROS installation under `/opt/ros`. The `ROS_DOMAIN_ID` the shell has goes into `[environment]`. A service is added by `rbm add`, or by filling in an example.
+
+For a workspace whose services `rbm add` will write, `rbm init --minimal` gives
+a short file instead: the commands, one commented service with every key, and
+the same sections, without the notes and the four examples.
 
 The ROS installation is the one the shell already sourced or the only one
 installed. ROS 2 and ROS 1 are found the same way, since all a workspace needs

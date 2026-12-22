@@ -31,7 +31,7 @@ use crate::cli::shell::{DIVIDER, Shell};
 
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
     match command {
-        Commands::Init { .. } => init::run(options, shell),
+        Commands::Init { minimal, .. } => init::run(*minimal, options, shell),
         Commands::Add {
             target,
             all_packages,

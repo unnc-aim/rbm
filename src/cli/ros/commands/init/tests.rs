@@ -50,6 +50,7 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         &identity(),
         Some(&distro("jazzy", Generation::Ros2)),
         Some("42"),
+        false,
     );
     nothing_running(&content);
     comments_after_the_last_table(&content);
@@ -90,6 +91,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
         &identity(),
         Some(&distro("noetic", Generation::Ros1)),
         Some("42"),
+        false,
     );
     nothing_running(&content);
     comments_after_the_last_table(&content);
@@ -127,7 +129,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
 
 #[test]
 fn without_a_distribution_the_setup_line_is_left_as_an_example() {
-    let content = template(&identity(), None, None);
+    let content = template(&identity(), None, None, false);
     nothing_running(&content);
     comments_after_the_last_table(&content);
     assert!(
@@ -147,6 +149,114 @@ fn without_a_distribution_the_setup_line_is_left_as_an_example() {
 }
 
 #[test]
+fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
+    let content = template(
+        &identity(),
+        Some(&distro("jazzy", Generation::Ros2)),
+        Some("42"),
+        true,
+    );
+    nothing_running(&content);
+    // The sections as in the full file, and the file ends on the last of
+    // them: a service of `rbm add` goes after it.
+    assert!(
+        content.contains("user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\n"),
+        "{content}"
+    );
+    assert!(
+        content.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+        "{content}"
+    );
+    assert!(
+        content.ends_with("[environment]\nROS_DOMAIN_ID = 42\n"),
+        "{content}"
+    );
+    // One service with every key, as a comment.
+    for key in [
+        "# command = \"ros2 launch robot_bringup robot.launch.py\"",
+        "# requires = [\"power\"]",
+        "# options = [\"CPUAffinity=2 3\"]",
+        "# user = \"root\"",
+        "# setup = [\"/opt/ros/jazzy/setup.bash\"]",
+        "# restart = \"always\"",
+        "# restart_sec = 10",
+        "# dir = \".\"",
+        "# start = \"manual\"",
+        "# stop = \"manual\"",
+        "# enable = true",
+        "# environment = { KEY = \"value\" }",
+    ] {
+        assert!(content.contains(key), "{key}\n{content}");
+    }
+    // None of what the full file says beyond that.
+    for absent in [
+        "# Notes:",
+        "Example of a service that:",
+        "[systemd]",
+        "foxglove_bridge",
+    ] {
+        assert!(!content.contains(absent), "{absent}\n{content}");
+    }
+    assert!(
+        content.lines().count() < 60,
+        "{} lines",
+        content.lines().count()
+    );
+
+    // What the settings say is read back like the full file's.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rbm.toml");
+    std::fs::write(&path, &content).unwrap();
+    let talker = edit::Entry {
+        name: "talker".to_string(),
+        command: "ros2 run demo_nodes_cpp talker".to_string(),
+        description: None,
+        setup: None,
+    };
+    edit::write_services(&path, &[(talker, false)]).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(&content), "{text}");
+    assert_eq!(
+        1,
+        Workspace::parse(root.path(), &path, &text)
+            .unwrap()
+            .services()
+            .len()
+    );
+    // The commented list of submodules is filled in its place here too.
+    assert!(edit::register_submodule(&path, "driver").unwrap());
+    let registered = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        registered.contains("# the commands run here cover them too.\nsubmodules = [\"driver\"]\n"),
+        "{registered}"
+    );
+}
+
+#[test]
+fn a_minimal_file_for_ros1_starts_with_a_master() {
+    let content = template(
+        &identity(),
+        Some(&distro("noetic", Generation::Ros1)),
+        None,
+        true,
+    );
+    nothing_running(&content);
+    assert!(content.ends_with("[environment]\n"), "{content}");
+    assert!(
+        content.contains("For example ROS_IP = 192.168.1.10"),
+        "{content}"
+    );
+    assert!(
+        content.contains("# command = \"roslaunch robot_bringup robot.launch\""),
+        "{content}"
+    );
+    // The master comes first, and the rest is as in ROS 2.
+    let master = content.find("# name = \"roscore\"").unwrap();
+    let example = content.find("# name = \"bringup\"").unwrap();
+    assert!(master < example, "{content}");
+}
+
+#[test]
 fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("rbm.toml");
@@ -154,6 +264,7 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
         &identity(),
         Some(&distro("jazzy", Generation::Ros2)),
         Some("42"),
+        false,
     );
     std::fs::write(&path, &content).unwrap();
 

@@ -63,6 +63,37 @@ fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
 }
 
 #[test]
+fn init_minimal_writes_a_short_file() {
+    let root = fresh();
+    let output = rbm()
+        .args(["init", "--minimal"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    // The sections filled in as the full file has them, around a few lines:
+    // none of the notes, and one example of a service.
+    let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
+    let account = whoami();
+    assert!(
+        text.contains(&format!("user = \"{}\"", account.name)),
+        "{text}"
+    );
+    assert!(!text.contains("# Notes:"), "{text}");
+    assert!(text.contains("# name = \"bringup\""), "{text}");
+    assert!(text.contains("[runtime]\n"), "{text}");
+    // It is one rbm works with right away.
+    let status = rbm()
+        .args(["status"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", stderr(&status));
+    assert_eq!("No services found\n", stdout(&status));
+}
+
+#[test]
 fn an_existing_file_is_only_written_again_with_force() {
     let root = fresh();
     rbm()

@@ -21,17 +21,18 @@ use crate::cli::shell::Shell;
 
 use legacy::LEGACY_FILE;
 
-pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
-    if create(options, shell)? {
+pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
+    if create(options, minimal, shell)? {
         shell.note("add services with `rbm add`, then start them with `sudo rbm apply`");
     }
     Ok(())
 }
 
 /// Write the file, and register the new workspace in the one above when
-/// agreed: whether anything was written. `rbm submodule add` writes a file
-/// for a directory without one the same way.
-pub(super) fn create(options: &Options, shell: &Shell) -> CliResult<bool> {
+/// agreed: whether anything was written. With `minimal` the file is the short
+/// one. `rbm submodule add` writes a file for a directory without one the same
+/// way.
+pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResult<bool> {
     let prompts = Prompts::new(shell, options.force, options.dry_run);
     let identity = Identity::current()?;
     let target = target(options, &identity)?;
@@ -74,6 +75,7 @@ pub(super) fn create(options: &Options, shell: &Shell) -> CliResult<bool> {
             )
             .as_ref(),
             std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
+            minimal,
         ),
     };
     if let Err(error) = Workspace::parse(&directory, &target, &content) {
@@ -202,35 +204,113 @@ impl Identity {
     }
 }
 
-/// A new file, laid out like the one `ros2-systemd-manager` scaffolds: notes
-/// on what a service can say, the commands, the sections filled in from the
-/// machine, and a commented example of each kind of service. Nothing runs
-/// until a service is added.
-fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) -> String {
-    // catkin builds a ROS 1 workspace into `devel`, colcon a ROS 2 one into
-    // `install`; and nothing in ROS 1 runs before a master does.
-    let ros1 = distro.is_some_and(|distro| distro.generation == Generation::Ros1);
-    // Jazzy is the example on a machine without a distribution.
-    let ros_setup = distro
-        .map_or_else(
-            || Path::new("/opt/ros/jazzy/setup.bash").to_path_buf(),
-            Distro::setup_script,
-        )
-        .to_string_lossy()
-        .into_owned();
-    let workspace_setup = if ros1 {
-        "devel/setup.bash"
+/// A new file for the workspace. With `minimal`, what there is to edit and
+/// nothing more: the commands, one commented service with every key, and the
+/// sections. Otherwise laid out like the one `ros2-systemd-manager`
+/// scaffolds: notes on what a service can say, the commands, the sections
+/// filled in from the machine, and a commented example of each kind of
+/// service. Nothing runs until a service is added.
+fn template(
+    identity: &Identity,
+    distro: Option<&Distro>,
+    domain: Option<&str>,
+    minimal: bool,
+) -> String {
+    let machine = Machine::of(distro, domain);
+    if minimal {
+        without_notes(identity, &machine)
     } else {
-        "install/setup.bash"
-    };
-    let setup = format!(
-        "{} = [{}, {}]",
-        if distro.is_some() { "setup" } else { "# setup" },
-        string(&ros_setup),
-        string(workspace_setup)
-    );
+        with_notes(identity, &machine)
+    }
+}
+
+/// What a new file takes from the machine it is written on.
+struct Machine {
+    /// catkin builds a ROS 1 workspace into `devel`, colcon a ROS 2 one into
+    /// `install`; and nothing in ROS 1 runs before a master does.
+    ros1: bool,
+    /// The setup script of the ROS installation, Jazzy as the example on a
+    /// machine without one.
+    ros_setup: String,
+    /// The `setup` of `[runtime]` as a line, commented out without an
+    /// installation to source.
+    setup: String,
+    /// An example of a variable, ending the comment above `[environment]`.
+    example: &'static str,
+    /// The domain of the shell as a line of `[environment]`; ROS 1 has none.
+    domain: String,
+    /// A commented `roscore` for ROS 1, and nothing for ROS 2.
+    master: &'static str,
+}
+
+impl Machine {
+    fn of(distro: Option<&Distro>, domain: Option<&str>) -> Self {
+        let ros1 = distro.is_some_and(|distro| distro.generation == Generation::Ros1);
+        // Jazzy is the example on a machine without a distribution.
+        let ros_setup = distro
+            .map_or_else(
+                || Path::new("/opt/ros/jazzy/setup.bash").to_path_buf(),
+                Distro::setup_script,
+            )
+            .to_string_lossy()
+            .into_owned();
+        let workspace_setup = if ros1 {
+            "devel/setup.bash"
+        } else {
+            "install/setup.bash"
+        };
+        let setup = format!(
+            "{} = [{}, {}]",
+            if distro.is_some() { "setup" } else { "# setup" },
+            string(&ros_setup),
+            string(workspace_setup)
+        );
+        // A domain is what ROS 2 networks are told apart by; ROS 1 is told
+        // where to find a machine.
+        let (example, domain, master) = if ros1 {
+            (
+                " For example ROS_IP = 192.168.1.10, for other machines to find this one.",
+                String::new(),
+                "# ROS 1 needs a master before anything else runs.\n\
+                 # [[service]]\n\
+                 # name = \"roscore\"\n\
+                 # command = \"roscore\"\n\
+                 #\n",
+            )
+        } else {
+            (
+                " For example ROS_DOMAIN_ID = 0, to tell networks apart.",
+                match domain {
+                    Some(domain) => format!("ROS_DOMAIN_ID = {domain}\n"),
+                    None => String::new(),
+                },
+                "",
+            )
+        };
+        Machine {
+            ros1,
+            ros_setup,
+            setup,
+            example,
+            domain,
+            master,
+        }
+    }
+}
+
+/// The file with everything said, laid out like the one
+/// `ros2-systemd-manager` scaffolds.
+fn with_notes(identity: &Identity, machine: &Machine) -> String {
+    let Machine {
+        ros1,
+        ros_setup,
+        setup,
+        example,
+        domain,
+        master,
+    } = machine;
     // The commands of the example services, as the generation writes them.
-    let (foxglove, soem, chassis, autoaim) = if ros1 {
+    let (foxglove, soem, chassis, autoaim) = if *ros1 {
         (
             "roslaunch foxglove_bridge foxglove_bridge.launch",
             "roslaunch soem_bringup bringup.launch",
@@ -245,20 +325,12 @@ fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) 
             "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml",
         )
     };
-    // A domain is what ROS 2 networks are told apart by, and `rbm set` is
-    // ROS 2's; ROS 1 is told where to find a machine.
-    let (notes, commands, example, domain, master) = if ros1 {
+    // `rbm set` is ROS 2's; ROS 1 is told where to find a machine.
+    let (notes, commands) = if *ros1 {
         (
             "# 9) [environment] holds variables for every service, ROS_IP among them to\n\
              #    tell other machines where to find this one.\n",
             "and start, stop, restart, enable, disable, logs, list and prune.",
-            " For example ROS_IP = 192.168.1.10, for other machines to find this one.",
-            String::new(),
-            "# ROS 1 needs a master before anything else runs.\n\
-             # [[service]]\n\
-             # name = \"roscore\"\n\
-             # command = \"roscore\"\n\
-             #\n",
         )
     } else {
         (
@@ -269,12 +341,6 @@ fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) 
              #    Typical use: Foxglove shows the topics and a terminal shows none, as\n\
              #    the shell is on another domain: `rbm set`, then open a new terminal.\n",
             "and start, stop, restart, enable, disable, logs, list, prune and set.",
-            " For example ROS_DOMAIN_ID = 0, to tell networks apart.",
-            match domain {
-                Some(domain) => format!("ROS_DOMAIN_ID = {domain}\n"),
-                None => String::new(),
-            },
-            "",
         )
     };
     format!(
@@ -406,7 +472,7 @@ restart_sec = 3
         user = string(&identity.user),
         group = string(&identity.group),
         home = string(&identity.home.to_string_lossy()),
-        ros_setup = string(&ros_setup),
+        ros_setup = string(ros_setup),
         setup = setup,
         notes = notes,
         commands = commands,
@@ -417,6 +483,83 @@ restart_sec = 3
         soem = soem,
         chassis = chassis,
         autoaim = autoaim,
+    )
+}
+
+/// The short file: what there is to edit, and one service saying every key.
+fn without_notes(identity: &Identity, machine: &Machine) -> String {
+    let launch = if machine.ros1 {
+        "roslaunch robot_bringup robot.launch"
+    } else {
+        "ros2 launch robot_bringup robot.launch.py"
+    };
+    format!(
+        r#"# Services of this workspace as systemd units. The file covers everything
+# below this directory, and `rbm` works on the nearest one.
+#
+#   rbm add          add services by looking into the packages of the workspace
+#   sudo rbm apply   write the unit files, start the services, start them on boot
+#   rbm status       see what the services are doing
+#
+# A service is a [[service]] table at the end of this file, and becomes
+# <name>.service. Everything but name and command is optional:
+#
+{master}# [[service]]
+# name = "bringup"
+# command = "{launch}"
+# description = "What it does, as systemd shows it"
+# # Units that must be up first; services of this file.
+# requires = ["power"]
+# # Lines for the [Service] section, as systemd takes them.
+# options = ["CPUAffinity=2 3"]
+# # Run as root, in place of the account of [runtime].
+# user = "root"
+# # In place of the `setup` of [runtime]; a relative path starts at `dir`.
+# setup = [{ros_setup}]
+# # How systemd restarts this one, in place of [runtime].
+# restart = "always"
+# restart_sec = 10
+# # Where it runs, and where a relative `setup` starts; this directory.
+# dir = "."
+# # Started only when named, and not on boot.
+# start = "manual"
+# # Stopped, disabled or removed only when named.
+# stop = "manual"
+# # Start on boot, which is the default.
+# enable = true
+# # Variables on top of [environment].
+# environment = {{ KEY = "value" }}
+#
+# Directories below this one that have an rbm.toml of their own, at any depth:
+# the commands run here cover them too.
+# submodules = ["perception", "src/driver_ws"]
+
+# How the services run, unless one of them says otherwise. A service sets
+# user, group, home, setup, restart or restart_sec of its own.
+[runtime]
+user = {user}
+group = {group}
+home = {home}
+shell = "/bin/bash"
+restart = "on-failure"
+restart_sec = 3
+# Scripts a shell sources before it runs a command; a relative path
+# starts at this directory.
+{setup}
+
+# Variables for every service. A service adds its own with
+# environment = {{ KEY = "value" }}.{example}
+[environment]
+{domain}"#,
+        user = string(&identity.user),
+        group = string(&identity.group),
+        home = string(&identity.home.to_string_lossy()),
+        ros_setup = string(&machine.ros_setup),
+        setup = machine.setup,
+        example = machine.example,
+        domain = machine.domain,
+        master = machine.master,
+        launch = launch,
     )
 }
 

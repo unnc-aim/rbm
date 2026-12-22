@@ -80,8 +80,8 @@ pub(super) fn run(
         });
     }
 
-    // One without a file gets it, as `rbm init` writes it there, when agreed;
-    // the others are registered all the same.
+    // One without a file gets it, as `rbm init` writes it there with
+    // everything said, when agreed; the others are registered all the same.
     let bare: Vec<&Planned> = plan.iter().filter(|planned| !planned.file).collect();
     if !bare.is_empty()
         && !Prompts::new(shell, options.force, options.dry_run).yes_no(&question(&bare), true)
@@ -95,7 +95,7 @@ pub(super) fn run(
     let fresh = plan.iter().any(|planned| !planned.file);
     if options.dry_run {
         for planned in plan.iter().filter(|planned| !planned.file) {
-            init::create(&to_write(options, planned), shell)?;
+            init::create(&to_write(options, planned), false, shell)?;
         }
         for planned in &plan {
             shell.status(
@@ -107,7 +107,7 @@ pub(super) fn run(
     }
     for planned in &plan {
         if !planned.file {
-            init::create(&to_write(options, planned), shell)?;
+            init::create(&to_write(options, planned), false, shell)?;
         }
         edit::register_submodule(&workspace.path, &planned.entry)
             .map_err(|error| CliError::failure(error.to_string()))?;
