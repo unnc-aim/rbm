@@ -168,15 +168,15 @@ commands run as anyone.
 | ------------------------------ | ----------- | ----------------------------------------------------------------------------------------- |
 | `rbm init`                     |             | Writes `rbm.toml` for a workspace                                                         |
 | `rbm add [TARGET]`             |             | Adds services by looking into the packages of the workspace                               |
-| `sudo rbm install`             |             | Writes the unit files; nothing is started                                                 |
-| `sudo rbm apply`               | `up`        | Writes the unit files, starts the services, enables them on boot                          |
+| `sudo rbm install`             | `i`         | Writes the unit files; nothing is started                                                 |
+| `sudo rbm apply`               |             | Writes the unit files, starts the services, enables them on boot                          |
 | `sudo rbm update`              |             | Stops what it deployed before, removes what the file no longer has, applies               |
-| `sudo rbm start [SERVICE…]`    | `on`        | Starts services                                                                           |
-| `sudo rbm stop [SERVICE…]`     | `off`       | Stops services                                                                            |
-| `sudo rbm restart [SERVICE…]`  | `cycle`     | Restarts services                                                                         |
+| `sudo rbm start [SERVICE…]`    |             | Starts services                                                                           |
+| `sudo rbm stop [SERVICE…]`     |             | Stops services                                                                            |
+| `sudo rbm restart [SERVICE…]`  |             | Restarts services                                                                         |
 | `sudo rbm enable [SERVICE…]`   |             | Enables services on boot                                                                  |
 | `sudo rbm disable [SERVICE…]`  |             | Disables services on boot                                                                 |
-| `sudo rbm uninstall`           | `down`      | Stops, disables and removes the services                                                  |
+| `sudo rbm uninstall`           |             | Stops, disables and removes the services                                                  |
 | `sudo rbm prune`               |             | Removes the units whose `rbm.toml` is gone                                                |
 | `rbm status [SERVICE…]`        | `st`        | Shows what the services are doing                                                         |
 | `rbm logs [SERVICE…]`          | `log`       | Follows the journal of the services                                                       |
@@ -184,8 +184,8 @@ commands run as anyone.
 | `rbm submodule …`              |             | Shows the registered directories, registers and removes them                              |
 | `rbm set [completion …]`       |             | Writes the ROS DDS variables into shell startup files, and installs the shell completion  |
 
-A short form is the same command under another name: `rbm ls` is `rbm list`,
-it takes the same options, and it completes on its own.
+A short form is the same command under a shorter spelling: `rbm ls` is
+`rbm list`. It takes the same options, and it completes on its own.
 
 A service is named by its unit or without the suffix: `foxglove-bridge` is
 `foxglove-bridge.service`. Without names, a command takes a group of the

@@ -304,10 +304,16 @@ fn a_short_form_of_a_command_completes_on_its_own() {
         "st\nstart\nstop",
         offered("bash", &fixture.root, &["rbm", "st"])
     );
+    // The same for `i`, which is `install` in full: that name is not offered
+    // again beside it.
+    assert_eq!("i\ninit", offered("bash", &fixture.root, &["rbm", "i"]));
 
     // It is a command of its own: what follows is what `list` takes.
     let options = offered("bash", &fixture.root, &["rbm", "ls", "--mac"]);
     assert_eq!("--machine", options);
+    // What follows `i` is what `install` takes.
+    let options = offered("bash", &fixture.root, &["rbm", "i", "--dr"]);
+    assert_eq!("--dry-run", options);
 }
 
 #[test]

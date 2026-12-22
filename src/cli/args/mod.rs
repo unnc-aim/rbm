@@ -178,6 +178,7 @@ pub enum Commands {
     },
 
     /// Write the unit files without starting them
+    #[command(visible_alias = "i")]
     Install {
         #[command(flatten)]
         scope: Scope,
@@ -186,7 +187,6 @@ pub enum Commands {
     },
 
     /// Write the unit files, then start them and enable them on boot
-    #[command(visible_alias = "up")]
     Apply {
         #[command(flatten)]
         scope: Scope,
@@ -203,7 +203,6 @@ pub enum Commands {
     },
 
     /// Stop, disable, and remove the services
-    #[command(visible_alias = "down")]
     Uninstall {
         #[command(flatten)]
         scope: Scope,
@@ -212,7 +211,6 @@ pub enum Commands {
     },
 
     /// Start services (default: all that start on their own)
-    #[command(visible_alias = "on")]
     Start {
         /// Services to start, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -224,7 +222,6 @@ pub enum Commands {
     },
 
     /// Stop services (default: all that are not kept running)
-    #[command(visible_alias = "off")]
     Stop {
         /// Services to stop, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -236,7 +233,6 @@ pub enum Commands {
     },
 
     /// Restart services (default: all that are neither on demand nor kept running)
-    #[command(visible_alias = "cycle")]
     Restart {
         /// Services to restart, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]

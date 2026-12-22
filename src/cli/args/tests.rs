@@ -279,11 +279,7 @@ fn a_command_answers_to_its_short_form_as_to_its_name() {
         ("ls", "list", "--machine"),
         ("st", "status", "--long"),
         ("log", "logs", "--recent"),
-        ("up", "apply", "--dry-run"),
-        ("down", "uninstall", "--force"),
-        ("on", "start", "--all"),
-        ("off", "stop", "--dry-run"),
-        ("cycle", "restart", "--dry-run"),
+        ("i", "install", "--dry-run"),
     ] {
         let by_short = parse_from(["rbm", short]).unwrap();
         // A message calls the command by its name, whichever way it was given.
