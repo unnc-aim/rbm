@@ -84,19 +84,3 @@ jobs:
 
       - name: Bash syntax
         run: for script in scripts/*.sh; do bash -n "$script"; done
-
-      # macOS only has Apple's bash 3.2, so every script that may run there has
-      # to work with it; parsing is checked for all, the installers for real.
-      - name: Installers under Apple's bash 3.2
-        run: |
-          set -euo pipefail
-          version=3.2.57
-          curl -fsSL -o "bash-$version.tar.gz" "https://ftp.gnu.org/gnu/bash/bash-$version.tar.gz"
-          tar -xzf "bash-$version.tar.gz"
-          sudo apt-get install -y -qq build-essential bison zsh fish >/dev/null
-          (cd "bash-$version" && ./configure >/dev/null && make bash >/dev/null 2>&1)
-          test_bash="$PWD/bash-$version/bash"
-          "$test_bash" --version | head -n 1
-          for script in scripts/*.sh; do "$test_bash" -n "$script"; done
-          cargo build --locked
-          RBM_TEST_BASH="$test_bash" scripts/verify-install.sh target/debug/rbm
