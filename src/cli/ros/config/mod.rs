@@ -31,8 +31,9 @@ use crate::cli::error::{CliError, CliResult};
 
 /// The conventional file name, looked for in the current directory and above.
 pub const FILE_NAME: &str = "rbm.toml";
-/// The file of the whole machine, which `--global` selects.
-pub const SYSTEM_FILE: &str = "/etc/rbm.toml";
+/// The file of the whole machine, which `--global` selects: in a directory of
+/// its own under `/etc`.
+pub const SYSTEM_FILE: &str = "/etc/rbm/rbm.toml";
 /// Where systemd keeps units, unless a file names another directory.
 pub const DEFAULT_UNIT_DIR: &str = "/etc/systemd/system";
 /// The unit type every service becomes.

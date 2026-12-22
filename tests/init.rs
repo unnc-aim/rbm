@@ -301,7 +301,7 @@ fn user_and_global_name_their_own_files() {
         .unwrap();
     assert!(listed.status.success(), "{}", stderr(&listed));
 
-    // `/etc/rbm.toml` is root's to write.
+    // `/etc/rbm/rbm.toml` is root's to write.
     if !is_root() {
         let global = rbm()
             .args(["init", "--global", "--dry-run"])

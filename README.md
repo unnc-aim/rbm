@@ -310,7 +310,7 @@ to write.
 | ----------------------- | ------------------------------------------------------------------ |
 | `--config FILE` (`-c`)  | That file alone, wherever it is                                    |
 | `--user`                | The `rbm.toml` in the home directory, as if the command ran there  |
-| `--global`              | `/etc/rbm.toml`, as if the command ran there                       |
+| `--global`              | `/etc/rbm/rbm.toml`, as if the command ran there                   |
 
 ### Submodules
 
@@ -452,7 +452,7 @@ needs a master before anything else runs, so its examples start with a
 commented `roscore` service.
 
 An existing `rbm.toml` is only written again with `--force`. `--user` and
-`--global` write `~/rbm.toml` and `/etc/rbm.toml`, the latter as root. Inside
+`--global` write `~/rbm.toml` and `/etc/rbm/rbm.toml`, the latter as root. Inside
 a workspace, `rbm init` asks whether to register the new file in the one above.
 A `ros2_services.yaml` of ROS2 Systemd Manager in the directory is turned into
 `rbm.toml` when agreed to; the old file stays as it is. The [example

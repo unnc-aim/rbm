@@ -90,7 +90,7 @@ pub struct Scope {
     )]
     pub user: bool,
 
-    /// Act on the rbm.toml of the whole machine, /etc/rbm.toml
+    /// Act on the rbm.toml of the whole machine, /etc/rbm/rbm.toml
     #[arg(
         long,
         conflicts_with_all = ["config", "user"],
