@@ -31,7 +31,7 @@ concurrency:
 # both Mac architectures) are built and checked by the Release workflow.
 jobs:
   rust:
-    name: Rust x86_64-unknown-linux-musl
+    name: Build and test
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -73,7 +73,7 @@ jobs:
         run: scripts/verify-install.sh target/x86_64-unknown-linux-musl/debug/rbm
 
   scripts:
-    name: Shell scripts
+    name: Lint shell scripts
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
