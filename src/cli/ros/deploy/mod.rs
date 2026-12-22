@@ -447,10 +447,13 @@ pub fn prune(
             if units.len() == 1 { "" } else { "s" }
         ),
     );
+    // The names in one column, so that where each comes from lines up; a unit
+    // name is ASCII, so its length is its width.
+    let width = units.iter().map(|(unit, _)| unit.len()).max().unwrap_or(0);
     for (unit, origin) in units {
         session
             .shell
-            .result(format!("{unit}  from {}", origin.display()));
+            .result(format!("{unit:<width$}  from {}", origin.display()));
     }
     if !session
         .prompts

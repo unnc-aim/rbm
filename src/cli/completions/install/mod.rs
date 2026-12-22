@@ -14,6 +14,7 @@ use anyhow::Context;
 use crate::cli::args::CompletionShell;
 use crate::cli::completions::{Account, Environment};
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::shell::{Shell, StatusStyle};
 
 use super::engine::scripts::generate_registration;
@@ -29,6 +30,13 @@ pub(super) fn install_command(
     no_rc: bool,
     shell: &Shell,
 ) -> CliResult<()> {
+    need_root(
+        scope,
+        root.as_ref(),
+        shell,
+        "install",
+        "rerun it with sudo, or install for the current user only: `rbm set completion install --user`",
+    )?;
     let target = InstallTarget::resolve(scope, root)?;
     let hooks = hook_shells(&target, shells, no_rc);
     for shell_kind in selected_or_all(shells) {
@@ -45,6 +53,13 @@ pub(super) fn uninstall_command(
     no_rc: bool,
     shell: &Shell,
 ) -> CliResult<()> {
+    need_root(
+        scope,
+        root.as_ref(),
+        shell,
+        "uninstall",
+        "rerun it with sudo",
+    )?;
     let target = InstallTarget::resolve(scope, root)?;
     for shell_kind in selected_or_all(shells) {
         uninstall(&target, shell_kind, shell)?;
@@ -218,6 +233,30 @@ pub(super) fn hook_shells(
         .collect()
 }
 
+/// The directories of the system are root's to change, unless the tree is
+/// staged for a package. `help` says what to do instead.
+fn need_root(
+    scope: InstallScope,
+    staged: Option<&PathBuf>,
+    shell: &Shell,
+    action: &str,
+    help: &str,
+) -> CliResult<()> {
+    if scope == InstallScope::System && staged.is_none() {
+        root::require(
+            shell,
+            CliError::with_help(
+                format!(
+                    "`rbm set completion {action} --global` changes the system directories, which needs root"
+                ),
+                help,
+            ),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {
     if global {
         return InstallScope::System;
@@ -225,7 +264,7 @@ pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {
     if user {
         return InstallScope::User;
     }
-    if startup::is_root() {
+    if is_root() {
         InstallScope::System
     } else {
         InstallScope::User

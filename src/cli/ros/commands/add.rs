@@ -41,6 +41,11 @@ pub fn run(
     options: &Options,
     shell: &Shell,
 ) -> CliResult<()> {
+    // The wizard ends in `rbm update`, which is root's business: settled before
+    // the first question, since it would have to start over as root.
+    if update {
+        super::require_root(shell, "add -u")?;
+    }
     let family = super::locate(options, shell)?;
     let workspace = family.own;
     let path = workspace.path.clone();

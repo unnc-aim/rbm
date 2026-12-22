@@ -331,7 +331,10 @@ fn system_install_without_root_is_rejected_with_guidance() {
         "stderr was: {text}"
     );
     assert!(
-        text.contains("error: writing ") && text.contains("\n\nhelp: rerun with sudo"),
+        text.contains(
+            "error: `rbm set completion install --global` changes the system directories, \
+             which needs root"
+        ) && text.contains("\n\nhelp: rerun it with sudo, or install for the current user only",),
         "stderr was: {text}"
     );
 
@@ -347,7 +350,10 @@ fn system_install_without_root_is_rejected_with_guidance() {
         .output()
         .expect("run rbm with color");
     assert!(
-        stderr(&colored).contains(&format!("{}: writing ", painted(&["1", "91"], "error"))),
+        stderr(&colored).contains(&format!(
+            "{}: `rbm set completion install",
+            painted(&["1", "91"], "error")
+        )),
         "stderr was: {}",
         stderr(&colored)
     );

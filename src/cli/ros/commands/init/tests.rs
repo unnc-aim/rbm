@@ -18,6 +18,32 @@ fn distro(name: &str, generation: Generation) -> Distro {
     }
 }
 
+/// The file reads back, and nothing in it runs yet: the examples are
+/// comments, so `sudo rbm apply` right after `rbm init` has nothing to do.
+fn nothing_running(content: &str) {
+    let workspace = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), content).unwrap();
+    assert!(workspace.services().is_empty(), "{content}");
+    assert!(content.lines().all(|line| !line.starts_with("[[service]]")));
+}
+
+/// After the last table, only comments follow: a `[[service]]` which
+/// `rbm add` appends goes in front of them, as a table of its own.
+fn comments_after_the_last_table(content: &str) {
+    let (_, after) = content
+        .split_once("[environment]\n")
+        .expect("an [environment] table");
+    let keys: Vec<&str> = after
+        .lines()
+        .take_while(|line| !line.starts_with('#') && !line.is_empty())
+        .collect();
+    assert!(keys.iter().all(|key| key.starts_with("ROS_")), "{after}");
+    let mut rest = after.lines().skip(keys.len());
+    assert!(
+        rest.all(|line| line.is_empty() || line.starts_with('#')),
+        "{after}"
+    );
+}
+
 #[test]
 fn a_new_file_reads_back_with_what_the_machine_has() {
     let content = template(
@@ -25,7 +51,8 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         Some(&distro("jazzy", Generation::Ros2)),
         Some("42"),
     );
-    Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &content).unwrap();
+    nothing_running(&content);
+    comments_after_the_last_table(&content);
     assert!(
         content.contains("user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\n"),
         "{content}"
@@ -39,8 +66,22 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         content.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
         "{content}"
     );
-    assert!(content.contains("# command = \"ros2 launch robot_bringup robot.launch.py\""));
+    // An example of each kind of service, commented, with what it shows.
+    for example in [
+        "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
+        "# setup = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
+        "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
+        "#   \"AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN\",",
+        "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
+        "# requires = [\"soem-bringup\"]",
+        "# command = \"ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml\"",
+        "# options = [\"CPUAffinity=1 2 3\"]",
+        "# Example of a service that:\n#  - is kept running by `stop = \"manual\"`",
+    ] {
+        assert!(content.contains(example), "{example}\n{content}");
+    }
     assert!(!content.contains("roscore"), "{content}");
+    assert!(!content.contains("ROS_IP"), "{content}");
 }
 
 #[test]
@@ -50,34 +91,105 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
         Some(&distro("noetic", Generation::Ros1)),
         Some("42"),
     );
-    Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &content).unwrap();
+    nothing_running(&content);
+    comments_after_the_last_table(&content);
     assert!(
         content.contains("setup = [\"/opt/ros/noetic/setup.bash\", \"devel/setup.bash\"]"),
         "{content}"
     );
-    // A domain is ROS 2's; ROS 1 is told where to find the master.
+    // A domain is ROS 2's, and so is `rbm set`; ROS 1 is told where to find
+    // the master.
     assert!(
         content.contains("For example ROS_IP = 192.168.1.10"),
         "{content}"
     );
     assert!(!content.contains("ROS_DOMAIN_ID"), "{content}");
-    // Nothing but services get appended after an empty table.
-    assert!(content.ends_with("[environment]\n"), "{content}");
+    assert!(!content.contains("rbm set"), "{content}");
     assert!(content.contains("# command = \"roscore\""), "{content}");
+    // The master comes first, and the rest is the same as in ROS 2, with the
+    // commands as ROS 1 writes them.
+    let master = content.find("# name = \"roscore\"").unwrap();
+    let rest = content.find("# Example of a service that:").unwrap();
+    assert!(master < rest, "{content}");
     assert!(
-        content.contains("# command = \"roslaunch robot_bringup robot.launch\""),
+        content.contains("# command = \"roslaunch foxglove_bridge foxglove_bridge.launch\""),
         "{content}"
     );
-    assert!(content.contains("# requires = [\"roscore\"]"), "{content}");
+    assert!(
+        content.contains("# setup = [\"/opt/ros/noetic/setup.bash\"]"),
+        "{content}"
+    );
+    assert!(
+        content.contains("# requires = [\"soem-bringup\"]"),
+        "{content}"
+    );
 }
 
 #[test]
 fn without_a_distribution_the_setup_line_is_left_as_an_example() {
     let content = template(&identity(), None, None);
-    Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &content).unwrap();
-    assert!(content.contains("# setup = ["), "{content}");
+    nothing_running(&content);
+    comments_after_the_last_table(&content);
+    assert!(
+        content.contains("# setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+        "{content}"
+    );
     assert!(
         content.contains("For example ROS_DOMAIN_ID = 0"),
         "{content}"
     );
+    // An empty table is still a table, and the file ends on its examples.
+    assert!(content.contains("[environment]\n\n"), "{content}");
+    assert!(
+        content.ends_with("# environment = { RCUTILS_COLORIZED_OUTPUT = \"0\" }\n"),
+        "{content}"
+    );
+}
+
+#[test]
+fn the_services_of_add_and_the_submodules_land_where_they_belong() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rbm.toml");
+    let content = template(
+        &identity(),
+        Some(&distro("jazzy", Generation::Ros2)),
+        Some("42"),
+    );
+    std::fs::write(&path, &content).unwrap();
+
+    // A service of `rbm add` comes after the settings, before the examples,
+    // which stay as they are.
+    let talker = edit::Entry {
+        name: "talker".to_string(),
+        command: "ros2 run demo_nodes_cpp talker".to_string(),
+        description: None,
+    };
+    edit::write_services(&path, &[(talker, false)]).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        content.replacen(
+            "ROS_DOMAIN_ID = 42\n",
+            "ROS_DOMAIN_ID = 42\n\n[[service]]\nname = \"talker\"\n\
+             command = \"ros2 run demo_nodes_cpp talker\"\n",
+            1
+        ),
+        text
+    );
+    let units = Workspace::parse(root.path(), &path, &text).unwrap();
+    assert_eq!(1, units.services().len(), "{text}");
+
+    // A registered submodule fills the commented list in its place, which
+    // comes back as the last one is taken out.
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(edit::register_submodule(&path, "driver").unwrap());
+    let registered = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        registered
+            .contains("# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n"),
+        "{registered}"
+    );
+    assert!(!registered.contains("# submodules = ["), "{registered}");
+    assert!(edit::unregister_submodule(&path, "driver").unwrap());
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(before, after, "the list came back as it was");
 }

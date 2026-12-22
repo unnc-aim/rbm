@@ -1,7 +1,9 @@
 //! `rbm status`: what the services are doing, in the layout of
 //! `mmr instance list`. This workspace's group comes first, then the rest of
 //! the family after a divider; `--machine` shows every unit of rbm's on this
-//! machine, grouped by the file it came from.
+//! machine, grouped by the file it came from. The columns are as wide as
+//! their widest cell, and in a narrow terminal the right-hand ones are cut
+//! short.
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +13,9 @@ use crate::cli::ros::config::{Family, Unit};
 use crate::cli::ros::deploy;
 use crate::cli::ros::deploy::registry::Registry;
 use crate::cli::ros::deploy::systemd::{Systemd, UnitState};
-use crate::cli::shell::{Shell, StatusStyle};
+use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
-use super::{DIVIDER, locate, machine_directories, pass_on};
+use super::{locate, machine_directories, pass_on};
 
 pub(super) fn run(
     options: &Options,
@@ -72,35 +74,38 @@ fn shown(family: &Family, requested: &[String]) -> CliResult<Vec<(Vec<Unit>, Opt
     Ok(groups)
 }
 
-/// What systemd calls a unit, and how to show it.
-fn state_of(unit: &str, states: &[UnitState]) -> (&'static str, StatusStyle, String) {
-    let Some(state) = states.iter().find(|state| state.id == unit) else {
+/// What systemd says of a unit, and how to show it: its state, what became of
+/// its unit file, and its description.
+fn state_of<'a>(
+    unit: &str,
+    states: &'a [UnitState],
+) -> (&'static str, StatusStyle, &'a str, &'a str) {
+    let known = states
+        .iter()
+        .find(|state| state.id == unit)
+        .filter(|state| state.load_state != "not-found");
+    let Some(state) = known else {
         return (
             "MISSING",
             StatusStyle::Error,
-            "systemd does not know this unit".to_string(),
+            "not installed",
+            "run `rbm apply`",
         );
     };
-    if state.load_state == "not-found" {
-        return (
-            "MISSING",
-            StatusStyle::Error,
-            "not installed; run `rbm apply`".to_string(),
-        );
-    }
-    let boot = match state.unit_file_state.as_str() {
-        "enabled" => "starts on boot",
-        "disabled" => "does not start on boot",
+    // What became of the unit file, as against a unit that is not installed.
+    let file = match state.unit_file_state.as_str() {
+        "enabled" => "installed, enabled",
+        "disabled" => "installed, disabled",
         "" => "-",
         other => other,
     };
-    let details = format!("{boot}  {}", state.description);
-    match state.active_state.as_str() {
-        "active" => ("ACTIVE", StatusStyle::Success, details),
-        "failed" => ("FAILED", StatusStyle::Error, details),
-        "activating" | "reloading" | "deactivating" => ("CHANGING", StatusStyle::Warning, details),
-        _ => ("INACTIVE", StatusStyle::Muted, details),
-    }
+    let (label, style) = match state.active_state.as_str() {
+        "active" => ("ACTIVE", StatusStyle::Success),
+        "failed" => ("FAILED", StatusStyle::Error),
+        "activating" | "reloading" | "deactivating" => ("CHANGING", StatusStyle::Warning),
+        _ => ("INACTIVE", StatusStyle::Muted),
+    };
+    (label, style, file, state.description.as_str())
 }
 
 /// The services with their state, in the layout of `mmr instance list`: this
@@ -124,20 +129,19 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
         color.red_bold(&failed.to_string())
     ));
     shell.result_list_separator();
-    let mut index = 0;
-    for (position, (units, from)) in groups.iter().enumerate() {
-        if position > 0 {
-            shell.result(color.dim(DIVIDER));
-            if let Some(from) = from {
-                shell.result(color.dim(&format!("from {}", from.display())));
-            }
+    let mut list = ResultList::new();
+    for (units, from) in groups {
+        // This workspace's own group comes first; each of the others under
+        // the file it comes from.
+        if let Some(from) = from {
+            list.group(from.clone());
         }
         for unit in units {
-            let (state, style, details) = state_of(&unit.unit, states);
-            shell.result_list_entry(index, state, &unit.unit, &details, style);
-            index += 1;
+            let (state, style, file, description) = state_of(&unit.unit, states);
+            list.entry(state, &unit.unit, style, &[file, description]);
         }
     }
+    shell.result_list(&list);
 }
 
 /// Every unit rbm manages on this machine, grouped by the file it came from.
@@ -180,18 +184,17 @@ fn machine_status(
         color.red_bold(&failed.to_string())
     ));
     shell.result_list_separator();
+    let mut list = ResultList::new();
     let mut origin: Option<&Path> = None;
-    for (index, managed) in registry.all().iter().enumerate() {
+    for managed in registry.all() {
         if origin != Some(managed.origin.as_path()) {
-            if index > 0 {
-                shell.result(color.dim(DIVIDER));
-            }
-            shell.result(color.dim(&format!("from {}", managed.origin.display())));
+            list.group(managed.origin.clone());
             origin = Some(managed.origin.as_path());
         }
-        let (state, style, details) = state_of(&managed.unit, &states);
-        shell.result_list_entry(index, state, &managed.unit, &details, style);
+        let (state, style, file, description) = state_of(&managed.unit, &states);
+        list.entry(state, &managed.unit, style, &[file, description]);
     }
+    shell.result_list(&list);
     Ok(())
 }
 
@@ -202,6 +205,7 @@ mod tests {
     use crate::cli::ros::deploy;
     use crate::cli::ros::deploy::systemd::UnitState;
     use crate::cli::ros::deploy::tests::Fixture;
+    use crate::cli::shell::DIVIDER;
     use crate::cli::test_support::captured_shell;
 
     use super::*;
@@ -246,7 +250,49 @@ mod tests {
 
         assert_eq!(
             format!(
-                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n========================================================\n  [00] [ACTIVE] <talker.service> starts on boot  Talker\n{DIVIDER}\nfrom /home/ros/perception/rbm.toml\n  [01] [FAILED] <vision.service> does not start on boot  Vision\n",
+                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n========================================================\n  [00] [ACTIVE] <talker.service> installed, enabled   Talker\n{DIVIDER}\nfrom /home/ros/perception/rbm.toml\n  [01] [FAILED] <vision.service> installed, disabled  Vision\n",
+            ),
+            result.text()
+        );
+    }
+
+    #[test]
+    fn the_columns_are_as_wide_as_their_widest_cell_and_a_missing_unit_says_what_to_do() {
+        let fixture = Fixture::new(concat!(
+            "[[service]]\nname = \"talker\"\ncommand = \"a\"\n\n",
+            "[[service]]\nname = \"infantry-chassis\"\ncommand = \"b\"\n\n",
+            "[[service]]\nname = \"listener\"\ncommand = \"c\"\n",
+        ));
+        let (shell, _human, result) = captured_shell();
+        let family = fixture.family();
+        let groups = vec![(deploy::units(&family.tree), None)];
+        // systemd has nothing to say of listener.service.
+        let states = vec![
+            unit(
+                "talker.service",
+                "loaded",
+                "active",
+                "enabled",
+                "ROS 2 demo: publishes Hello World",
+            ),
+            unit(
+                "infantry-chassis.service",
+                "loaded",
+                "inactive",
+                "disabled",
+                "ROS2 Infantry Chassis Controller",
+            ),
+        ];
+
+        render_status(&shell, &groups, &states);
+
+        assert_eq!(
+            concat!(
+                "Services: 3, Active: 1, Inactive: 2, Failed: 0\n",
+                "========================================================\n",
+                "  [00] [ACTIVE]   <talker.service>           installed, enabled   ROS 2 demo: publishes Hello World\n",
+                "  [01] [INACTIVE] <infantry-chassis.service> installed, disabled  ROS2 Infantry Chassis Controller\n",
+                "  [02] [MISSING]  <listener.service>         not installed        run `rbm apply`\n",
             ),
             result.text()
         );

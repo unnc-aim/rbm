@@ -125,11 +125,6 @@ fn login_shell(recorded: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/bash"))
 }
 
-/// Whether the process runs as root and may write the system directories.
-pub fn is_root() -> bool {
-    uzers::get_effective_uid() == 0
-}
-
 /// Shell code that rbm keeps in a startup file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hook {

@@ -20,17 +20,14 @@ mod units;
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::{Commands, Given, Options, SetCommand};
-use crate::cli::completions::{self, Account, current_account, is_root};
+use crate::cli::completions::{self, Account, current_account};
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::{self, DEFAULT_UNIT_DIR, FILE_NAME, Family, SYSTEM_FILE, Workspace};
 use crate::cli::ros::deploy::Session;
 use crate::cli::ros::deploy::systemd::Systemd;
 use crate::cli::ros::terminal::prompt::Prompts;
-use crate::cli::shell::Shell;
-
-/// The line between what this workspace declares and what the rest of the
-/// family does.
-const DIVIDER: &str = "--------------------------------------------------------";
+use crate::cli::shell::{DIVIDER, Shell};
 
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
     match command {
@@ -188,10 +185,16 @@ fn require_root(shell: &Shell, action: &str) -> CliResult<()> {
         shell.verbose_status("Running", format!("as root for `{action}`"));
         return Ok(());
     }
-    Err(CliError::with_help(
+    // Where there is no systemd, root would get no further: no password is
+    // asked for.
+    let refused = CliError::with_help(
         format!("`rbm {action}` changes system services, which needs root"),
         "rerun it with sudo".to_string(),
-    ))
+    );
+    if !is_root() && root::find("systemctl").is_none() {
+        return Err(refused);
+    }
+    root::require(shell, refused)
 }
 
 /// A command that changes what systemd runs: root, and files that may be

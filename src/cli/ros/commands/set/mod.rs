@@ -14,8 +14,9 @@ pub(in crate::cli) mod values;
 use std::path::PathBuf;
 
 use crate::cli::args::{CompletionShell, Given, Options};
-use crate::cli::completions::{Environment, current_account, is_root};
+use crate::cli::completions::{Environment, current_account};
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
 use values::{DEFAULTS, domain_id, localhost_only, resolve_rmw};
@@ -270,6 +271,16 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
             }
         }
     }
+    // Before the first question: the answer would be asked for again as root.
+    if options.global && !options.dry_run {
+        root::require(
+            shell,
+            CliError::with_help(
+                "`rbm set --global` writes into /etc, which needs root",
+                "rerun it with sudo",
+            ),
+        )?;
+    }
     if !confirmed.is_empty() {
         let header = if nothing {
             "No flag was given. Their defaults will be written:"
@@ -287,12 +298,6 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
     }
     assignments.extend(confirmed);
 
-    if options.global && !options.dry_run && !is_root() {
-        return Err(CliError::with_help(
-            "`rbm set --global` writes into /etc, which needs root",
-            "rerun it with sudo".to_string(),
-        ));
-    }
     let account = current_account().ok();
     let mut changed = 0;
     for (path, syntax) in files(options)? {
