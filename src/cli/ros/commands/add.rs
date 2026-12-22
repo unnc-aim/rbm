@@ -1,14 +1,16 @@
 //! The `add` wizard: finding what a workspace can run, and writing it into
 //! its `rbm.toml`.
 //!
-//! The packages of the workspace are looked into through the ROS 2 command
-//! line, after the setup scripts of the file were sourced. With `--external`,
-//! what those bring in from outside the workspace follows after them, the
-//! packages that came with ROS above all. A setup script that is not there, as
-//! in a workspace that was never built, is looked past. For each package the
-//! person at the terminal says how to run it, with what arguments, and under
-//! what name; the result is appended to the file, around whatever comments
-//! and services are already there.
+//! The packages of the workspace are those that its setup scripts bring in,
+//! read off the filesystem the way ROS reads them; only what `--show-args`
+//! says is asked of ROS itself. With `--external`, what the scripts bring in
+//! from outside the workspace follows after them, the packages that came with
+//! ROS above all. A setup script that is not there, as in a workspace that was
+//! never built, is looked past. Offered are the packages with something to
+//! run, a launch file or an executable. For each package the person at the
+//! terminal says how to run it, with what arguments, and under what name; the
+//! result is appended to the file, around whatever comments and services are
+//! already there.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -24,7 +26,7 @@ use crate::cli::shell::Shell;
 
 /// What the workspace can run, and through which setup scripts.
 pub(in crate::cli) struct Found {
-    /// The packages offered, those of the workspace first.
+    /// Every package found, those of the workspace first.
     pub packages: Vec<Package>,
     /// The setup scripts that are there.
     pub present: Vec<PathBuf>,
@@ -60,6 +62,24 @@ pub(in crate::cli) fn found(workspace: &Workspace, external: bool) -> CliResult<
         present,
         missing,
     })
+}
+
+impl Found {
+    /// The packages that have something to run, a launch file or an
+    /// executable: the ones offered, as the wizard could do nothing with the
+    /// others.
+    pub fn runnable(&self) -> Vec<Package> {
+        self.packages
+            .iter()
+            .filter(|package| runs(&self.present, package))
+            .cloned()
+            .collect()
+    }
+}
+
+fn runs(setup: &[PathBuf], package: &Package) -> bool {
+    !package.launch_files().is_empty()
+        || introspect::executables(setup, package).is_ok_and(|names| !names.is_empty())
 }
 
 /// How a package is run.
@@ -298,14 +318,20 @@ fn targets(
     all_packages: bool,
     external: bool,
 ) -> CliResult<Vec<Package>> {
-    let packages = &found.packages;
+    let packages = found.runnable();
     if let Some(target) = target {
         let path = expand(target);
         if target.contains('/') || path.exists() {
-            return Ok(vec![package_at(workspace, packages, &path)?]);
+            return Ok(vec![package_at(workspace, found, &path)?]);
         }
         return match packages.iter().find(|package| package.name == target) {
             Some(package) => Ok(vec![package.clone()]),
+            // Found, but with nothing that could be run.
+            None if found.packages.iter().any(|package| package.name == target) => {
+                Err(CliError::failure(format!(
+                    "package '{target}' has no launch file or executable to run"
+                )))
+            }
             None => Err(CliError::with_help(
                 format!("package '{target}' is not installed in this workspace"),
                 if external {
@@ -320,10 +346,14 @@ fn targets(
         return Ok(packages.to_vec());
     }
     if packages.is_empty() {
-        if external {
-            shell.note("no package was found through the setup scripts of this file");
+        if found.packages.is_empty() {
+            if external {
+                shell.note("no package was found through the setup scripts of this file");
+            } else {
+                shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace");
+            }
         } else {
-            shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace");
+            shell.note("no package has a launch file or an executable to run");
         }
         return Ok(Vec::new());
     }
@@ -372,8 +402,8 @@ fn spelled(scripts: &[PathBuf]) -> Vec<String> {
 }
 
 /// The package a path of the workspace belongs to: the nearest `package.xml`
-/// above it names it.
-fn package_at(workspace: &Workspace, packages: &[Package], path: &Path) -> CliResult<Package> {
+/// above it names it, among the packages that have something to run.
+fn package_at(workspace: &Workspace, found: &Found, path: &Path) -> CliResult<Package> {
     if !path.exists() {
         return Err(CliError::failure(format!(
             "path does not exist: {}",
@@ -388,13 +418,21 @@ fn package_at(workspace: &Workspace, packages: &[Package], path: &Path) -> CliRe
             path.display()
         )));
     }
+    let offered = found.runnable();
     let mut directory = Some(path.as_path());
     while let Some(current) = directory {
         if let Ok(text) = std::fs::read_to_string(current.join("package.xml"))
             && let Some(name) = package_name(&text)
-            && let Some(package) = packages.iter().find(|package| package.name == name)
         {
-            return Ok(package.clone());
+            if let Some(package) = offered.iter().find(|package| package.name == name) {
+                return Ok(package.clone());
+            }
+            // Installed, but with nothing that could be run.
+            if found.packages.iter().any(|package| package.name == name) {
+                return Err(CliError::failure(format!(
+                    "package '{name}' has no launch file or executable to run"
+                )));
+            }
         }
         directory = current.parent();
     }

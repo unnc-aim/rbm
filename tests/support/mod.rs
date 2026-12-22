@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const ENTER: &[u8] = b"\r";
@@ -101,6 +102,7 @@ pub fn on_the_terminal(
     for (key, value) in variables {
         script.env(key, value);
     }
+    script.env("XDG_CACHE_HOME", cache());
     let mut child = script
         .current_dir(directory)
         .env("TERM", "xterm")
@@ -167,6 +169,17 @@ pub fn on_the_terminal(
     }
 }
 
+/// What `rbm` keeps between runs, in a directory of the tests' own rather
+/// than in the cache of whoever runs them.
+fn cache() -> &'static Path {
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!("rbm-tests-{}.cache", std::process::id()));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    })
+}
+
 /// Words as a shell takes them: only quotes and backslashes need care here.
 fn shell_words(words: &[&str]) -> String {
     words
@@ -209,7 +222,9 @@ pub fn painted(codes: &[&str], text: &str) -> String {
 
 /// `rbm` as a command to run, to add to before it runs.
 pub fn program() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let mut program = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    program.env("XDG_CACHE_HOME", cache());
+    program
 }
 
 /// What a run printed on standard output.

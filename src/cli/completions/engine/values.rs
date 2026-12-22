@@ -140,9 +140,9 @@ fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     candidates
 }
 
-/// The packages `rbm add` offers: those of the workspace, and with `--external`
-/// on the line what its setup scripts bring in from elsewhere, after them. Each
-/// with where it is.
+/// The packages `rbm add` offers: those of the workspace that have something
+/// to run, and with `--external` on the line what its setup scripts bring in
+/// from elsewhere, after them. Each with where it is.
 pub fn package_completer() -> ArgValueCompleter {
     ArgValueCompleter::new(complete_packages)
 }
@@ -158,7 +158,7 @@ fn complete_packages(_: &OsStr) -> Vec<CompletionCandidate> {
         .any(|word| word == "--external" || word == "-e");
     // Nothing is said of what went wrong: a completion offers candidates only.
     let packages = add::found(&workspace, external)
-        .map(|found| found.packages)
+        .map(|found| found.runnable())
         .unwrap_or_default();
     packages
         .into_iter()

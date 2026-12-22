@@ -5,22 +5,45 @@ use tempfile::TempDir;
 use super::*;
 
 #[test]
-fn executables_are_the_last_word_of_each_line_once() {
-    let output = concat!(
-        "demo talker",
-        "\n",
-        "demo listener",
-        "\n",
-        "demo talker",
-        "\n\n",
-        "ros2 bag",
-        "\n"
-    );
+fn a_ros2_package_has_the_executables_under_its_lib() {
+    let temp = TempDir::new().unwrap();
+    let lib = temp.path().join("install/demo/lib/demo");
+    for directory in [lib.join("sub"), lib.join(".private")] {
+        std::fs::create_dir_all(&directory).unwrap();
+    }
+    for executable in [
+        lib.join("talker"),
+        lib.join("sub/listener"),
+        lib.join(".private/helper"),
+    ] {
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A library is not something to run, nor a file without the permission.
+    std::fs::write(lib.join("demo_library.so"), "").unwrap();
+    std::fs::write(lib.join("idle.py"), "#!/bin/sh\n").unwrap();
+    let package = Package {
+        name: "demo".to_string(),
+        share: temp.path().join("install/demo/share/demo"),
+        generation: Generation::Ros2,
+    };
+
+    // In order, and from below the whole of `lib/<name>` but a directory
+    // that starts with a dot, as `ros2 pkg executables` lists them.
     assert_eq!(
-        ["talker", "listener", "bag"].map(str::to_string).to_vec(),
-        parse_executables(output)
+        vec!["listener".to_string(), "talker".to_string()],
+        package.installed_executables()
     );
-    assert!(parse_executables("").is_empty());
+    // Nothing to look under: nothing to run.
+    assert!(
+        Package {
+            name: "toolbox".to_string(),
+            share: temp.path().join("install/toolbox/share/toolbox"),
+            generation: Generation::Ros2,
+        }
+        .installed_executables()
+        .is_empty()
+    );
 }
 
 const JAZZY: &str = "Arguments (pass arguments as '<name>:=<value>'):\n\n    'robot_name':\n        no description given\n        (default: 'anymal_c')\n\n    'count':\n        a number, 0 for ever\n        (default: 5)\n\n    'urdfFile':\n        the model to show\n";
@@ -252,42 +275,196 @@ fn ros1_takes_launch_files_by_their_extension_and_executables_by_permission() {
     assert_eq!(package.share, package.prefix().join("demo"));
 
     // Where catkin put it comes first, as `rosrun` looks there first.
-    let found = executables(&setup, &package).unwrap();
+    let found = executables_of(&Sourced::source(&setup).unwrap(), &package);
     assert_eq!(vec!["talker".to_string(), "driver".to_string()], found);
 }
 
 #[test]
 fn the_generation_is_what_the_setup_scripts_say() {
     let temp = TempDir::new().unwrap();
-    let setup = |text: &str| {
+    let sourced = |text: &str| {
         let path = temp.path().join("setup.bash");
         std::fs::write(&path, text).unwrap();
-        vec![path]
+        Sourced::source(std::slice::from_ref(&path)).unwrap()
     };
     assert_eq!(
         Generation::Ros1,
-        generation(&setup("export ROS_VERSION=1\n")).unwrap()
+        sourced("export ROS_VERSION=1\n").generation()
     );
     assert_eq!(
         Generation::Ros2,
-        generation(&setup("export ROS_VERSION=2\n")).unwrap()
+        sourced("export ROS_VERSION=2\n").generation()
     );
     // Before `ROS_VERSION` existed, what the setup sets says.
     assert_eq!(
         Generation::Ros1,
-        generation(&setup("export ROS_PACKAGE_PATH=/opt/ros/melodic/share\n")).unwrap()
+        sourced("export ROS_PACKAGE_PATH=/opt/ros/melodic/share\n").generation()
     );
     assert_eq!(
         Generation::Ros2,
-        generation(&setup("export AMENT_PREFIX_PATH=/opt/ros/foxy\n")).unwrap()
+        sourced("export AMENT_PREFIX_PATH=/opt/ros/foxy\n").generation()
     );
-    assert_eq!(Generation::Ros2, generation(&setup("true\n")).unwrap());
-    let missing = generation(&[temp.path().join("nowhere.bash")]).unwrap_err();
+    let nothing = sourced("true\n");
+    assert_eq!(Generation::Ros2, nothing.generation());
+    assert_eq!(
+        Sourced {
+            ros_version: None,
+            ament_prefix_path: None,
+            cmake_prefix_path: None,
+            ros_package_path: None,
+        },
+        nothing
+    );
+    // Both are read in the one run, and the last prefix of a path is read
+    // like the others.
+    let all = sourced(
+        "export ROS_VERSION=1\nexport CMAKE_PREFIX_PATH=/opt/ros/noetic:/ws/devel\nexport ROS_PACKAGE_PATH=/ws/src\n",
+    );
+    assert_eq!(
+        Some("/opt/ros/noetic:/ws/devel".to_string()),
+        all.cmake_prefix_path
+    );
+    assert_eq!(Some("/ws/src".to_string()), all.ros_package_path);
+
+    let missing = Sourced::source(&[temp.path().join("nowhere.bash")]).unwrap_err();
     assert!(
         missing.message.contains("setup script not found"),
         "{}",
         missing.message
     );
+    // What a script says when it fails is what the error says.
+    std::fs::write(
+        temp.path().join("broken.bash"),
+        "echo 'no ros here' >&2; false\n",
+    )
+    .unwrap();
+    let broken = Sourced::source(&[temp.path().join("broken.bash")]).unwrap_err();
+    assert!(
+        broken
+            .message
+            .contains("`the setup scripts` failed (exit 1): no ros here"),
+        "{}",
+        broken.message
+    );
+}
+
+#[test]
+fn what_the_scripts_brought_in_is_kept_for_a_minute() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("sourced.log");
+    let script = temp.path().join("setup.bash");
+    let cache = temp.path().join("cache");
+    let setup = |text: &str| {
+        std::fs::write(
+            &script,
+            format!(
+                "echo >> '{}'; export ROS_VERSION=2; {text}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        vec![script.clone()]
+    };
+    let times = || {
+        std::fs::read_to_string(&log)
+            .map(|log| log.lines().count())
+            .unwrap_or(0)
+    };
+
+    // The first run sources the script; the one after takes what was kept.
+    let setup = setup("export AMENT_PREFIX_PATH=/opt/ros/jazzy");
+    let sourced = Sourced::of(&setup, Some(&cache)).unwrap();
+    assert_eq!(
+        Some("/opt/ros/jazzy".to_string()),
+        sourced.ament_prefix_path
+    );
+    assert_eq!(1, times());
+    assert_eq!(
+        Some(sourced.clone()),
+        Sourced::of(&setup, Some(&cache)).ok()
+    );
+    assert_eq!(1, times());
+
+    // An edit of the script is seen at once.
+    std::fs::write(
+        &script,
+        format!(
+            "echo >> '{}'; export ROS_VERSION=2; export AMENT_PREFIX_PATH=/opt/ros/humble\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        Some("/opt/ros/humble".to_string()),
+        Sourced::of(&setup, Some(&cache)).unwrap().ament_prefix_path
+    );
+    assert_eq!(2, times());
+
+    // So is a package built since, by what colcon writes next to the script.
+    let installed = temp.path().join("share/colcon-core/packages");
+    std::fs::create_dir_all(&installed).unwrap();
+    Sourced::of(&setup, Some(&cache)).unwrap();
+    assert_eq!(2, times());
+    std::fs::write(installed.join("demo"), "../demo\n").unwrap();
+    Sourced::of(&setup, Some(&cache)).unwrap();
+    assert_eq!(3, times());
+
+    // A kept answer older than a minute is not trusted.
+    for entry in std::fs::read_dir(&cache).unwrap().flatten() {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(entry.path())
+            .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+    Sourced::of(&setup, Some(&cache)).unwrap();
+    assert_eq!(4, times());
+
+    // Half of one, as a crash could leave, is neither.
+    let kept: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    for path in &kept {
+        std::fs::write(path, "ROS_VERSION=2\n").unwrap();
+    }
+    Sourced::of(&setup, Some(&cache)).unwrap();
+    assert_eq!(5, times());
+
+    // Nowhere to keep it: every run sources.
+    Sourced::of(&setup, None).unwrap();
+    Sourced::of(&setup, None).unwrap();
+    assert_eq!(7, times());
+}
+
+#[test]
+fn past_what_there_is_room_for_the_oldest_go() {
+    let temp = TempDir::new().unwrap();
+    let cache = temp.path().join("cache");
+    let said =
+        Sourced::read("ROS_VERSION=2\nAMENT_PREFIX_PATH=\nCMAKE_PREFIX_PATH=\nROS_PACKAGE_PATH=\n")
+            .unwrap()
+            .said();
+    for key in 0..=KEPT_MOST as u64 {
+        keep(&cache, key, &said);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(cache.join(kept_as(key)))
+            .unwrap();
+        // The first written is the oldest.
+        file.set_modified(SystemTime::now() - Duration::from_secs(5000 - key))
+            .unwrap();
+    }
+    let kept: Vec<PathBuf> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(KEPT_MOST + 1 - KEPT_MOST / 4, kept.len());
+    assert!(!cache.join(kept_as(0)).exists());
+    assert!(cache.join(kept_as(KEPT_MOST as u64)).exists());
 }
 
 #[test]
@@ -337,10 +514,11 @@ fn the_last_prefix_of_the_path_is_looked_into_like_the_rest() {
     )
     .unwrap();
 
-    let found = packages(&[setup]).unwrap();
+    let mut found = Sourced::source(&[setup]).unwrap().packages();
+    found.sort_by(|first, second| first.name.cmp(&second.name));
     let names: Vec<&str> = found.iter().map(|package| package.name.as_str()).collect();
-    // `printenv` ends the line after the ROS installation: that prefix is
-    // read like the others.
+    // The last prefix on the path is the ROS installation: it is read like
+    // the others.
     assert_eq!(vec!["demo", "rclcpp"], names);
     assert_eq!(overlay.join("share/demo"), found[0].share);
     assert_eq!(ros, found[1].prefix());

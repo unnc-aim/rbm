@@ -4,12 +4,13 @@
 //! best first.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 mod support;
 
-use support::stdout;
+use support::{program, stdout};
 
 const CONFIG: &str = r#"[runtime]
 setup = ["/opt/ros/jazzy/setup.bash"]
@@ -69,7 +70,7 @@ fn offered(shell: &str, directory: &Path, words: &[&str]) -> String {
 
 /// `offered`, in a shell that has the given variables.
 fn answer(shell: &str, directory: &Path, environment: &[(&str, &str)], words: &[&str]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    let mut command = program();
     command
         .env("RBM_COMPLETE", shell)
         .current_dir(directory)
@@ -221,7 +222,7 @@ fn user_and_global_select_their_file_from_anywhere() {
     let home = fixture.temp.path().join("home");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("rbm.toml"), CONFIG).unwrap();
-    let in_home = Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let in_home = program()
         .env("RBM_COMPLETE", "bash")
         .env("HOME", &home)
         .current_dir(&fixture.outside)
@@ -317,7 +318,8 @@ fn a_short_form_of_a_command_completes_on_its_own() {
 }
 
 /// A workspace as `rbm init` writes it beside a ROS installation: `demo` of
-/// its own under `install/`, once built, and `rclcpp` in the installation.
+/// its own under `install/`, once built, and `rclcpp` in the installation,
+/// both with something to run. `ament_index_cpp` is in the index with nothing.
 fn beside_ros() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("create the fixture");
     let ros = temp.path().join("ros");
@@ -325,12 +327,24 @@ fn beside_ros() -> (tempfile::TempDir, PathBuf) {
     let index = "share/ament_index/resource_index/packages";
     for directory in [
         ros.join(index),
+        ros.join("share/rclcpp/launch"),
         ws.join("install/demo").join(index),
+        ws.join("install/demo/lib/demo"),
         ws.join("install/bin"),
     ] {
         fs::create_dir_all(directory).unwrap();
     }
-    fs::write(ros.join(index).join("rclcpp"), "").unwrap();
+    let node = ws.join("install/demo/lib/demo/talker");
+    fs::write(&node, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        ros.join("share/rclcpp/launch/demo.launch.py"),
+        "<launch/>\n",
+    )
+    .unwrap();
+    for name in ["rclcpp", "ament_index_cpp"] {
+        fs::write(ros.join(index).join(name), "").unwrap();
+    }
     fs::write(
         ros.join("setup.bash"),
         format!(
@@ -378,12 +392,14 @@ fn add_offers_the_packages_of_the_workspace_and_with_external_what_else_is_there
         offered("bash", &ws, &["rbm", "add", "-e", ""])
     );
 
-    // zsh and fish are told where each one is from.
+    // A package with nothing to run is not offered, as the wizard would
+    // skip it; zsh and fish are told where each one is from.
     let ros = ws.parent().unwrap().join("ros").display().to_string();
     assert_eq!(
         ["demo\tthis workspace", &format!("rclcpp\tfrom {ros}")].join("\n"),
         offered("zsh", &ws, &["rbm", "add", "--external", ""])
     );
+    assert_eq!("", packages("ament"));
 
     // Never built: nothing of its own, so the options stand in, `--external`
     // among them; with it, what the installation has.
@@ -494,7 +510,7 @@ fn only_directories_are_offered_to_root() {
 /// word at `index` is the one being completed.
 /// Ask the embedded completion engine for candidates, the way a shell stub does.
 fn complete(shell: &str, index: usize, words: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    program()
         .env("RBM_COMPLETE", shell)
         .env("_CLAP_COMPLETE_INDEX", index.to_string())
         .arg("--")

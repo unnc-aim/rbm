@@ -260,7 +260,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - A service completes by its beginning, by a word inside its name (`bri` for `soem-bringup`) or by scattered letters (`dlt` for `demo-nodes-py-listener`), from the nearest `rbm.toml` and its family.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
-- `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; zsh and fish say where each one is from.
+- `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the setup scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
 - Where a command has subcommands, its options stand beside them, as Cargo lists them: `rbm set <Tab>` gives `completion` and every option of `set`.
 
@@ -357,7 +357,7 @@ sudo rbm add -u demo_nodes_py       # add one package, then deploy the workspace
 
 The flow:
 
-1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them. With `--external`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. Typing narrows the list down, the arrows, PgUp and PgDn move in it, space ticks, and the title says which part of a long list is on the terminal. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
+1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them: those with a launch file or an executable, since the wizard could do nothing with the others. With `--external`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. Typing narrows the list down, the arrows, PgUp and PgDn move in it, space ticks, and the title says which part of a long list is on the terminal. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
 1. **Choose how to run each package** — one of its launch files, or an executable that `ros2 run` would find.
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
@@ -369,11 +369,17 @@ wizard: nothing is written, and rbm exits with `130`. A yes/no question that
 is cancelled takes no answer at all, where one that nobody is there to answer
 takes its default.
 
-ROS is asked in a clean environment with only the setup scripts sourced, which
-is what a service gets, so that what the wizard finds is what the unit will
-run. In ROS 1, a launch file below `launch/` is written by its path, since
-`roslaunch` only knows the files at the top by name, and an executable is
-whatever `rosrun` would find: under `lib/<package>` or in the package itself.
+The setup scripts are sourced in a clean environment, which is what a service
+gets, so that what the wizard finds is what the unit will run. Sourcing is the
+slow part, so what they bring in is kept for a minute under
+`$XDG_CACHE_HOME/rbm` (`~/.cache/rbm` by default): a rebuilt or edited
+workspace is noticed at once, and the next Tab or list is instant. The
+packages and their executables are read from the filesystem the way ROS reads
+them; of the ROS command line itself only `ros2 launch --show-args` is asked,
+for the arguments of a launch file. In ROS 1, a launch file below `launch/`
+is written by its path, since `roslaunch` only knows the files at the top by
+name, and an executable is whatever `rosrun` would find: under `lib/<package>`
+or in the package itself.
 
 The packages of the workspace come first. Anything from outside it is offered
 only with `--external`, after them. A workspace that was never built has no

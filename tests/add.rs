@@ -1,6 +1,7 @@
 //! The `add` wizard on a real terminal, against a workspace whose `ros2` is a
-//! stand-in: it answers what the ROS 2 command line would, and writes down
-//! what it was asked.
+//! stand-in: it answers what the ROS 2 command line would about the arguments
+//! of a launch file, and writes down what it was asked. The executables are
+//! where a build puts them, as the wizard reads them from there.
 
 mod support;
 
@@ -21,7 +22,6 @@ fn stand_in(bin: &Path, log: &Path) {
             r#"#!/bin/sh
 printf '%s\n' "$*" >> '{log}'
 case "$*" in
-  'pkg executables demo') printf 'demo talker\ndemo listener\n' ;;
   'launch demo talker.launch.xml --show-args')
     cat <<'ARGS'
 Arguments (pass arguments as '<name>:=<value>'):
@@ -34,7 +34,6 @@ Arguments (pass arguments as '<name>:=<value>'):
         how long to wait, in seconds
 ARGS
     ;;
-  'pkg executables foxglove_bridge') printf 'foxglove_bridge foxglove_bridge\n' ;;
   'launch foxglove_bridge foxglove_bridge_launch.xml --show-args') printf "No arguments.\n" ;;
 esac
 "#,
@@ -53,6 +52,7 @@ fn executable(path: &Path) {
 
 /// What a workspace has after `colcon build`: two packages, `demo` and
 /// `toolbox`, under `install/`, and the setup script that puts them first.
+/// `demo` has a launch file and two executables, `toolbox` one executable.
 fn built(ws: &Path) {
     let install = ws.join("install");
     let demo = install.join("demo/share/demo");
@@ -60,11 +60,17 @@ fn built(ws: &Path) {
         install.join("bin"),
         demo.join("launch"),
         demo.join("config"),
+        install.join("demo/lib/demo"),
+        install.join("toolbox/lib/toolbox"),
         install.join("demo/share/ament_index/resource_index/packages"),
         install.join("toolbox/share/ament_index/resource_index/packages"),
     ] {
         std::fs::create_dir_all(directory).unwrap();
     }
+    for name in ["talker", "listener"] {
+        executable(&install.join("demo/lib/demo").join(name));
+    }
+    executable(&install.join("toolbox/lib/toolbox/toolbox"));
     std::fs::write(
         install.join("demo/share/ament_index/resource_index/packages/demo"),
         "",
@@ -126,10 +132,11 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 /// A ROS installation beside a workspace, as `/opt/ros/jazzy` is beside one:
-/// a setup script, `foxglove_bridge` in it, and a `ros2` that answers for
-/// every package here. The workspace is as `rbm init` leaves it, naming the
-/// setup script of the installation and its own; `built_too` says whether
-/// the workspace was built. Returns the workspace and the log of `ros2`.
+/// a setup script, `foxglove_bridge` in it with a launch file and an
+/// executable, and a `ros2` that answers for every package here. The
+/// workspace is as `rbm init` leaves it, naming the setup script of the
+/// installation and its own; `built_too` says whether the workspace was
+/// built. Returns the workspace and the log of `ros2`.
 fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let ros = temp.path().join("ros");
@@ -138,10 +145,12 @@ fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
         ros.join("bin"),
         packages.clone(),
         ros.join("share/foxglove_bridge/launch"),
+        ros.join("lib/foxglove_bridge"),
     ] {
         std::fs::create_dir_all(directory).unwrap();
     }
     std::fs::write(packages.join("foxglove_bridge"), "").unwrap();
+    executable(&ros.join("lib/foxglove_bridge/foxglove_bridge"));
     std::fs::write(
         ros.join("share/foxglove_bridge/launch/foxglove_bridge_launch.xml"),
         "<launch/>\n",
@@ -349,9 +358,10 @@ fn the_wizard_adds_a_service_by_asking_how_to_run_it() {
          description = \"demo\"\n",
         std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
     );
-    // The workspace was looked into through its own command line.
+    // The executables were read off the filesystem: of ROS 2 only the
+    // arguments of the launch file were asked.
     assert_eq!(
-        "pkg executables demo\nlaunch demo talker.launch.xml --show-args\n",
+        "launch demo talker.launch.xml --show-args\n",
         std::fs::read_to_string(&log).unwrap()
     );
     let listed = support::rbm(&ws, &["list"]);
@@ -366,8 +376,9 @@ fn a_package_named_on_the_command_line_can_be_run_as_an_executable() {
         return;
     }
     let (_temp, ws, _log) = workspace();
-    // The third way is `run: listener`; then no parameter, no parameter file,
-    // and every default after.
+    // The third way is `run: talker`, after the launch file and `listener`,
+    // which comes first; then no parameter, no parameter file, and every
+    // default after.
     let keys = [DOWN, DOWN, ENTER]
         .concat()
         .into_iter()
@@ -381,13 +392,13 @@ fn a_package_named_on_the_command_line_can_be_run_as_an_executable() {
         &keys,
     );
 
-    assert!(shown.contains("run: listener"), "{shown:?}");
+    assert!(shown.contains("run: talker"), "{shown:?}");
     assert!(
         shown.contains("[demo] a parameter file for it?"),
         "{shown:?}"
     );
     assert_eq!(
-        "ros2 run demo listener\n",
+        "ros2 run demo talker\n",
         std::fs::read_to_string(ws.join("rbm.toml"))
             .unwrap()
             .lines()
@@ -517,9 +528,9 @@ fn with_external_a_package_from_outside_is_added_with_a_setup_of_its_own() {
         )),
         "{text}"
     );
-    // The package was asked about through the installation's own command line.
+    // Of the installation only the arguments of the launch file were asked.
     assert_eq!(
-        "pkg executables foxglove_bridge\nlaunch foxglove_bridge foxglove_bridge_launch.xml --show-args\n",
+        "launch foxglove_bridge foxglove_bridge_launch.xml --show-args\n",
         std::fs::read_to_string(&log).unwrap()
     );
 
@@ -670,5 +681,110 @@ fn a_list_longer_than_the_terminal_scrolls_with_the_cursor() {
         !ws.join("rbm.toml")
             .to_string_lossy()
             .contains("foxglove-bridge")
+    );
+}
+
+#[test]
+fn only_what_has_something_to_run_is_offered() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = beside_ros(true);
+    let ros = ws.parent().unwrap().join("ros");
+    // In the index with nothing to run, as a library is.
+    indexed(&ros, "rclcpp", false);
+
+    let shown = on_the_terminal(
+        &ws,
+        &[],
+        &["add", "-e"],
+        Some("Packages to add"),
+        ESC,
+        Some("12 60"),
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert!(text.contains("[ ] toolbox"), "{text:?}");
+    assert!(text.contains("[ ] foxglove_bridge"), "{text:?}");
+    assert!(!text.contains("rclcpp"), "{text:?}");
+
+    // Named all the same: not passed over in silence, as what it is.
+    let output = support::rbm_run(&ws, &["add", "-e", "rclcpp"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("package 'rclcpp' has no launch file or executable to run"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_workspace_whose_packages_have_nothing_to_run_says_so() {
+    let (_temp, ws, _log) = workspace();
+    for directory in [
+        "install/demo/share/demo/launch",
+        "install/demo/lib",
+        "install/toolbox/lib",
+    ] {
+        std::fs::remove_dir_all(ws.join(directory)).unwrap();
+    }
+    let output = support::rbm_run(&ws, &["add"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no package has a launch file or an executable to run"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn the_setup_scripts_are_sourced_once_a_minute() {
+    let (_temp, ws, _log) = workspace();
+    let log = ws.join("sourced.log");
+    let setup = ws.join("install/setup.bash");
+    std::fs::write(
+        &setup,
+        format!(
+            "echo >> '{}'\n{}",
+            log.display(),
+            std::fs::read_to_string(&setup).unwrap()
+        ),
+    )
+    .unwrap();
+    let times = || std::fs::read_to_string(&log).unwrap().lines().count();
+
+    // What the scripts bring in is kept: the run after the first is instant.
+    support::rbm_run(&ws, &["add"]);
+    support::rbm_run(&ws, &["add"]);
+    assert_eq!(1, times());
+
+    // Until the scripts change, which is seen at once.
+    std::fs::write(
+        &setup,
+        format!("{}# edited\n", std::fs::read_to_string(&setup).unwrap()),
+    )
+    .unwrap();
+    support::rbm_run(&ws, &["add"]);
+    assert_eq!(2, times());
+}
+
+#[test]
+fn ros2_without_an_ament_index_is_said() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("setup.bash"),
+        "export ROS_VERSION=2\n# and nothing else\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join("rbm.toml"), "[runtime]\nsetup = [\"setup.bash\"]\n").unwrap();
+    let output = support::rbm_run(&ws, &["add"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output)
+            .contains("No ament package index is available. Source ROS 2 or build the workspace."),
+        "{}",
+        stderr(&output)
     );
 }
