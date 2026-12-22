@@ -340,6 +340,14 @@ pub enum Commands {
         scope: Scope,
     },
 
+    /// Show the directories registered below a workspace, register one, or take one out
+    Submodule {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(subcommand)]
+        command: Option<SubmoduleCommand>,
+    },
+
     /// Write ROS DDS variables into shell startup files
     Set {
         /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
@@ -418,6 +426,24 @@ impl Commands {
                 (Some(scope), Switches::default())
             }
             Commands::Prune { scope, confirm } => (Some(scope), Switches::from(confirm)),
+            Commands::Submodule { scope, command } => {
+                // The file options go before or after the subcommand, as
+                // before any command; the one after it wins.
+                let (inner, switches) = match command {
+                    None => (None, Switches::default()),
+                    Some(SubmoduleCommand::Status { scope, .. }) => {
+                        (Some(scope), Switches::default())
+                    }
+                    Some(
+                        SubmoduleCommand::Add { scope, confirm, .. }
+                        | SubmoduleCommand::Remove { scope, confirm, .. },
+                    ) => (Some(scope), Switches::from(confirm)),
+                };
+                (
+                    inner.filter(|inner| inner.given()).or(Some(scope)),
+                    switches,
+                )
+            }
             Commands::Set { confirm, .. } => (None, Switches::from(confirm)),
             Commands::Completions { .. } => (None, Switches::default()),
         }
@@ -486,6 +512,7 @@ impl Commands {
             Commands::List { .. } => "list",
             Commands::Prune { .. } => "prune",
             Commands::Add { .. } => "add",
+            Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",
             Commands::Completions { .. } => "completions",
         }
@@ -510,6 +537,43 @@ impl Given {
             }
         })
     }
+}
+
+/// What `rbm submodule` does: look, register, or take out.
+#[derive(Debug, Subcommand)]
+pub enum SubmoduleCommand {
+    /// Show every registered directory, and what each registers in turn
+    Status {
+        /// Registered directories to show, by their path from this workspace
+        #[arg(value_name = "PATH", add = super::completions::submodule_completer())]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Register a directory below the workspace that has an rbm.toml of its own
+    Add {
+        /// Directories to register (default: pick from those below that are not registered)
+        #[arg(value_name = "PATH", add = super::completions::submodule_completer())]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+    /// Take directories out of the list again; nothing is uninstalled
+    Remove {
+        /// Registered directories to take out
+        #[arg(
+            value_name = "PATH",
+            required = true,
+            add = super::completions::submodule_completer()
+        )]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -541,7 +605,12 @@ pub enum CompletionsCommand {
         #[arg(long, display_order = OWN + 3)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
+        #[arg(
+            long,
+            value_name = "DIR",
+            add = super::completions::directory_completer(),
+            display_order = OWN + 4
+        )]
         root: Option<PathBuf>,
     },
     /// Remove previously installed shell completion files and startup-file hooks
@@ -565,7 +634,12 @@ pub enum CompletionsCommand {
         #[arg(long, display_order = OWN + 3)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
+        #[arg(
+            long,
+            value_name = "DIR",
+            add = super::completions::directory_completer(),
+            display_order = OWN + 4
+        )]
         root: Option<PathBuf>,
     },
 }

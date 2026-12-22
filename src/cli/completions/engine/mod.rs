@@ -37,6 +37,11 @@ pub fn config_file_completer() -> clap_complete::engine::ArgValueCompleter {
     values::config_file_completer()
 }
 
+/// The directory completer, for `--root`.
+pub fn directory_completer() -> clap_complete::engine::ArgValueCompleter {
+    values::directory_completer()
+}
+
 /// A candidate on its way to a shell, with the help that was attached to it.
 struct Shown {
     value: String,

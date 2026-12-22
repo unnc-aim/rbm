@@ -4,7 +4,8 @@
 //! One file per command: [`init`], [`add`], [`set`], [`status`], [`logs`] and
 //! [`list`]. The ones that are a few lines each sit together: [`lifecycle`]
 //! has `start`, `stop`, `restart`, `enable` and `disable`, and [`units`] has
-//! `install`, `apply`, `update`, `uninstall` and `prune`.
+//! `install`, `apply`, `update`, `uninstall` and `prune`. [`submodule`] is a
+//! command with subcommands of its own, one file each.
 
 mod add;
 mod init;
@@ -13,6 +14,7 @@ mod list;
 mod logs;
 pub(in crate::cli) mod set;
 mod status;
+pub(in crate::cli) mod submodule;
 mod units;
 
 use std::path::{Path, PathBuf};
@@ -77,12 +79,13 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         Commands::List { machine, .. } => list::run(options, shell, *machine),
         Commands::Prune { .. } => units::prune(options, shell),
         Commands::Completions { .. } => unreachable!("handled by the completions module"),
+        Commands::Submodule { command, .. } => submodule::run(command.as_ref(), options, shell),
     }
 }
 
-/// The family a command works on: the file selected on the command line, or
-/// the nearest one.
-pub(super) fn locate(options: &Options, shell: &Shell) -> CliResult<Family> {
+/// The file a command acts on: the one selected on the command line, or the
+/// nearest one.
+pub(super) fn selected(options: &Options, shell: &Shell) -> CliResult<Workspace> {
     let workspace = if let Some(path) = &options.config {
         Workspace::open(path)?
     } else if options.global {
@@ -111,6 +114,13 @@ pub(super) fn locate(options: &Options, shell: &Shell) -> CliResult<Family> {
             }
         ),
     );
+    Ok(workspace)
+}
+
+/// The family a command works on: the file selected on the command line, or
+/// the nearest one, with what the files around it register.
+pub(super) fn locate(options: &Options, shell: &Shell) -> CliResult<Family> {
+    let workspace = selected(options, shell)?;
     let mut family = if options.config.is_some() {
         Family::alone(workspace)
     } else {

@@ -390,6 +390,19 @@ fn what_the_shell_has_is_offered_to_set() {
     );
 }
 
+#[test]
+fn only_directories_are_offered_to_root() {
+    let fixture = fixture();
+    assert_eq!(
+        ".\nsrc/",
+        offered(
+            "bash",
+            &fixture.root,
+            &["rbm", "completions", "install", "--root", ""]
+        )
+    );
+}
+
 /// Ask the embedded engine for candidates, the way a shell stub does: the
 /// word at `index` is the one being completed.
 /// Ask the embedded completion engine for candidates, the way a shell stub does.
@@ -405,9 +418,9 @@ fn complete(shell: &str, index: usize, words: &[&str]) -> Output {
 
 #[test]
 fn completion_engine_answers_subcommands_flags_and_values() {
-    let subcommand = complete("bash", 1, &["rbm", "comp"]);
+    let subcommand = complete("bash", 1, &["rbm", "sub"]);
     assert!(subcommand.status.success());
-    assert_eq!("completions", stdout(&subcommand));
+    assert_eq!("submodule", stdout(&subcommand));
 
     let flag = complete("bash", 1, &["rbm", "--col"]);
     assert!(flag.status.success());

@@ -147,6 +147,7 @@ their own, the way a Git repository has submodules.
 - `rbm status` and `rbm list` show the own services first, then the rest of the family after a divider, those of the files above included, registered or not.
 - A registered directory that is not there, or whose `rbm.toml` cannot be read, is only warned about: the command goes on with the workspaces that are.
 - `rbm init` inside a workspace asks whether to register the new file in the one above; `--force` answers yes.
+- `rbm submodule` lists what is registered, one line per directory, and its `add` and `remove` keep the list current. See [`rbm submodule`](#rbm-submodule).
 
 ## Commands
 
@@ -170,6 +171,7 @@ run as anyone.
 | `rbm status [SERVICE…]`       | `st`       | Shows what the services are doing                                           | `make status`               |
 | `rbm logs [SERVICE…]`         | `log`      | Follows the journal of the services                                         | `make logs`                 |
 | `rbm list`                    | `ls`       | Prints the unit names, one per line                                         | `make list`                 |
+| `rbm submodule …`             |            | Shows the registered directories, registers and removes them                | `git submodule`             |
 | `rbm set`                     |            | Writes the ROS DDS variables into shell startup files                       | `ros2-systemd-manager set`  |
 | `rbm completions …`           |            | Installs or removes the shell completion                                    |                             |
 
@@ -188,17 +190,19 @@ A service is named by its unit or without the suffix: `talker` is
 takes yes for every question. Each help page lists only what its command
 takes:
 
-| Option                     | Commands                                                             | What it does                                                                          |
-| -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `-c`, `--user`, `--global` | Every command but `set` and `completions`                            | Which `rbm.toml` is worked on                                                         |
-| `-a`, `--all`              | `install`, `apply`, `update`, `uninstall`, and `start` with its kind | Include the services kept out of the group by `start = "manual"` or `stop = "manual"` |
-| `-f`, `--force`            | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`    | Take yes for every question                                                           |
-| `-d`, `--dry-run`          | The same, and `start` with its kind                                  | List what would be done without changing anything                                     |
-| `--color`, `-v`, `-q`      | Every command                                                        | As in Cargo: coloring, diagnostic details, no status lines                            |
+| Option                     | Commands                                                                                        | What it does                                                                          |
+| -------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `-c`, `--user`, `--global` | Every command but `set` and `completions`                                                       | Which `rbm.toml` is worked on                                                         |
+| `-a`, `--all`              | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                            | Include the services kept out of the group by `start = "manual"` or `stop = "manual"` |
+| `-f`, `--force`            | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`, `submodule add` and `remove` | Take yes for every question                                                           |
+| `-d`, `--dry-run`          | The same, and `start` with its kind                                                             | List what would be done without changing anything                                     |
+| `--color`, `-v`, `-q`      | Every command                                                                                   | As in Cargo: coloring, diagnostic details, no status lines                            |
 
-`start` and its kind ask nothing, so they take no `--force`. What is left is
-each command's own: `-l` and `--machine` for `status`, `-r` and `--lines N`
-for `logs`, `--machine` for `list`, `--all-packages` and `-u` for `add`.
+`start` and its kind ask nothing, so they take no `--force`, and `submodule
+status` only looks. What is left is each command's own: `-l` and `--machine`
+for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`,
+`--all-packages` and `-u` for `add`. `rbm submodule` takes the file options
+before or after its subcommand.
 
 ### `rbm init`
 
@@ -255,6 +259,25 @@ journal of the machine needs root or a group such as `systemd-journal`.
 
 The unit names, one per line, for a script to read one from each. With
 `--machine`, every unit rbm manages on the machine.
+
+### `rbm submodule`
+
+What a workspace registers, in the way of `git submodule`. Without a
+subcommand, or with `status [PATH…]`, one line for every registered directory,
+as `git submodule status` writes them; what a registered workspace registers in
+turn follows below it. A path keeps what it names, with the way down to it.
+
+```console
+$ rbm submodule
+ perception (vision, detection)
+   perception/src/driver_ws (driver)
+-nowhere/deep (no rbm.toml)
+!broken (cannot be read: broken/rbm.toml:1:15: unclosed array)
+```
+
+- A space marks a workspace, `-` a directory without an `rbm.toml`, and `!` one whose file cannot be read; in brackets are the services of its own file.
+- `add PATH…` registers a directory below the workspace that has an `rbm.toml`, named by its path from here. The entry goes into the file above, comments and all. One without a file gets one, as `rbm init` writes it, when agreed to. With nothing named, the directories below that have a file and are not registered yet are offered, to tick any number of them.
+- `remove PATH…` takes directories out of the list again. Nothing is uninstalled: `sudo rbm uninstall` in their directories does that.
 
 ### `rbm uninstall`
 
@@ -341,6 +364,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - A service completes by its beginning, by a word inside its name (`bri` for `ros2-soem-bringup`) or by scattered letters (`dlt` for `ros2-demo-listener`), from the nearest `rbm.toml` and its family.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
+- `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
 
 | Shell | Works after install                |
 | ----- | ---------------------------------- |
@@ -520,6 +544,7 @@ src/
         │   ├── units.rs         install, apply, update, uninstall, prune
         │   ├── lifecycle.rs     start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
+        │   ├── submodule/         status, add and remove
         │   └── set/
         ├── config/              rbm.toml: what it says, the nearest one, and editing it in place
         ├── deploy/              the unit files, and systemd brought in line with them

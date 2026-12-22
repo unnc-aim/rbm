@@ -28,6 +28,88 @@ pub fn config_file_completer() -> ArgValueCompleter {
     }))
 }
 
+/// Directories, for an option that stages files under a root.
+pub fn directory_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(PathCompleter::dir())
+}
+
+/// What is registered below the selected workspace, for `rbm submodule
+/// status` and `remove`; the directories below it, for `add`.
+pub fn submodule_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(complete_submodule)
+}
+
+fn complete_submodule(_: &OsStr) -> Vec<CompletionCandidate> {
+    let words = line();
+    let Some(workspace) = selected(&words) else {
+        return Vec::new();
+    };
+    // `rbm submodule add` takes a directory below the workspace; the others
+    // take what the file registers.
+    let adding = words
+        .windows(2)
+        .any(|pair| pair[0].to_str() == Some("submodule") && pair[1].to_str() == Some("add"));
+    if adding {
+        directories(&workspace)
+    } else {
+        registered(&workspace)
+    }
+}
+
+/// The entries of the workspace's list, each with what stands in it.
+fn registered(workspace: &Workspace) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::submodule;
+    workspace
+        .file
+        .submodules
+        .iter()
+        .map(|entry| {
+            let told = submodule::told(&workspace.directory.join(entry));
+            CompletionCandidate::new(entry.to_string_lossy().into_owned())
+                .help(Some(StyledStr::from(told)))
+        })
+        .collect()
+}
+
+/// The directories below the workspace as typed from here, each with what
+/// stands in it.
+fn directories(workspace: &Workspace) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::submodule;
+    let here = std::env::current_dir().unwrap_or_else(|_| workspace.directory.clone());
+    submodule::below(workspace)
+        .into_iter()
+        .map(|directory| {
+            let told = if directory.join(FILE_NAME).is_file() {
+                submodule::told(&directory)
+            } else {
+                format!("no {FILE_NAME}")
+            };
+            CompletionCandidate::new(
+                relative_from(&here, &directory)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .help(Some(StyledStr::from(told)))
+        })
+        .collect()
+}
+
+/// `target` as a path from `base`, the way it would be typed at `base`.
+fn relative_from(base: &Path, target: &Path) -> PathBuf {
+    let shared = base
+        .components()
+        .zip(target.components())
+        .take_while(|(base, target)| base == target)
+        .count();
+    let mut path: PathBuf = base.components().skip(shared).map(|_| "..").collect();
+    path.extend(target.components().skip(shared));
+    // Here itself, which is a directory too.
+    if path.as_os_str().is_empty() {
+        return PathBuf::from(".");
+    }
+    path
+}
+
 pub fn service_completer() -> ArgValueCompleter {
     ArgValueCompleter::new(complete_services)
 }
@@ -96,23 +178,35 @@ pub fn scoping(words: &[OsString]) -> Selection {
     selection
 }
 
-/// The family the command line being completed acts on.
-fn family() -> Option<Family> {
+/// The words of the command line being completed, after `--`.
+fn line() -> Vec<OsString> {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let words = match words.iter().position(|word| word == "--") {
-        Some(position) => &words[position + 1..],
-        None => &words[..0],
-    };
-    let workspace = match scoping(words) {
+    match words.iter().position(|word| word == "--") {
+        Some(position) => words[position + 1..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// The workspace the command line being completed selects.
+fn selected(words: &[OsString]) -> Option<Workspace> {
+    Some(match scoping(words) {
         Selection::Nearest => Workspace::nearest(&std::env::current_dir().ok()?).ok()?,
-        Selection::Config(path) => return Family::alone(Workspace::open(&path).ok()?).into(),
+        Selection::Config(path) => Workspace::open(&path).ok()?,
         Selection::Global => Workspace::open(Path::new(SYSTEM_FILE)).ok()?,
         Selection::User => {
             let account = crate::cli::completions::current_account().ok()?;
             Workspace::open(&account.home.join(FILE_NAME)).ok()?
         }
-    };
-    Family::from(workspace).ok()
+    })
+}
+
+/// The family the command line being completed acts on.
+fn family() -> Option<Family> {
+    let words = line();
+    match scoping(&words) {
+        Selection::Config(_) => Family::alone(selected(&words)?).into(),
+        _ => Family::from(selected(&words)?).ok(),
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +244,27 @@ mod tests {
         assert_eq!(
             Selection::User,
             scoping(&words("rbm --global --user start "))
+        );
+    }
+
+    #[test]
+    fn a_directory_is_offered_as_it_would_be_typed_from_here() {
+        // Below the workspace, from below it, and from the workspace itself.
+        assert_eq!(
+            PathBuf::from("a/b"),
+            relative_from(Path::new("/w"), Path::new("/w/a/b"))
+        );
+        assert_eq!(
+            PathBuf::from("../a/b"),
+            relative_from(Path::new("/w/c"), Path::new("/w/a/b"))
+        );
+        assert_eq!(
+            PathBuf::from(".."),
+            relative_from(Path::new("/w/c"), Path::new("/w"))
+        );
+        assert_eq!(
+            PathBuf::from("."),
+            relative_from(Path::new("/w/c"), Path::new("/w/c"))
         );
     }
 }

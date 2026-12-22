@@ -10,7 +10,7 @@ fn top_level_help_lists_subcommands_and_global_options() {
 
     assert!(output.status.success());
     let text = stdout(&output);
-    assert!(text.contains("completions"), "stdout was: {text}");
+    assert!(text.contains("submodule"), "stdout was: {text}");
     assert!(text.contains("--color"), "stdout was: {text}");
     assert!(text.contains("--verbose"), "stdout was: {text}");
     assert!(text.contains("--quiet"), "stdout was: {text}");
@@ -102,7 +102,7 @@ fn help_and_errors_use_cargo_s_colors() {
     let text = stdout(&help);
     for expected in [
         painted(&["1", "92"], "Usage:"),
-        painted(&["1", "96"], "completions"),
+        painted(&["1", "96"], "submodule"),
         painted(&["36"], "<COMMAND>"),
         painted(&["1", "92"], "Options:"),
     ] {

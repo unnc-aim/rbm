@@ -33,6 +33,8 @@ unicode-width = "0.2"
 uzers = { version = "0.12", default-features = false }
 
 [dev-dependencies]
+# `setsid`, to run rbm without a terminal to ask on where the tests have one.
+libc = "0.2"
 tempfile = "3"
 
 [profile.release]

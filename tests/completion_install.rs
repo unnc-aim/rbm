@@ -10,14 +10,14 @@ mod support;
 
 use support::{painted, program as rbm, stderr, stdout};
 
-/// Drives the registered completion function for the partial word `comp`, the
+/// Drives the registered completion function for the partial word `sub`, the
 /// same way bash calls it on Tab: command, current word, previous word.
 const BASH_TAB: &str = r#"
-COMP_WORDS=(rbm comp)
+COMP_WORDS=(rbm sub)
 COMP_CWORD=1
 COMP_TYPE=9
 COMPREPLY=()
-_clap_complete_rbm rbm comp rbm comp
+_clap_complete_rbm rbm sub rbm sub
 printf 'candidates=%s\n' "${COMPREPLY[*]}"
 "#;
 
@@ -184,7 +184,7 @@ fn assert_tab_completion_works(text: &str) {
         "unexpected registration: {registration}"
     );
     assert!(
-        text.contains("candidates=completions"),
+        text.contains("candidates=submodule"),
         "candidates were: {text}"
     );
 }

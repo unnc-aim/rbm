@@ -11,6 +11,15 @@ use super::unit_file_name;
 /// The comment that goes with a `submodules` list rbm writes itself.
 const SUBMODULES_NOTE: &str = "# Directories below this one that have an rbm.toml of their own, at any depth;\n# commands here cover them too.\n";
 
+/// The same comment as `rbm init` writes it, above the commented example.
+const TEMPLATE_NOTE: &str = "# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n";
+
+/// What tells that the comment above a `submodules` list is rbm's own.
+const OWN_NOTES: [&str; 2] = [SUBMODULES_NOTE, TEMPLATE_NOTE];
+
+/// The commented example a fresh file has where the list goes.
+const EXAMPLE_LINE: &str = "# submodules = [\"perception\", \"src/driver_ws\"]\n";
+
 /// Add `submodule` to the `submodules` of the file at `path`, creating the
 /// list when there is none. Whether anything was written.
 pub fn register_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
@@ -73,6 +82,116 @@ pub fn register_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
     }
     std::fs::write(path, document.to_string())?;
     Ok(true)
+}
+
+/// Take `submodule` out of the `submodules` of the file at `path`. With the
+/// last one goes the list itself: where rbm's own comment stands above it, the
+/// commented example of a fresh file comes back in its place, and a list
+/// written by hand is simply gone. Whether anything was written.
+pub fn unregister_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    // The document as parsed keeps where everything is written, which the
+    // editable one lets go of.
+    let parsed: toml_edit::Document<&str> = toml_edit::Document::parse(text.as_str())
+        .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
+    let Some(item) = parsed.get("submodules") else {
+        return Ok(false);
+    };
+    let Item::Value(Value::Array(list)) = item else {
+        return Err(invalid(
+            path,
+            "`submodules` is not a list, so nothing can be removed from it",
+        ));
+    };
+    let Some(index) = list
+        .iter()
+        .position(|entry| entry.as_str() == Some(submodule))
+    else {
+        return Ok(false);
+    };
+    let Some((start, end)) = cut(&text, &parsed, list, index) else {
+        return Err(invalid(path, "`submodules` could not be found in the file"));
+    };
+    let mut written = String::with_capacity(text.len());
+    // With the last one goes the whole list: where rbm's own comment stands
+    // above it, the commented example comes back in its place.
+    let example = (list.len() == 1)
+        .then(|| {
+            OWN_NOTES
+                .iter()
+                .find(|note| text[..start].ends_with(*note))
+                .map(|_| EXAMPLE_LINE)
+        })
+        .flatten();
+    // Where nothing stands in for the list and a blank line follows it, one is
+    // left where its line was, not two, and none above what comes first in the
+    // file.
+    let whole = example.is_none() && list.len() == 1 && text[end..].starts_with('\n');
+    let start = if whole && text[..start].ends_with("\n\n") {
+        start - 1
+    } else {
+        start
+    };
+    let end = if whole && start == 0 { end + 1 } else { end };
+    written.push_str(&text[..start]);
+    if let Some(example) = example {
+        written.push_str(example);
+    }
+    written.push_str(&text[end..]);
+    written
+        .parse::<DocumentMut>()
+        .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
+    std::fs::write(path, written)?;
+    Ok(true)
+}
+
+/// What to cut out of `text` to take entry `index` out of `list`.
+fn cut(
+    text: &str,
+    parsed: &toml_edit::Document<&str>,
+    list: &toml_edit::Array,
+    index: usize,
+) -> Option<(usize, usize)> {
+    let value = list.get(index)?.span()?;
+    if list.len() == 1 {
+        // The whole list goes with it, from the line its key is on to the end
+        // of the line its last bracket is on.
+        let key = parsed.as_table().get_key_value("submodules")?.0;
+        return Some((
+            line_start(text, key.span()?.start),
+            line_end(text, list.span()?.end),
+        ));
+    }
+    match list.get(index + 1) {
+        // One with others after it: up to where the next one starts, which
+        // takes its comma, and any comment after it, along.
+        Some(next) => Some((value.start, next.span()?.start)),
+        // The last of several: back to the comma before it, or, when a comment
+        // stands above it, to the end of the line before, where that comment
+        // is; a comma of its own goes with it.
+        None => {
+            let previous = list.get(index - 1)?.span()?.end;
+            let between = &text[previous..value.start];
+            let start = if between.contains('#') {
+                line_start(text, value.start) - 1
+            } else {
+                previous + between.find(',')?
+            };
+            let end = value.end + usize::from(text[value.end..].starts_with(','));
+            Some((start, end))
+        }
+    }
+}
+
+/// Where the line that `offset` is on starts, and where it ends, its newline included.
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |newline| newline + 1)
+}
+
+fn line_end(text: &str, offset: usize) -> usize {
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |newline| offset + newline + 1)
 }
 
 /// The commented `submodules` line among the comments that open the file,
@@ -314,6 +433,128 @@ mod tests {
         // What is not a list is left alone, and said so.
         std::fs::write(&path, "submodules = 1\n").unwrap();
         assert!(register_submodule(&path, "driver").is_err());
+        assert_eq!("submodules = 1\n", std::fs::read_to_string(&path).unwrap());
+    }
+
+    #[test]
+    fn unregistering_keeps_the_others_as_they_were_written() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"src/driver_ws\",\n    \"planning\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+
+        // One in the middle: its line goes whole, and the comment on the line
+        // before stays.
+        assert!(unregister_submodule(&path, "src/driver_ws").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"planning\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+            text()
+        );
+
+        // The last of several: back to the comma before it, and its own with it.
+        assert!(unregister_submodule(&path, "planning").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n]\n\n[runtime]\nuser = \"ros\"\n",
+            text()
+        );
+
+        // A comment above the last one is on the line of the one before: it
+        // stays, and the comma with it.
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n    \"driver\", # seen\n    \"planning\"\n]\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "planning").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n    \"driver\", # seen\n]\n",
+            text()
+        );
+
+        // Written on one line: the first, then the last.
+        std::fs::write(&path, "submodules = [\"a\", \"b\", \"c\"] # mine\n").unwrap();
+        assert!(unregister_submodule(&path, "a").unwrap());
+        assert_eq!("submodules = [\"b\", \"c\"] # mine\n", text());
+        assert!(unregister_submodule(&path, "c").unwrap());
+        assert_eq!("submodules = [\"b\"] # mine\n", text());
+
+        // One that is not there changes nothing, nor does a file with no list.
+        assert!(!unregister_submodule(&path, "a").unwrap());
+        std::fs::write(&path, "# nothing\n").unwrap();
+        assert!(!unregister_submodule(&path, "perception").unwrap());
+        assert_eq!("# nothing\n", text());
+    }
+
+    #[test]
+    fn the_last_one_leaves_the_example_under_the_comment_of_init() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+
+        // The file `rbm init` wrote, back as it was once the one registered
+        // in it is taken out.
+        std::fs::write(&path, INIT).unwrap();
+        register_submodule(&path, "driver").unwrap();
+        assert!(unregister_submodule(&path, "driver").unwrap());
+        assert_eq!(INIT, std::fs::read_to_string(&path).unwrap());
+
+        // The list rbm writes into a file that had no example: the example is
+        // put where the list was, under the comment that came with it.
+        std::fs::write(&path, "# The robot\n\n[runtime]\nuser = \"ros\"\n").unwrap();
+        register_submodule(&path, "driver").unwrap();
+        unregister_submodule(&path, "driver").unwrap();
+        assert_eq!(
+            format!("# The robot\n\n{SUBMODULES_NOTE}{EXAMPLE_LINE}\n[runtime]\nuser = \"ros\"\n"),
+            std::fs::read_to_string(&path).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_list_written_by_hand_is_gone_with_its_last_one() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "# The robot\n\n[runtime]\nuser = \"ros\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // A comment of its own above it stays.
+        std::fs::write(
+            &path,
+            "# Below this one.\nsubmodules = [\"perception\"] # mine\nname = \"robot\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "# Below this one.\nname = \"robot\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // The first line of the file: nothing is left above what follows.
+        std::fs::write(
+            &path,
+            "submodules = [\"perception\"]\n\n[runtime]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "[runtime]\nuser = \"ros\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // What is not a list is left alone, and said so.
+        std::fs::write(&path, "submodules = 1\n").unwrap();
+        assert!(unregister_submodule(&path, "perception").is_err());
         assert_eq!("submodules = 1\n", std::fs::read_to_string(&path).unwrap());
     }
 

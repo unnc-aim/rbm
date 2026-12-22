@@ -21,6 +21,16 @@ use crate::cli::shell::Shell;
 use legacy::LEGACY_FILE;
 
 pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
+    if create(options, shell)? {
+        shell.note("add services with `rbm add`, then start them with `sudo rbm apply`");
+    }
+    Ok(())
+}
+
+/// Write the file, and register the new workspace in the one above when
+/// agreed: whether anything was written. `rbm submodule add` writes a file
+/// for a directory without one the same way.
+pub(super) fn create(options: &Options, shell: &Shell) -> CliResult<bool> {
     let prompts = Prompts::new(shell, options.force, options.dry_run);
     let identity = Identity::current()?;
     let target = target(options, &identity)?;
@@ -85,7 +95,7 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
                 format!("register this directory in {}", above.display()),
             );
         }
-        return Ok(());
+        return Ok(false);
     }
     if options.global && !is_root() {
         return Err(CliError::with_help(
@@ -118,8 +128,7 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
             );
         }
     }
-    shell.note("add services with `rbm add`, then start them with `sudo rbm apply`");
-    Ok(())
+    Ok(true)
 }
 
 /// The file to write: the one selected, or `rbm.toml` in the current directory.

@@ -139,6 +139,8 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "logs", "--force"],
         vec!["rbm", "start", "--force"],
         vec!["rbm", "prune", "--all"],
+        vec!["rbm", "submodule", "status", "--force"],
+        vec!["rbm", "submodule", "--force"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");
@@ -151,9 +153,39 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "start", "-a", "-d"],
         vec!["rbm", "prune", "-f", "-d", "--global"],
         vec!["rbm", "add", "-c", "x.toml", "--all-packages"],
+        vec!["rbm", "submodule", "add", "-f", "-d", "perception"],
+        vec!["rbm", "submodule", "remove", "-f", "perception", "--user"],
     ] {
         parse_from(arguments.clone()).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
     }
+}
+
+#[test]
+fn submodule_takes_its_file_before_or_after_its_subcommand() {
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+
+    // Without a subcommand it is `status`, on the file named before it.
+    assert!(options(&["rbm", "--user", "submodule"]).user);
+    assert!(
+        options(&["rbm", "-c", "x.toml", "submodule"])
+            .config
+            .is_some()
+    );
+    // After the subcommand too, on either side of it, and winning over one
+    // given before it.
+    assert!(options(&["rbm", "submodule", "status", "--global"]).global);
+    assert!(
+        options(&["rbm", "submodule", "-c", "x.toml", "status"])
+            .config
+            .is_some()
+    );
+    let both = options(&["rbm", "--user", "submodule", "add", "-c", "x.toml"]);
+    assert_eq!(Some(Path::new("x.toml")), both.config.as_deref());
+    assert!(!both.user);
+    assert!(options(&["rbm", "submodule", "remove", "perception", "-d"]).dry_run);
+
+    // Nothing to take out is not a command.
+    assert!(parse_from(["rbm", "submodule", "remove"]).is_err());
 }
 
 #[test]

@@ -178,12 +178,46 @@ pub fn stderr(output: &std::process::Output) -> String {
 
 /// Run `rbm` in `directory` with its input closed, as a script would.
 pub fn rbm_run(directory: &Path, arguments: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rbm"))
+    unattended()
         .args(arguments)
         .current_dir(directory)
         .stdin(Stdio::null())
         .output()
         .unwrap()
+}
+
+/// Run `rbm` in `directory` with `input` on standard input, as a script would
+/// answer it: a question comes numbered and takes its answer from there.
+pub fn rbm_answered(directory: &Path, input: &str, arguments: &[&str]) -> std::process::Output {
+    let mut command = unattended();
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// `rbm` in a session of its own, without a terminal to ask on even where
+/// this test has one: otherwise a question would wait for a key.
+fn unattended() -> Command {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = program();
+    // SAFETY: called in the child between fork and exec, where only `setsid`
+    // runs; should that fail, the terminal this test has is kept.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command
 }
 
 /// What `rbm` printed on standard output, with its input closed.

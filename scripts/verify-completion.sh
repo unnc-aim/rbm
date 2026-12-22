@@ -180,6 +180,26 @@ for shell in "${shells[@]}"; do
     fail "$shell: 'rbm set --rmw $listing' offered an option (got:$output)"
   echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set --rmw $listing' offers what --rmw takes, and no option"
 
+  # What a workspace registers, by the command that shows it; and what
+  # `remove` takes, with its dry run, which changes nothing.
+  shows "$shell" 'rbm submodule stat<tab>' "$work" 'robot (' 'nested/sim (sim-world)'
+  shows "$shell" 'rbm submodule remove --dr<tab> ro<tab>' "$work" 'Planned unregister robot from'
+
+  # The subcommands of `rbm submodule`, and for `add` the directories below the
+  # workspace. The lines are never run.
+  output="$(press "$shell" "rbm submodule $listing" "$work" | tr '\n' ' ')"
+  for item in status add remove; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm submodule $listing' did not show '$item' (got:$output)"
+  done
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm submodule $listing' offers status, add and remove"
+  output="$(press "$shell" "rbm submodule add $listing" "$work" | tr '\n' ' ')"
+  for item in robot/src nested/sim; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm submodule add $listing' did not show '$item' (got:$output)"
+  done
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm submodule add $listing' offers the directories below"
+
   # A value joined to its option by `=`, which bash hands over in pieces.
   shows "$shell" 'rbm --color=nev<tab>help' "$work" 'Boot Manager for ROS projects'
 done
