@@ -11,7 +11,7 @@ mod init;
 mod lifecycle;
 mod list;
 mod logs;
-mod set;
+pub(in crate::cli) mod set;
 mod status;
 mod units;
 

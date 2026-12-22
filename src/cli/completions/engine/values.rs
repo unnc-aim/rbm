@@ -6,9 +6,11 @@
 //! is read from the command line being completed, so `--config path` and
 //! `--user` work too.
 //!
-//! Matching is left generous here (prefix, substring, or in-order letters) and
-//! decided in [`super::matching::ranked`]: exact matches come first, and fuzzy
-//! ones only show up when nothing starts with what was typed.
+//! A completer offers everything it has, whatever was typed, and leaves the
+//! matching to [`super::matching::ranked`]: exact matches come first, and
+//! fuzzy ones only show up when nothing starts with what was typed. That is
+//! also how the engine knows a value belongs where nothing fitted, and keeps
+//! the options out of its place.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -33,7 +35,7 @@ pub fn service_completer() -> ArgValueCompleter {
 /// The services of the family, this workspace's first, each with what tells it
 /// apart: its description or its command, and the file it comes from when that
 /// is another one.
-pub fn complete_services(current: &OsStr) -> Vec<CompletionCandidate> {
+fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     let Some(family) = family() else {
         return Vec::new();
     };
@@ -41,9 +43,6 @@ pub fn complete_services(current: &OsStr) -> Vec<CompletionCandidate> {
     for workspace in family.members() {
         let elsewhere = !family.tree.iter().any(|own| own.key() == workspace.key());
         for unit in workspace.units() {
-            if !might_match(&unit.name, current) {
-                continue;
-            }
             let told = unit
                 .description
                 .clone()
@@ -114,12 +113,6 @@ fn family() -> Option<Family> {
         }
     };
     Family::from(workspace).ok()
-}
-
-/// Whether `candidate` could be what is being typed: it starts with it,
-/// contains it, or contains its letters in order.
-fn might_match(candidate: &str, current: &OsStr) -> bool {
-    super::matching::score(candidate, &current.to_string_lossy()) != super::matching::Match::None
 }
 
 #[cfg(test)]

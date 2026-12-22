@@ -348,6 +348,7 @@ pub enum Commands {
             value_name = "N",
             num_args = 0..=1,
             default_missing_value = "?",
+            add = super::ros::commands::set::values::domain_id_completer(),
             display_order = OWN
         )]
         domain_id: Option<String>,
@@ -357,6 +358,7 @@ pub enum Commands {
             value_name = "NAME",
             num_args = 0..=1,
             default_missing_value = "?",
+            add = super::ros::commands::set::values::rmw_completer(),
             display_order = OWN + 1
         )]
         rmw: Option<String>,
@@ -366,6 +368,7 @@ pub enum Commands {
             value_name = "0|1",
             num_args = 0..=1,
             default_missing_value = "?",
+            add = super::ros::commands::set::values::localhost_only_completer(),
             display_order = OWN + 2
         )]
         localhost_only: Option<String>,

@@ -168,6 +168,20 @@ for shell in "${shells[@]}"; do
       fail "$shell: 'rbm status $listing' did not show '$item' (got:$output)"
   done
   echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm status $listing' offers ${offered[*]}"
+
+  # The values of an option that takes one, where more options used to be
+  # offered. The line is never run: `rbm set` writes the startup files.
+  output="$(press "$shell" "rbm set --rmw $listing" "$work" | tr '\n' ' ')"
+  for item in cyclonedds fastrtps; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm set --rmw $listing' did not show '$item' (got:$output)"
+  done
+  [[ "$output" != *--localhost-only* ]] ||
+    fail "$shell: 'rbm set --rmw $listing' offered an option (got:$output)"
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set --rmw $listing' offers what --rmw takes, and no option"
+
+  # A value joined to its option by `=`, which bash hands over in pieces.
+  shows "$shell" 'rbm --color=nev<tab>help' "$work" 'Boot Manager for ROS projects'
 done
 
 echo "ALL COMPLETION CHECKS PASSED${LABEL:+ for $LABEL}"

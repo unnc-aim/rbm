@@ -64,13 +64,21 @@ fn fixture() -> Fixture {
 /// What `shell` is offered for the last word when Tab is pressed with the
 /// current directory at `directory`: one candidate per line.
 fn offered(shell: &str, directory: &Path, words: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_rbm"))
+    answer(shell, directory, &[], words)
+}
+
+/// `offered`, in a shell that has the given variables.
+fn answer(shell: &str, directory: &Path, environment: &[(&str, &str)], words: &[&str]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
         .env("RBM_COMPLETE", shell)
         .current_dir(directory)
         .arg("--")
-        .args(words)
-        .output()
-        .expect("run the completion engine");
+        .args(words);
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let output = command.output().expect("run the completion engine");
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -316,6 +324,70 @@ fn options_are_offered_where_a_service_belongs_only_as_a_last_resort() {
         "--long",
         offered("bash", &fixture.root, &["rbm", "status", "--lo"])
     );
+    // A service that fits nothing is not replaced by the options.
+    assert_eq!(
+        "",
+        offered("bash", &fixture.root, &["rbm", "status", "xyz"])
+    );
+}
+
+#[test]
+fn an_option_offers_its_values_rather_than_more_options() {
+    let fixture = fixture();
+    let set =
+        |flag: &str, typed: &str| offered("bash", &fixture.root, &["rbm", "set", flag, typed]);
+
+    // What `--rmw` takes, in the attached form too.
+    assert_eq!(
+        ["cyclonedds", "fastrtps", "rmw_"].join("\n"),
+        set("--rmw", "")
+    );
+    assert_eq!("cyclonedds", set("--rmw", "c"));
+    assert_eq!(
+        "--rmw=fastrtps",
+        offered("bash", &fixture.root, &["rbm", "set", "--rmw=f"])
+    );
+    assert_eq!("0", set("--domain-id", ""));
+    assert_eq!("0\n1", set("--localhost-only", ""));
+
+    // A flag whose value is optional may be followed by another option, and
+    // a `-` asks for those.
+    assert!(set("--rmw", "-").lines().all(|line| line.starts_with('-')));
+    // Nothing fits what was typed: no option stands in for a value.
+    assert_eq!("", set("--rmw", "xyz"));
+}
+
+#[test]
+fn what_the_shell_has_is_offered_to_set() {
+    let temp = tempfile::tempdir().expect("create the fixture");
+    let set = |flag: &str, environment: &[(&str, &str)]| {
+        answer("zsh", temp.path(), environment, &["rbm", "set", flag, ""])
+    };
+
+    // Each with what tells it apart, and the note that this shell has it.
+    assert_eq!(
+        [
+            ("cyclonedds", "rmw_cyclonedds_cpp, as in this shell"),
+            ("fastrtps", "rmw_fastrtps_cpp"),
+            ("rmw_", "any implementation by its rmw_* name"),
+        ]
+        .map(|(value, told)| format!("{value}\t{told}"))
+        .join("\n"),
+        set("--rmw", &[("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")])
+    );
+    assert_eq!(
+        "0\tthe default\n42\tas in this shell",
+        set("--domain-id", &[("ROS_DOMAIN_ID", "42")])
+    );
+    assert_eq!(
+        "0\tthe network too\n1\tthis machine only, as in this shell",
+        set("--localhost-only", &[("ROS_LOCALHOST_ONLY", "1")])
+    );
+    // A domain outside the range is not one to offer.
+    assert_eq!(
+        "0\tthe default",
+        set("--domain-id", &[("ROS_DOMAIN_ID", "999")])
+    );
 }
 
 /// Ask the embedded engine for candidates, the way a shell stub does: the
@@ -360,6 +432,24 @@ fn completion_engine_answers_subcommands_flags_and_values() {
             stdout(&shells)
         );
     }
+}
+
+#[test]
+fn bash_gets_the_value_of_an_option_joined_to_it_by_an_equal_sign() {
+    // bash breaks `--rmw=fa` at the `=` and names the part after it as the
+    // word being completed: the engine puts the word together again and
+    // answers with that part alone.
+    let value = complete("bash", 4, &["rbm", "set", "--rmw", "=", "fa"]);
+    assert_eq!("fastrtps", stdout(&value));
+    let all = complete("bash", 3, &["rbm", "set", "--rmw", "=", ""]);
+    assert_eq!(["cyclonedds", "fastrtps", "rmw_"].join("\n"), stdout(&all));
+    let shell = complete("bash", 3, &["rbm", "--color", "=", "nev"]);
+    assert_eq!("never", stdout(&shell));
+
+    // An `=` that is a word of its own is left where it is.
+    let own = complete("bash", 3, &["rbm", "status", "=", ""]);
+    assert!(own.status.success());
+    assert!(!stdout(&own).contains("status="), "{}", stdout(&own));
 }
 
 #[test]

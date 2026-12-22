@@ -24,7 +24,7 @@
 //!   packages of a workspace.
 //! - [`terminal`] asks on the terminal, and shows what changed.
 
-mod commands;
+pub(super) mod commands;
 pub(super) mod config;
 mod deploy;
 mod inspect;

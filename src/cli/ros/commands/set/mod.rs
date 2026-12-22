@@ -3,7 +3,11 @@
 //! Only the variables asked for are written. A flag given without a value, or
 //! no flag at all, takes its default after a confirmation, as the earlier tool
 //! did. An assignment that a file already has is changed where it is; the
-//! rest goes into one block of rbm's at the end of the file.
+//! rest goes into one block of rbm's at the end of the file. What a value may
+//! be, and what Tab offers for it, is in [`values`].
+
+// The completion engine attaches the completers to the flags of the command.
+pub(in crate::cli) mod values;
 
 use std::path::PathBuf;
 
@@ -12,23 +16,11 @@ use crate::cli::completions::{Environment, current_account, is_root};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
+use values::{DEFAULTS, domain_id, localhost_only, resolve_rmw};
 
 /// The block rbm keeps in a startup file.
 const BEGIN: &str = "# >>> rbm ROS environment >>>";
 const END: &str = "# <<< rbm ROS environment <<<";
-
-/// The defaults of the three flags.
-const DEFAULTS: [(&str, &str); 3] = [
-    ("ROS_DOMAIN_ID", "0"),
-    ("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"),
-    ("ROS_LOCALHOST_ONLY", "1"),
-];
-
-/// Short names of the middleware ROS 2 ships with.
-const RMW: [(&str, &str); 2] = [
-    ("cyclonedds", "rmw_cyclonedds_cpp"),
-    ("fastrtps", "rmw_fastrtps_cpp"),
-];
 
 /// How a file spells an environment variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,44 +198,6 @@ fn split_block(text: &str) -> (String, String) {
     }
     let block = lines[begin + 1..end].join("\n");
     (outside, block)
-}
-
-/// The middleware identifier a name stands for.
-fn resolve_rmw(value: &str) -> CliResult<String> {
-    if let Some((_, identifier)) = RMW.iter().find(|(name, _)| *name == value) {
-        return Ok((*identifier).to_string());
-    }
-    if value.starts_with("rmw_") {
-        return Ok(value.to_string());
-    }
-    let names = RMW
-        .iter()
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(CliError::with_help(
-        format!("unknown RMW implementation '{value}'"),
-        format!("use one of: {names}, or an rmw_* identifier"),
-    ))
-}
-
-fn domain_id(value: &str) -> CliResult<String> {
-    // Above 232 the participants of a domain no longer fit in the ports.
-    match value.parse::<u16>() {
-        Ok(number @ 0..=232) => Ok(number.to_string()),
-        _ => Err(CliError::failure(format!(
-            "'{value}' is not a ROS domain id: a number from 0 to 232"
-        ))),
-    }
-}
-
-fn localhost_only(value: &str) -> CliResult<String> {
-    match value {
-        "0" | "1" => Ok(value.to_string()),
-        _ => Err(CliError::failure(format!(
-            "'{value}' is not ROS_LOCALHOST_ONLY: 0 or 1"
-        ))),
-    }
 }
 
 /// The files to write: those of the machine, or those of the user.

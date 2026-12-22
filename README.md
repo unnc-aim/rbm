@@ -336,9 +336,10 @@ it.
 Completion is dynamic. Each installed file is a small registration script that
 asks `rbm` for the current candidates, which keeps it in sync with the binary.
 
-- Commands and options complete by their beginning, and options only where the command takes them.
+- Commands and options complete by their beginning, and options only where the command takes them and no value belongs.
+- An option that takes a value offers its values, not more options: `rbm set --rmw <Tab>` gives `cyclonedds` and `fastrtps`, `--domain-id` the default and the domain of this shell, `--localhost-only` `0` and `1`, with `--rmw=cy<Tab>` too.
 - A service completes by its beginning, by a word inside its name (`bri` for `ros2-soem-bringup`) or by scattered letters (`dlt` for `ros2-demo-listener`), from the nearest `rbm.toml` and its family.
-- zsh and fish show what each service is, its description or its command, and the file it comes from when that is another one.
+- zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
 
 | Shell | Works after install                |
