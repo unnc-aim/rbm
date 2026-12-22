@@ -13,6 +13,8 @@
 //!   [`install::paths`] knows, and adds the startup-file hook some shells need,
 //!   which [`install::startup`] writes. Both work the same on Linux
 //!   distributions and on macOS.
+//! - [`run`] is `rbm set completion`: print the script of a shell, or install
+//!   and remove the files.
 //!
 //! Dynamic values are completed by attaching a custom completer to an argument.
 //! This example is compiled by `cargo test`, so it cannot drift from the
@@ -51,17 +53,17 @@ pub use engine::{config_file_completer, directory_completer, handle_complete_env
 pub(crate) use install::paths::Environment;
 pub(crate) use install::startup::{Account, current_account, is_root};
 
-use super::args::CompletionsCommand;
+use super::args::CompletionCommand;
 use super::error::CliResult;
 use super::shell::Shell;
 
-pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
+pub fn run(command: &CompletionCommand, shell: &Shell) -> CliResult<()> {
     match command {
-        CompletionsCommand::Generate { shell: target } => {
+        CompletionCommand::Generate { shell: target } => {
             shell.result_raw(&engine::scripts::generate_registration(*target)?);
             Ok(())
         }
-        CompletionsCommand::Install {
+        CompletionCommand::Install {
             shell: shells,
             global,
             user,
@@ -74,7 +76,7 @@ pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
             *no_rc,
             shell,
         ),
-        CompletionsCommand::Uninstall {
+        CompletionCommand::Uninstall {
             shell: shells,
             global,
             user,

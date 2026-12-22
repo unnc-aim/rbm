@@ -55,7 +55,14 @@ fn quiet_does_not_hide_usage_errors() {
 #[test]
 fn invalid_color_is_rejected_before_command_execution() {
     let output = rbm()
-        .args(["--color", "rainbow", "completions", "generate", "bash"])
+        .args([
+            "--color",
+            "rainbow",
+            "set",
+            "completion",
+            "generate",
+            "bash",
+        ])
         .output()
         .expect("run rbm");
 
@@ -113,7 +120,14 @@ fn help_and_errors_use_cargo_s_colors() {
     }
 
     let rejected = rbm()
-        .args(["--color", "always", "completions", "generate", "--bogus"])
+        .args([
+            "--color",
+            "always",
+            "set",
+            "completion",
+            "generate",
+            "--bogus",
+        ])
         .output()
         .expect("run rbm with an unknown flag");
     let text = stderr(&rejected);

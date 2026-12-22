@@ -348,7 +348,7 @@ pub enum Commands {
         command: Option<SubmoduleCommand>,
     },
 
-    /// Write ROS DDS variables into shell startup files
+    /// Write ROS DDS variables into shell startup files, and install the shell completion
     Set {
         /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
         #[arg(
@@ -385,12 +385,8 @@ pub enum Commands {
         global: bool,
         #[command(flatten)]
         confirm: Confirmation,
-    },
-
-    /// Generate, install, or remove dynamic shell completions
-    Completions {
         #[command(subcommand)]
-        command: CompletionsCommand,
+        command: Option<SetCommand>,
     },
 }
 
@@ -445,7 +441,6 @@ impl Commands {
                 )
             }
             Commands::Set { confirm, .. } => (None, Switches::from(confirm)),
-            Commands::Completions { .. } => (None, Switches::default()),
         }
     }
 }
@@ -514,7 +509,6 @@ impl Commands {
             Commands::Add { .. } => "add",
             Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",
-            Commands::Completions { .. } => "completions",
         }
     }
 }
@@ -576,8 +570,18 @@ pub enum SubmoduleCommand {
     },
 }
 
+/// What else `rbm set` writes into the shells of a user.
 #[derive(Debug, Subcommand)]
-pub enum CompletionsCommand {
+pub enum SetCommand {
+    /// Generate, install, or remove the dynamic shell completion
+    Completion {
+        #[command(subcommand)]
+        command: CompletionCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CompletionCommand {
     /// Print the dynamic completion registration script for a shell
     Generate {
         /// Target shell

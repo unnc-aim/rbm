@@ -195,3 +195,38 @@ fn a_bash_profile_keeps_bash_from_reading_profile_so_that_is_the_file() {
         "useless next to .bash_profile"
     );
 }
+
+#[test]
+fn the_completion_is_set_by_set_and_takes_no_option_of_it() {
+    let home = home();
+
+    // Without a command of its own it is not one.
+    let bare = set(home.path(), &["set", "completion"]);
+    assert_eq!(Some(2), bare.status.code());
+
+    // The completion has options of its own: those of `rbm set` are refused
+    // rather than ignored.
+    for arguments in [
+        &["set", "--domain-id", "1", "completion", "generate", "bash"][..],
+        &["set", "--global", "completion", "install", "--user"][..],
+        &["set", "--dry-run", "completion", "uninstall", "--user"][..],
+    ] {
+        let refused = set(home.path(), arguments);
+        assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
+        assert!(
+            text(&refused).contains("`rbm set completion` takes no option of `rbm set`"),
+            "{}",
+            text(&refused)
+        );
+    }
+
+    // By itself it prints the script of a shell, and writes nothing here.
+    let script = set(home.path(), &["set", "completion", "generate", "bash"]);
+    assert!(script.status.success(), "{}", text(&script));
+    assert!(
+        String::from_utf8_lossy(&script.stdout).contains("RBM_COMPLETE"),
+        "{}",
+        text(&script)
+    );
+    assert_eq!("# my bashrc\n", read(&home.path().join(".bashrc")));
+}

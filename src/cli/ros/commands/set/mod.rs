@@ -4,7 +4,9 @@
 //! no flag at all, takes its default after a confirmation, as the earlier tool
 //! did. An assignment that a file already has is changed where it is; the
 //! rest goes into one block of rbm's at the end of the file. What a value may
-//! be, and what Tab offers for it, is in [`values`].
+//! be, and what Tab offers for it, is in [`values`]. The shell completion is
+//! written for a user by `rbm set completion`, which lives in
+//! [`crate::cli::completions`].
 
 // The completion engine attaches the completers to the flags of the command.
 pub(in crate::cli) mod values;

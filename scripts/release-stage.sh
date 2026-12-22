@@ -28,9 +28,9 @@ cp "target/$TARGET/release/rbm" "dist/$ASSET/rbm"
 # A cross-built binary, such as an Intel Mac one, may not run where it was built.
 if "dist/$ASSET/rbm" --version >/dev/null 2>&1 && [[ ! -f dist/completions/rbm.bash ]]; then
   mkdir -p dist/completions
-  "dist/$ASSET/rbm" completions generate bash > dist/completions/rbm.bash
-  "dist/$ASSET/rbm" completions generate zsh > dist/completions/_rbm
-  "dist/$ASSET/rbm" completions generate fish > dist/completions/rbm.fish
+  "dist/$ASSET/rbm" set completion generate bash > dist/completions/rbm.bash
+  "dist/$ASSET/rbm" set completion generate zsh > dist/completions/_rbm
+  "dist/$ASSET/rbm" set completion generate fish > dist/completions/rbm.fish
 fi
 
 stage="$(mktemp -d "${TMPDIR:-/tmp}/rbm-release.XXXXXX")"

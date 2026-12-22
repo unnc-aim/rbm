@@ -19,8 +19,8 @@ mod units;
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::{Commands, Given, Options};
-use crate::cli::completions::{Account, current_account, is_root};
+use crate::cli::args::{Commands, Given, Options, SetCommand};
+use crate::cli::completions::{self, Account, current_account, is_root};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::{self, DEFAULT_UNIT_DIR, FILE_NAME, Family, SYSTEM_FILE, Workspace};
 use crate::cli::ros::deploy::Session;
@@ -46,8 +46,28 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             rmw,
             localhost_only,
             global,
-            ..
+            confirm,
+            command,
         } => {
+            // The completion has options of its own: those of `rbm set` would
+            // be lost on it, so they are refused rather than ignored.
+            if let Some(command) = command {
+                let own = domain_id.is_some()
+                    || rmw.is_some()
+                    || localhost_only.is_some()
+                    || *global
+                    || confirm.force
+                    || confirm.dry_run;
+                if own {
+                    return Err(CliError::with_help(
+                        "`rbm set completion` takes no option of `rbm set`",
+                        "the options of the completion go after its own name".to_string(),
+                    ));
+                }
+                return match command {
+                    SetCommand::Completion { command } => completions::run(command, shell),
+                };
+            }
             // ROS_DOMAIN_ID, RMW_IMPLEMENTATION, ROS_LOCALHOST_ONLY.
             let given = [domain_id, rmw, localhost_only].map(|option| Given::parse(option.clone()));
             // Its `--global` names the files of the machine, not a rbm.toml.
@@ -78,7 +98,6 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         } => logs::run(options, shell, services, *recent, *lines),
         Commands::List { machine, .. } => list::run(options, shell, *machine),
         Commands::Prune { .. } => units::prune(options, shell),
-        Commands::Completions { .. } => unreachable!("handled by the completions module"),
         Commands::Submodule { command, .. } => submodule::run(command.as_ref(), options, shell),
     }
 }

@@ -20,7 +20,7 @@ use super::engine::scripts::generate_registration;
 use paths::InstallScope;
 use startup::{Hook, Removal, StartupFile};
 
-/// `rbm completions install`: the scripts written for the shells selected,
+/// `rbm set completion install`: the scripts written for the shells selected,
 /// then the startup-file hooks.
 pub(super) fn install_command(
     scope: InstallScope,
@@ -37,7 +37,7 @@ pub(super) fn install_command(
     install_hooks(&target, &hooks, shell)
 }
 
-/// `rbm completions uninstall`.
+/// `rbm set completion uninstall`.
 pub(super) fn uninstall_command(
     scope: InstallScope,
     root: Option<PathBuf>,
@@ -297,7 +297,7 @@ fn write_failure(target: &InstallTarget, path: &Path, error: io::Error) -> CliEr
                         "writing {} was denied; installing system-wide completions requires root",
                         path.display()
                     ),
-                    "rerun with sudo, or install for the current user only: `rbm completions install --user`",
+                    "rerun with sudo, or install for the current user only: `rbm set completion install --user`",
                 );
             }
             io::ErrorKind::ReadOnlyFilesystem => {
@@ -364,7 +364,7 @@ fn activation_hint(
                     // The file is in place for later; only the hook is missing.
                     shell.note(
                         "zsh is not installed here; after installing it, rerun \
-                         `rbm completions install` to add its startup-file hook",
+                         `rbm set completion install` to add its startup-file hook",
                     );
                 }
             }

@@ -2,13 +2,16 @@ use std::path::Path;
 
 use super::*;
 
-fn completions(arguments: &[&str]) -> Result<CompletionsCommand, clap::Error> {
-    let mut all = vec!["rbm", "completions"];
+fn completion(arguments: &[&str]) -> Result<CompletionCommand, clap::Error> {
+    let mut all = vec!["rbm", "set", "completion"];
     all.extend(arguments);
     let cli = parse_from(all)?;
-    // The only subcommand today; revisit when more top-level commands exist.
-    let Commands::Completions { command } = cli.command else {
-        panic!("expected the completions command")
+    let Commands::Set {
+        command: Some(SetCommand::Completion { command }),
+        ..
+    } = cli.command
+    else {
+        panic!("expected the completion command")
     };
     Ok(command)
 }
@@ -21,22 +24,22 @@ fn generate_accepts_supported_shells_only() {
         ("fish", CompletionShell::Fish),
     ] {
         assert!(matches!(
-            completions(&["generate", input]).unwrap(),
-            CompletionsCommand::Generate { shell } if shell == expected
+            completion(&["generate", input]).unwrap(),
+            CompletionCommand::Generate { shell } if shell == expected
         ));
     }
-    assert!(completions(&["generate", "tcsh"]).is_err());
-    assert!(completions(&["generate"]).is_err());
+    assert!(completion(&["generate", "tcsh"]).is_err());
+    assert!(completion(&["generate"]).is_err());
 }
 
 #[test]
 fn install_scope_flags_conflict_and_root_stages_either_scope() {
-    assert!(completions(&["install", "--global", "--user"]).is_err());
-    assert!(completions(&["uninstall", "--global", "--user"]).is_err());
+    assert!(completion(&["install", "--global", "--user"]).is_err());
+    assert!(completion(&["uninstall", "--global", "--user"]).is_err());
 
     assert!(matches!(
-        completions(&["install", "--global", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
-        CompletionsCommand::Install {
+        completion(&["install", "--global", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
+        CompletionCommand::Install {
             shell,
             global: true,
             user: false,
@@ -45,8 +48,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell == vec![CompletionShell::Zsh] && path == Path::new("/tmp/stage")
     ));
     assert!(matches!(
-        completions(&["install", "--user"]).unwrap(),
-        CompletionsCommand::Install {
+        completion(&["install", "--user"]).unwrap(),
+        CompletionCommand::Install {
             shell,
             global: false,
             user: true,
@@ -55,8 +58,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell.is_empty()
     ));
     assert!(matches!(
-        completions(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
-        CompletionsCommand::Uninstall {
+        completion(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
+        CompletionCommand::Uninstall {
             shell,
             global: false,
             user: true,
@@ -65,8 +68,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell.is_empty() && path == Path::new("/tmp/stage")
     ));
     assert!(matches!(
-        completions(&["uninstall", "--global"]).unwrap(),
-        CompletionsCommand::Uninstall {
+        completion(&["uninstall", "--global"]).unwrap(),
+        CompletionCommand::Uninstall {
             shell,
             global: true,
             user: false,
@@ -78,14 +81,14 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
 
 #[test]
 fn the_shell_option_is_repeatable_and_keeps_the_given_order() {
-    let CompletionsCommand::Install { shell, .. } =
-        completions(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
+    let CompletionCommand::Install { shell, .. } =
+        completion(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
     else {
         panic!("install expected");
     };
     assert_eq!(vec![CompletionShell::Fish, CompletionShell::Bash], shell);
     // An unknown shell is rejected rather than silently ignored.
-    assert!(completions(&["install", "--shell", "tcsh"]).is_err());
+    assert!(completion(&["install", "--shell", "tcsh"]).is_err());
 }
 
 #[test]
@@ -115,7 +118,7 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
     for arguments in [
         vec!["rbm", "--user", "set"],
         vec!["rbm", "-c", "x.toml", "set", "--global"],
-        vec!["rbm", "--global", "completions", "install"],
+        vec!["rbm", "--global", "set", "completion", "install"],
     ] {
         let cli = parse_from(arguments.clone()).unwrap();
         let error = Options::from(&cli).expect_err("a command without a file");
@@ -189,12 +192,25 @@ fn submodule_takes_its_file_before_or_after_its_subcommand() {
 }
 
 #[test]
+fn the_completion_is_a_subcommand_of_set() {
+    // Without one of its own, it is not a command.
+    let error = parse_from(["rbm", "set", "completion"]).expect_err("refused");
+    assert_eq!(2, error.exit_code());
+
+    // Its options are its own: the file options do not reach it.
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+    let scoped = options(&["rbm", "set", "completion", "install", "--user"]);
+    assert!(!scoped.user && !scoped.global);
+}
+
+#[test]
 fn rejects_unknown_color_choice() {
     let error = parse_from([
         "rbm",
         "--color",
         "rainbow",
-        "completions",
+        "set",
+        "completion",
         "generate",
         "bash",
     ])
@@ -208,7 +224,8 @@ fn quiet_and_verbose_conflict() {
         "rbm",
         "--quiet",
         "--verbose",
-        "completions",
+        "set",
+        "completion",
         "generate",
         "bash",
     ])

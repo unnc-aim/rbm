@@ -202,6 +202,9 @@ for shell in "${shells[@]}"; do
 
   # A value joined to its option by `=`, which bash hands over in pieces.
   shows "$shell" 'rbm --color=nev<tab>help' "$work" 'Boot Manager for ROS projects'
+
+  # A subcommand of a subcommand, by its beginning; run without one of its own.
+  shows "$shell" 'rbm set co<tab>' "$work" 'rbm set completion' 'Usage: rbm set completion'
 done
 
 echo "ALL COMPLETION CHECKS PASSED${LABEL:+ for $LABEL}"

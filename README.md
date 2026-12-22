@@ -154,26 +154,25 @@ their own, the way a Git repository has submodules.
 Commands that change what systemd runs need root: `sudo rbm apply`. The others
 run as anyone.
 
-| Command                       | Short form | What it does                                                                | Replaces                    |
-| ----------------------------- | ---------- | --------------------------------------------------------------------------- | --------------------------- |
-| `rbm init`                    |            | Writes `rbm.toml` for a workspace                                           | `ros2-systemd-manager init` |
-| `rbm add [TARGET]`            |            | Adds services by looking into the packages of the workspace                 | `ros2-systemd-manager add`  |
-| `sudo rbm install`            |            | Writes the unit files; nothing is started                                   | `make install`              |
-| `sudo rbm apply`              | `up`       | Writes the unit files, starts the services, enables them on boot            | `make apply`                |
-| `sudo rbm update`             |            | Stops what it deployed before, removes what the file no longer has, applies | `make update`               |
-| `sudo rbm start [SERVICE…]`   | `on`       | Starts services                                                             | `make start`                |
-| `sudo rbm stop [SERVICE…]`    | `off`      | Stops services                                                              | `make stop`                 |
-| `sudo rbm restart [SERVICE…]` | `cycle`    | Restarts services                                                           | `make restart`              |
-| `sudo rbm enable [SERVICE…]`  |            | Enables services on boot                                                    | `make enable`               |
-| `sudo rbm disable [SERVICE…]` |            | Disables services on boot                                                   | `make disable`              |
-| `sudo rbm uninstall`          | `down`     | Stops, disables and removes the services                                    | `make uninstall`            |
-| `sudo rbm prune`              |            | Removes the units whose `rbm.toml` is gone                                  |                             |
-| `rbm status [SERVICE…]`       | `st`       | Shows what the services are doing                                           | `make status`               |
-| `rbm logs [SERVICE…]`         | `log`      | Follows the journal of the services                                         | `make logs`                 |
-| `rbm list`                    | `ls`       | Prints the unit names, one per line                                         | `make list`                 |
-| `rbm submodule …`             |            | Shows the registered directories, registers and removes them                | `git submodule`             |
-| `rbm set`                     |            | Writes the ROS DDS variables into shell startup files                       | `ros2-systemd-manager set`  |
-| `rbm completions …`           |            | Installs or removes the shell completion                                    |                             |
+| Command                       | Short form | What it does                                                                             | Replaces                    |
+| ----------------------------- | ---------- | ---------------------------------------------------------------------------------------- | --------------------------- |
+| `rbm init`                    |            | Writes `rbm.toml` for a workspace                                                        | `ros2-systemd-manager init` |
+| `rbm add [TARGET]`            |            | Adds services by looking into the packages of the workspace                              | `ros2-systemd-manager add`  |
+| `sudo rbm install`            |            | Writes the unit files; nothing is started                                                | `make install`              |
+| `sudo rbm apply`              | `up`       | Writes the unit files, starts the services, enables them on boot                         | `make apply`                |
+| `sudo rbm update`             |            | Stops what it deployed before, removes what the file no longer has, applies              | `make update`               |
+| `sudo rbm start [SERVICE…]`   | `on`       | Starts services                                                                          | `make start`                |
+| `sudo rbm stop [SERVICE…]`    | `off`      | Stops services                                                                           | `make stop`                 |
+| `sudo rbm restart [SERVICE…]` | `cycle`    | Restarts services                                                                        | `make restart`              |
+| `sudo rbm enable [SERVICE…]`  |            | Enables services on boot                                                                 | `make enable`               |
+| `sudo rbm disable [SERVICE…]` |            | Disables services on boot                                                                | `make disable`              |
+| `sudo rbm uninstall`          | `down`     | Stops, disables and removes the services                                                 | `make uninstall`            |
+| `sudo rbm prune`              |            | Removes the units whose `rbm.toml` is gone                                               |                             |
+| `rbm status [SERVICE…]`       | `st`       | Shows what the services are doing                                                        | `make status`               |
+| `rbm logs [SERVICE…]`         | `log`      | Follows the journal of the services                                                      | `make logs`                 |
+| `rbm list`                    | `ls`       | Prints the unit names, one per line                                                      | `make list`                 |
+| `rbm submodule …`             |            | Shows the registered directories, registers and removes them                             | `git submodule`             |
+| `rbm set [completion …]`      |            | Writes the ROS DDS variables into shell startup files, and installs the shell completion | `ros2-systemd-manager set`  |
 
 A short form is the same command under another name: `rbm ls` is `rbm list`,
 it takes the same options, and it completes on its own.
@@ -192,7 +191,7 @@ takes:
 
 | Option                     | Commands                                                                                        | What it does                                                                          |
 | -------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `-c`, `--user`, `--global` | Every command but `set` and `completions`                                                       | Which `rbm.toml` is worked on                                                         |
+| `-c`, `--user`, `--global` | Every command but `set`                                                                         | Which `rbm.toml` is worked on                                                         |
 | `-a`, `--all`              | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                            | Include the services kept out of the group by `start = "manual"` or `stop = "manual"` |
 | `-f`, `--force`            | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`, `submodule add` and `remove` | Take yes for every question                                                           |
 | `-d`, `--dry-run`          | The same, and `start` with its kind                                                             | List what would be done without changing anything                                     |
@@ -310,6 +309,8 @@ assignment a file already has is changed where it is; the rest goes into one
 block of rbm's at the end of the file, which `rbm set` finds again next time.
 `--global` writes `/etc/profile` and `/etc/environment` instead, as root.
 
+`rbm set completion` manages the shell completion, which is [dynamic](#shell-completion): `generate SHELL` prints the script of one shell, `install` puts the files where bash, zsh and fish look and adds the startup-file hook some need, and `uninstall` removes both. `--user` and `--global` choose between the files of this user and those of the machine, `--shell` names the shells instead of all three, `--no-rc` leaves the startup files alone, and `--root DIR` stages everything under a directory, for packages. It takes no option of `rbm set` itself.
+
 ## What a service becomes
 
 Each service is one unit file, in `/etc/systemd/system` unless `unit_dir` says
@@ -365,6 +366,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
+- Where a command has subcommands, its options stand beside them, as Cargo lists them: `rbm set <Tab>` gives `completion` and every option of `set`.
 
 | Shell | Works after install                |
 | ----- | ---------------------------------- |
@@ -381,15 +383,15 @@ startup file of each installed shell and removes it again on uninstall:
 | zsh   | `~/.zshenv`                       | `PATH`, and the completion directory on `$fpath` |
 | fish  | `~/.config/fish/config.fish`      | `PATH` (user install)                            |
 
-Completions can also be managed by hand:
+The files can also be managed by hand, under `rbm set completion`:
 
 ```bash
-rbm completions generate bash             # print the script
-rbm completions install --user            # user directories, plus startup files
-rbm completions install --user --no-rc    # files only
-rbm completions install --user --shell zsh --shell fish
-rbm completions install --global          # /usr/local/share, /etc/fish (root)
-rbm completions uninstall --user
+rbm set completion generate bash             # print the script
+rbm set completion install --user            # user directories, plus startup files
+rbm set completion install --user --no-rc    # files only
+rbm set completion install --user --shell zsh --shell fish
+rbm set completion install --global          # /usr/local/share, /etc/fish (root)
+rbm set completion uninstall --user
 ```
 
 To load the script from a startup file instead, without installing anything:
@@ -526,7 +528,7 @@ src/
     ├── color.rs, shell.rs, style.rs, context.rs, error.rs   what Cargo's output looks like
     ├── test_support.rs
     ├── args/                    the command line
-    ├── completions/             the dynamic completion
+    ├── completions/             the dynamic completion, and `set completion`
     │   ├── mod.rs               run
     │   ├── engine/              answers a request
     │   │   ├── matching.rs      loose matches, ranked

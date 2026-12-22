@@ -398,7 +398,7 @@ fn only_directories_are_offered_to_root() {
         offered(
             "bash",
             &fixture.root,
-            &["rbm", "completions", "install", "--root", ""]
+            &["rbm", "set", "completion", "install", "--root", ""]
         )
     );
 }
@@ -426,7 +426,10 @@ fn completion_engine_answers_subcommands_flags_and_values() {
     assert!(flag.status.success());
     assert_eq!("--color", stdout(&flag));
 
-    let nested = complete("bash", 2, &["rbm", "completions", ""]);
+    // A subcommand of a subcommand, by its beginning, then what it takes.
+    let nested_command = complete("bash", 2, &["rbm", "set", "co"]);
+    assert_eq!("completion", stdout(&nested_command));
+    let nested = complete("bash", 3, &["rbm", "set", "completion", ""]);
     assert!(nested.status.success());
     for expected in ["generate", "install", "uninstall"] {
         assert!(
@@ -436,7 +439,7 @@ fn completion_engine_answers_subcommands_flags_and_values() {
         );
     }
 
-    let shells = complete("bash", 3, &["rbm", "completions", "generate", ""]);
+    let shells = complete("bash", 4, &["rbm", "set", "completion", "generate", ""]);
     assert!(shells.status.success());
     for expected in ["bash", "zsh", "fish"] {
         assert!(
@@ -467,7 +470,7 @@ fn bash_gets_the_value_of_an_option_joined_to_it_by_an_equal_sign() {
 
 #[test]
 fn completion_engine_adds_descriptions_for_zsh_and_fish() {
-    let zsh = complete("zsh", 3, &["rbm", "completions", "generate", ""]);
+    let zsh = complete("zsh", 4, &["rbm", "set", "completion", "generate", ""]);
     assert!(zsh.status.success());
     assert!(
         stdout(&zsh).contains("zsh\tZsh (auto-loaded from $fpath)"),
@@ -475,10 +478,10 @@ fn completion_engine_adds_descriptions_for_zsh_and_fish() {
         stdout(&zsh)
     );
 
-    let fish = complete("fish", 1, &["rbm", "comp"]);
+    let fish = complete("fish", 2, &["rbm", "set", "co"]);
     assert!(fish.status.success());
     assert!(
-        stdout(&fish).starts_with("completions\t"),
+        stdout(&fish).starts_with("completion\t"),
         "fish candidates were: {}",
         stdout(&fish)
     );

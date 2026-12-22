@@ -42,6 +42,15 @@ pub fn directory_completer() -> clap_complete::engine::ArgValueCompleter {
     values::directory_completer()
 }
 
+/// Whether a candidate is the value of an argument, rather than an option or
+/// a command: clap lists those under the heading they are shown in, and tags
+/// a value with the argument it belongs to.
+fn is_value(candidate: &clap_complete::engine::CompletionCandidate) -> bool {
+    candidate
+        .get_tag()
+        .is_some_and(|tag| !matches!(tag.to_string().as_str(), "Options" | "Commands"))
+}
+
 /// A candidate on its way to a shell, with the help that was attached to it.
 struct Shown {
     value: String,
@@ -128,16 +137,16 @@ fn complete(shell: &str) -> clap::error::Result<()> {
 
     let candidates =
         clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?;
-    let mut shown = matching::ranked(candidates.into_iter().map(Shown::from), &typed);
-    // Options are offered where a value belongs only when nothing else fits
-    // there, so that `rbm start <Tab>` shows the services and nothing else.
-    if !typed.starts_with('-')
-        && shown
-            .iter()
-            .any(|candidate| !candidate.value.starts_with('-'))
-    {
-        shown.retain(|candidate| !candidate.value.starts_with('-'));
+    // Where a value belongs, as after `rbm start` or after `--rmw`, only values
+    // are offered, known before the matching by what they are tagged with: the
+    // services and nothing else, and what `--rmw` takes, whatever was typed.
+    // An option started by hand is completed as one; and where no value
+    // belongs, options stand beside the subcommands, as Cargo lists them.
+    let mut candidates = candidates;
+    if candidates.iter().any(is_value) && !typed.starts_with('-') {
+        candidates.retain(is_value);
     }
+    let mut shown = matching::ranked(candidates.into_iter().map(Shown::from), &typed);
     if let Some(prefix) = attached {
         // The value is what bash puts after the `=`: the option stays as typed.
         shown.retain(|candidate| candidate.value.starts_with(&prefix));

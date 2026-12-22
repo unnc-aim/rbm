@@ -1,5 +1,5 @@
 //! Completion installed the way a user gets it: the registration scripts
-//! `rbm` generates, where `rbm completions install` puts them, the startup
+//! `rbm` generates, where `rbm set completion install` puts them, the startup
 //! files it hooks, and a real bash, zsh or fish completing by Tab afterwards.
 
 use std::fs;
@@ -79,7 +79,7 @@ fn generate_writes_only_the_registration_script_to_stdout() {
         ("fish", "RBM_COMPLETE=fish"),
     ] {
         let output = rbm()
-            .args(["completions", "generate", shell])
+            .args(["set", "completion", "generate", shell])
             .output()
             .unwrap_or_else(|error| panic!("generate {shell}: {error}"));
 
@@ -99,7 +99,7 @@ fn registration_script_is_also_emitted_by_the_completion_variable() {
     // `RBM_COMPLETE=bash rbm` is the one-liner users can source from a shell rc.
     let from_variable = rbm().env("RBM_COMPLETE", "bash").output().expect("run rbm");
     let from_command = rbm()
-        .args(["completions", "generate", "bash"])
+        .args(["set", "completion", "generate", "bash"])
         .output()
         .expect("run rbm");
 
@@ -112,7 +112,7 @@ fn bash_registration_script_completes_in_a_real_shell() {
     let (temp, path) = sandbox_with_rbm_on_path();
     let script = temp.path().join("rbm.bash");
     let generated = rbm()
-        .args(["completions", "generate", "bash"])
+        .args(["set", "completion", "generate", "bash"])
         .output()
         .expect("generate bash script");
     fs::write(&script, &generated.stdout).expect("write bash script");
@@ -140,7 +140,7 @@ fn installed_user_completion_is_picked_up_by_bash_completion_without_restart() {
 
     // Install only for this temporary HOME, never into the real one.
     let install = rbm()
-        .args(["completions", "install", "--user", "--shell", "bash"])
+        .args(["set", "completion", "install", "--user", "--shell", "bash"])
         .env("HOME", &home)
         .env_remove("XDG_DATA_HOME")
         .output()
@@ -194,7 +194,14 @@ fn quiet_install_writes_files_without_status_output() {
     let stage = tempfile::tempdir().expect("create stage");
 
     let output = rbm()
-        .args(["--quiet", "completions", "install", "--global", "--root"])
+        .args([
+            "--quiet",
+            "set",
+            "completion",
+            "install",
+            "--global",
+            "--root",
+        ])
         .arg(stage.path())
         .output()
         .expect("run quiet install");
@@ -228,7 +235,7 @@ fn staged_system_install_and_uninstall_use_one_layout_on_every_platform() {
     let stage = tempfile::tempdir().expect("create stage");
 
     let install = rbm()
-        .args(["completions", "install", "--global", "--root"])
+        .args(["set", "completion", "install", "--global", "--root"])
         .arg(stage.path())
         .output()
         .expect("run staged install");
@@ -260,7 +267,7 @@ fn staged_system_install_and_uninstall_use_one_layout_on_every_platform() {
     );
 
     let uninstall = rbm()
-        .args(["completions", "uninstall", "--global", "--root"])
+        .args(["set", "completion", "uninstall", "--global", "--root"])
         .arg(stage.path())
         .output()
         .expect("run staged uninstall");
@@ -270,7 +277,7 @@ fn staged_system_install_and_uninstall_use_one_layout_on_every_platform() {
     assert!(files_named(stage.path(), "rbm.fish").is_empty());
 
     let again = rbm()
-        .args(["completions", "uninstall", "--global", "--root"])
+        .args(["set", "completion", "uninstall", "--global", "--root"])
         .arg(stage.path())
         .output()
         .expect("run staged uninstall again");
@@ -308,7 +315,7 @@ fn system_install_without_root_is_rejected_with_guidance() {
     }
 
     let output = rbm()
-        .args(["completions", "install", "--global"])
+        .args(["set", "completion", "install", "--global"])
         .output()
         .expect("run rbm");
 
@@ -329,7 +336,14 @@ fn system_install_without_root_is_rejected_with_guidance() {
     );
 
     let colored = rbm()
-        .args(["--color", "always", "completions", "install", "--global"])
+        .args([
+            "--color",
+            "always",
+            "set",
+            "completion",
+            "install",
+            "--global",
+        ])
         .output()
         .expect("run rbm with color");
     assert!(
@@ -374,7 +388,7 @@ const ALL_SHELLS: [(&str, &str, &str, &str); 3] = [
 
 fn install_for(home: &Path, shells: &[&str], extra: &[&str]) -> Output {
     let mut command = rbm();
-    let mut command = command.args(["completions", "install", "--user"]);
+    let mut command = command.args(["set", "completion", "install", "--user"]);
     for shell in shells {
         command = command.args(["--shell", shell]);
     }
@@ -396,7 +410,7 @@ fn user_install_writes_files_and_startup_hooks_for_the_selected_shells() {
         let installed = fs::read_to_string(home.join(completion))
             .unwrap_or_else(|error| panic!("read {shell} completion: {error}"));
         let generated = rbm()
-            .args(["completions", "generate", shell])
+            .args(["set", "completion", "generate", shell])
             .output()
             .expect("generate script");
         assert_eq!(stdout(&generated), installed, "{shell} script differs");
@@ -482,7 +496,7 @@ fn uninstall_removes_files_and_hooks_and_keeps_the_users_own_lines() {
     assert!(install_for(home, &shells, &[]).status.success());
 
     let uninstall = in_home(&mut rbm(), home)
-        .args(["completions", "uninstall", "--user"])
+        .args(["set", "completion", "uninstall", "--user"])
         .output()
         .expect("uninstall user completions");
     assert!(
@@ -629,7 +643,7 @@ fn zsh_startup_hook_makes_completion_work_in_a_new_shell() {
             text(&home.join("zsh_tab.zsh")),
             text(&home.join("line")),
             text(&workspace),
-            "rbm comp",
+            "rbm set co",
             "rbm status bri",
             "rbm status dlt",
         ],
@@ -640,13 +654,13 @@ fn zsh_startup_hook_makes_completion_work_in_a_new_shell() {
         stdout(&output),
         stderr(&output)
     );
-    // A command by its beginning, then a service by a word inside its name
+    // A subcommand by its beginning, then a service by a word inside its name
     // and by scattered letters: zsh keeps what rbm offers, however loosely it
     // matched.
     let text = stdout(&output);
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let expected = [
-        "rbm completions",
+        "rbm set completion",
         "rbm status ros2-soem-bringup",
         "rbm status ros2-demo-listener",
     ];
@@ -669,7 +683,7 @@ fn fish_startup_hook_adds_path_and_completion_works_in_a_new_fish() {
 
     let probe = r#"command -v rbm >/dev/null; or exit 9
 contains $HOME/.local/bin $PATH; or exit 8
-complete --do-complete="rbm comp""#;
+complete --do-complete="rbm set co""#;
     let output = open_shell(&fish, home, &path, &["-c", probe]);
 
     assert!(
@@ -679,7 +693,7 @@ complete --do-complete="rbm comp""#;
         stderr(&output)
     );
     assert!(
-        stdout(&output).starts_with("completions\t"),
+        stdout(&output).starts_with("completion\t"),
         "fish candidates were: {}",
         stdout(&output)
     );

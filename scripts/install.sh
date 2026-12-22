@@ -3,7 +3,7 @@
 #
 # Runs on Linux distributions and on macOS with only the stock tools: Apple's
 # bash 3.2 and the BSD userland. Everything shell-specific (completion files,
-# startup-file hooks) is done by `rbm completions install`, so this script only
+# startup-file hooks) is done by `rbm set completion install`, so this script only
 # has to download, verify, place the binary, and ask what the user wants.
 
 # `sh install.sh` cannot read what follows; switch to bash before any of it.
@@ -385,7 +385,7 @@ install_binary() {
 # which startup files it has to adjust; it also writes as the target user.
 install_completions() {
   # rbm calls the system-wide scope of its completion files `--global`.
-  local arguments=(completions install "--${SCOPE/system/global}") shell
+  local arguments=(set completion install "--${SCOPE/system/global}") shell
   [[ -z "$ROOT" ]] || arguments+=(--root "$ROOT")
   $MODIFY_RC || arguments+=(--no-rc)
   for shell in $SHELLS; do

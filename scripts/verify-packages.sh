@@ -91,9 +91,9 @@ for entry in \
   shell="${entry%%:*}"
   file="${entry#*:}"
   [[ -f "$file" ]] || fail "the package did not install $file"
-  rbm completions generate "$shell" >"/tmp/rbm-expected-$shell"
+  rbm set completion generate "$shell" >"/tmp/rbm-expected-$shell"
   same_content "/tmp/rbm-expected-$shell" "$file" ||
-    fail "$file differs from 'rbm completions generate $shell'"
+    fail "$file differs from 'rbm set completion generate $shell'"
   echo "ok: $file"
 done
 
@@ -141,7 +141,7 @@ exercise_installers() {
   done
   # A plain user runs install.sh --system through sudo, which hands rbm
   # SUDO_USER: the system files must still be root's, not that user's.
-  SUDO_USER=tester "$extract/bin/rbm" completions install --global >/dev/null ||
+  SUDO_USER=tester "$extract/bin/rbm" set completion install --global >/dev/null ||
     fail "[$label] the install a user starts through sudo failed"
   for file in "${LOCAL_FILES[@]}"; do
     [[ "$(stat -c '%U %a' "$file")" == "root 644" ]] ||
@@ -215,7 +215,7 @@ exercise_installers() {
   say "[$label] a dry run changes nothing"
   plan="$("$interpreter" "$extract/install.sh" --dry-run --system)"
   [[ "$plan" == *"[dry-run] install -m 0755"* &&
-    "$plan" == *"completions install --global"* ]] ||
+    "$plan" == *"set completion install --global"* ]] ||
     fail "[$label] the dry run printed no plan"
   [[ ! -e /usr/local/bin/rbm ]] || fail "[$label] the dry run installed the binary"
   echo "ok: dry run"
