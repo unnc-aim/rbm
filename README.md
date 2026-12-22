@@ -468,11 +468,11 @@ The Linux binaries are static, so no particular glibc version is required.
 Services need systemd, so they run on Linux only; on macOS the binary
 installs and completes, and has nothing to manage.
 
-| ROS                   | Status                                                                                                              |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| ROS 2 Jazzy           | On a real machine: every command. In a container: `init`, and `add` for a launch file and an executable             |
-| Other ROS 2 releases  | Same layout, expected to work; the `--show-args` output of Humble is covered by tests                               |
-| ROS 1 Noetic          | In a container: `init`, and `add` for a launch file and an executable. Not yet run as services; `set` is ROS 2 only |
+| ROS                   | Status                                                                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ROS 2 Jazzy           | On a real machine: every command. In a container: `init`, and `add` for a launch file and an executable                                                                                                                   |
+| Other ROS 2 releases  | Same layout, expected to work; the `--show-args` output of Humble is covered by tests                                                                                                                                     |
+| ROS 1 Noetic          | On a real machine (Ubuntu 20.04): `init`, `add`, and the services as units. A `roslaunch` service starts its own master when `roscore` is not up yet, so start `roscore` first and the rest after it; `set` is ROS 2 only |
 
 | Shell | Completion is loaded by                              | Needs the framework                               |
 | ----- | ---------------------------------------------------- | ------------------------------------------------- |
