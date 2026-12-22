@@ -131,12 +131,12 @@ pub fn run(
                 };
                 let mut tokens = launch_command(package, file);
                 for argument in &arguments {
-                    let value = prompt::text(
+                    let value = prompt::or_cancel(prompt::text(
                         shell,
                         &argument.label(),
                         argument.default.as_deref(),
                         argument.required(),
-                    );
+                    ))?;
                     // One with an empty default is passed when left empty: it
                     // is how a launch file is told to leave something out.
                     if !value.is_empty() || argument.default.as_deref() == Some("") {
@@ -165,8 +165,8 @@ pub fn run(
                     ],
                 };
                 if package.generation == Generation::Ros2 {
-                    let parameters = parameters(shell);
-                    let config = config_file(shell, package);
+                    let parameters = parameters(shell)?;
+                    let config = config_file(shell, package)?;
                     if !parameters.is_empty() || config.is_some() {
                         tokens.push("--ros-args".to_string());
                         for parameter in &parameters {
@@ -186,8 +186,13 @@ pub fn run(
                 )
             }
         };
-        let name = unit_name(shell, &default_name);
-        let description = prompt::text(shell, "description", Some(&default_description), false);
+        let name = unit_name(shell, &default_name)?;
+        let description = prompt::or_cancel(prompt::text(
+            shell,
+            "description",
+            Some(&default_description),
+            false,
+        ))?;
 
         let exists = workspace
             .services()
@@ -197,7 +202,7 @@ pub fn run(
             match taken {
                 Some(replace) => replace,
                 None => {
-                    let answer = prompt::select(
+                    let answer = prompt::or_cancel(prompt::select(
                         shell,
                         &format!("'{name}' is in the file already. What now?"),
                         &[
@@ -207,19 +212,18 @@ pub fn run(
                             "Skip it, and the ones that follow",
                         ],
                         0,
-                    );
+                    ))?;
                     match answer {
-                        Some(0) => true,
-                        Some(1) => {
+                        0 => true,
+                        1 => {
                             taken = Some(true);
                             true
                         }
-                        Some(2) => false,
-                        Some(_) => {
+                        2 => false,
+                        _ => {
                             taken = Some(false);
                             false
                         }
-                        None => false,
                     }
                 }
             }
@@ -259,7 +263,7 @@ pub fn run(
             shell.human(format!("      setup = [{}]", quoted.join(", ")));
         }
     }
-    if !Prompts::new(shell, false, false).yes_no("Write them to the config?", true) {
+    if !Prompts::new(shell, false, false).yes_no("Write them to the config?", true)? {
         shell.note("nothing was written");
         return Ok(());
     }
@@ -327,10 +331,12 @@ fn targets(
         .iter()
         .map(|package| package.name.as_str())
         .collect();
-    Ok(prompt::select_many(shell, "Packages to add", &names)
-        .into_iter()
-        .filter_map(|index| packages.get(index).cloned())
-        .collect())
+    Ok(
+        prompt::or_cancel(prompt::select_many(shell, "Packages to add", &names))?
+            .into_iter()
+            .filter_map(|index| packages.get(index).cloned())
+            .collect(),
+    )
 }
 
 /// The setup scripts a service is written with of its own, or `None` to leave
@@ -447,13 +453,13 @@ fn how_to_run(shell: &Shell, setup: &[PathBuf], package: &Package) -> CliResult<
         return Ok(None);
     }
     let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-    Ok(prompt::select(
+    let index = prompt::or_cancel(prompt::select(
         shell,
         &format!("[{}] choose how to run it", package.name),
         &choices,
         0,
-    )
-    .map(|index| ways[index].clone()))
+    ))?;
+    Ok(Some(ways[index].clone()))
 }
 
 /// The command line that runs a launch file: by package and name, or by
@@ -479,13 +485,13 @@ fn launch_command(package: &Package, file: &str) -> Vec<String> {
 }
 
 /// Parameters typed as `key:=value`, until an empty line.
-fn parameters(shell: &Shell) -> Vec<String> {
+fn parameters(shell: &Shell) -> CliResult<Vec<String>> {
     shell.human("Parameters as key:=value, one per line; an empty line ends them.");
     let mut parameters = Vec::new();
     loop {
-        let typed = prompt::text(shell, "param", None, false);
+        let typed = prompt::or_cancel(prompt::text(shell, "param", None, false))?;
         if typed.is_empty() {
-            return parameters;
+            return Ok(parameters);
         }
         if typed.contains(":=") {
             parameters.push(typed);
@@ -496,10 +502,10 @@ fn parameters(shell: &Shell) -> Vec<String> {
 }
 
 /// A parameter file of the package, when one is wanted.
-fn config_file(shell: &Shell, package: &Package) -> Option<String> {
+fn config_file(shell: &Shell, package: &Package) -> CliResult<Option<String>> {
     let files = package.config_files();
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut choices = vec!["none".to_string()];
     choices.extend(files.iter().map(|file| {
@@ -507,30 +513,32 @@ fn config_file(shell: &Shell, package: &Package) -> Option<String> {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }));
     let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-    match prompt::select(
-        shell,
-        &format!("[{}] a parameter file for it?", package.name),
-        &choices,
-        0,
-    ) {
-        Some(index) if index > 0 => Some(files[index - 1].to_string_lossy().into_owned()),
-        _ => None,
-    }
+    Ok(
+        match prompt::or_cancel(prompt::select(
+            shell,
+            &format!("[{}] a parameter file for it?", package.name),
+            &choices,
+            0,
+        ))? {
+            index if index > 0 => Some(files[index - 1].to_string_lossy().into_owned()),
+            _ => None,
+        },
+    )
 }
 
 /// The name of the unit, until it can be one.
-fn unit_name(shell: &Shell, default: &str) -> String {
+fn unit_name(shell: &Shell, default: &str) -> CliResult<String> {
     for _ in 0..5 {
-        let name = prompt::text(shell, "unit_name", Some(default), false);
+        let name = prompt::or_cancel(prompt::text(shell, "unit_name", Some(default), false))?;
         if is_unit_name(&name) {
-            return name;
+            return Ok(name);
         }
         shell.warning(
             "enter a unit name: letters, digits, ., _, @ and -, not starting with a symbol"
                 .to_string(),
         );
     }
-    default.to_string()
+    Ok(default.to_string())
 }
 
 /// A package name as a unit is named, with hyphens where it has underscores.

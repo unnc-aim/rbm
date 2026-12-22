@@ -84,7 +84,7 @@ pub(super) fn run(
     // everything said, when agreed; the others are registered all the same.
     let bare: Vec<&Planned> = plan.iter().filter(|planned| !planned.file).collect();
     if !bare.is_empty()
-        && !Prompts::new(shell, options.force, options.dry_run).yes_no(&question(&bare), true)
+        && !Prompts::new(shell, options.force, options.dry_run).yes_no(&question(&bare), true)?
     {
         plan.retain(|planned| planned.file);
     }
@@ -225,10 +225,14 @@ fn choose(shell: &Shell, workspace: &Workspace) -> CliResult<Option<Vec<PathBuf>
         .collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     Ok(Some(
-        prompt::select_many(shell, "Directories to register", &shown)
-            .into_iter()
-            .filter_map(|index| found.get(index).cloned())
-            .collect(),
+        prompt::or_cancel(prompt::select_many(
+            shell,
+            "Directories to register",
+            &shown,
+        ))?
+        .into_iter()
+        .filter_map(|index| found.get(index).cloned())
+        .collect(),
     ))
 }
 

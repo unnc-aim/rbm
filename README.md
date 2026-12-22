@@ -197,7 +197,9 @@ workspace:
 - `--all` includes the ones left out.
 
 `--dry-run` lists what would be done without changing anything, and `--force`
-takes yes for every question. Each help page lists only what its command
+takes yes for every question. A question on a terminal is answered with the
+arrow keys, or by typing, and cancelled with Esc or Ctrl+C: with it the
+command, and nothing is done. Each help page lists only what its command
 takes:
 
 | Option                     | Commands                                                                                        | What it does                                                                          |
@@ -239,6 +241,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 | `0`   | It worked, or there was nothing to do                            |
 | `2`   | The command line was wrong, as `clap` reports it                 |
 | `101` | rbm could not do it; the error says what, and often what to do   |
+| `130` | A question was cancelled with Esc or Ctrl+C                      |
 
 `rbm status --long` and `rbm logs` run `systemctl` and `journalctl` as they
 are, and exit with their status.
@@ -354,12 +357,17 @@ sudo rbm add -u demo_nodes_py       # add one package, then deploy the workspace
 
 The flow:
 
-1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them. With `--external`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
+1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them. With `--external`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. Typing narrows the list down, the arrows, PgUp and PgDn move in it, space ticks, and the title says which part of a long list is on the terminal. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
 1. **Choose how to run each package** — one of its launch files, or an executable that `ros2 run` would find.
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
 1. **Conflicts** — a name that is in the file already: overwrite it, overwrite it and the ones that follow, skip it, or skip it and the ones that follow.
 1. **Preview and write** — the services are listed with their commands, and written to `rbm.toml` on a yes. With `-u`, `rbm update` runs afterwards, which needs root: typed without `sudo`, the password is asked for before the first question, so that the wizard does not have to start over.
+
+A question of the wizard is cancelled with Esc or Ctrl+C, and with it the
+wizard: nothing is written, and rbm exits with `130`. A yes/no question that
+is cancelled takes no answer at all, where one that nobody is there to answer
+takes its default.
 
 ROS is asked in a clean environment with only the setup scripts sourced, which
 is what a service gets, so that what the wizard finds is what the unit will

@@ -291,7 +291,7 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
         for (key, value) in &confirmed {
             shell.note(format!("  {key}={value}"));
         }
-        if !Prompts::new(shell, options.force, options.dry_run).yes_no("Proceed?", true) {
+        if !Prompts::new(shell, options.force, options.dry_run).yes_no("Proceed?", true)? {
             shell.note("nothing was changed");
             return Ok(());
         }

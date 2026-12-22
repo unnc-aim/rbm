@@ -156,7 +156,7 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
                 "{} is kept running (stop = \"manual\"), but its configuration changed",
                 unit.unit
             ));
-            if !session.prompts.yes_no("Stop and reinstall it?", true) {
+            if !session.prompts.yes_no("Stop and reinstall it?", true)? {
                 session.shell.status(
                     "Unchanged",
                     format!("{} (stop = \"manual\"), left as it is", unit.unit),
@@ -457,7 +457,7 @@ pub fn prune(
     }
     if !session
         .prompts
-        .yes_no("Stop, disable and remove them?", true)
+        .yes_no("Stop, disable and remove them?", true)?
     {
         session.shell.note("nothing was pruned");
         return Ok(());
@@ -620,7 +620,9 @@ fn confirm_replacement(
             &format!("What rbm.toml describes ({})", unit.unit),
         ));
     }
-    let replace = session.prompts.yes_no("Replace it?", !foreign && !claimed);
+    let replace = session
+        .prompts
+        .yes_no("Replace it?", !foreign && !claimed)?;
     if replace && !session.prompts.will_ask() {
         session
             .shell

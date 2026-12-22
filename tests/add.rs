@@ -7,7 +7,9 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use support::{DOWN, ENTER, SPACE, on_a_terminal, which};
+use support::{
+    CTRL_C, DOWN, END, ENTER, ESC, PAGE_DOWN, SPACE, on_a_terminal, on_the_terminal, plain, which,
+};
 
 /// A `ros2` in `bin` that writes down what it was asked, in `log`, and
 /// answers as ROS 2 Jazzy does for the packages of the fixtures.
@@ -41,6 +43,12 @@ esac
     )
     .unwrap();
     std::fs::set_permissions(bin.join("ros2"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A file that may be run, as a built executable is.
+fn executable(path: &Path) {
+    std::fs::write(path, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// What a workspace has after `colcon build`: two packages, `demo` and
@@ -83,6 +91,19 @@ fn built(ws: &Path) {
         ),
     )
     .unwrap();
+}
+
+/// A package of the ROS installation, in its ament index with `runs` saying
+/// whether it has an executable.
+fn indexed(ros: &Path, name: &str, runs: bool) {
+    let index = ros.join("share/ament_index/resource_index/packages");
+    std::fs::create_dir_all(&index).unwrap();
+    std::fs::write(index.join(name), "").unwrap();
+    if runs {
+        let lib = ros.join("lib").join(name);
+        std::fs::create_dir_all(&lib).unwrap();
+        executable(&lib.join(name));
+    }
 }
 
 /// A built workspace with two packages, `demo` and `toolbox`, and a `ros2`
@@ -579,5 +600,75 @@ fn without_a_terminal_nothing_is_chosen_and_nothing_is_written() {
     assert_eq!(
         before,
         std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn cancelling_the_list_ends_the_wizard_without_asking_another_way() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = workspace();
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    for (key, named) in [(CTRL_C, "ctrl+c"), (ESC, "esc")] {
+        let shown = on_the_terminal(&ws, &[], &["add"], Some("Packages to add"), key, None);
+        let text = plain(&String::from_utf8_lossy(&shown.bytes));
+        assert_eq!(Some(130), shown.code, "{named}: {text:?}");
+        assert!(
+            text.contains("Packages to add cancelled"),
+            "{named}: {text:?}"
+        );
+        // Not the numbered list of a process without a terminal.
+        assert!(!text.contains("[0]"), "{named}: {text:?}");
+    }
+    assert_eq!(
+        before,
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn a_list_longer_than_the_terminal_scrolls_with_the_cursor() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = beside_ros(true);
+    let ros = ws.parent().unwrap().join("ros");
+    for name in [
+        "camera_driver",
+        "diagnostic_updater",
+        "examples_talkers",
+        "filters",
+        "flir_camera_desc",
+        "force_torque_sensor",
+    ] {
+        indexed(&ros, name, true);
+    }
+    // Eight rows show four of the nine packages. Page down, then on to the
+    // end of the list, where `foxglove_bridge` is: tick it, run its launch
+    // file, and cancel the name after. Nothing is written, and the last one
+    // was the one under the cursor.
+    let keys = [PAGE_DOWN, END, SPACE, ENTER, ENTER, ESC].concat();
+    let shown = on_the_terminal(
+        &ws,
+        &[],
+        &["add", "--external"],
+        Some("Packages to add"),
+        &keys,
+        Some("8 70"),
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert!(
+        text.contains("[foxglove_bridge] choose how to run it launch: foxglove_bridge_launch.xml"),
+        "{text:?}"
+    );
+    assert!(text.contains("unit_name cancelled"), "{text:?}");
+    assert_eq!(Some(130), shown.code);
+    assert!(
+        !ws.join("rbm.toml")
+            .to_string_lossy()
+            .contains("foxglove-bridge")
     );
 }

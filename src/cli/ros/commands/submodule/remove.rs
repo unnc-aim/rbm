@@ -44,7 +44,7 @@ pub(super) fn run(
     } else {
         format!("Unregister {}?", named.join(", "))
     };
-    if !Prompts::new(shell, options.force, options.dry_run).yes_no(&question, true) {
+    if !Prompts::new(shell, options.force, options.dry_run).yes_no(&question, true)? {
         shell.note("nothing was removed");
         return Ok(());
     }

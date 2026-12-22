@@ -12,6 +12,11 @@ use std::time::Duration;
 pub const ENTER: &[u8] = b"\r";
 pub const DOWN: &[u8] = b"\x1b[B";
 pub const SPACE: &[u8] = b" ";
+pub const UP: &[u8] = b"\x1b[A";
+pub const PAGE_DOWN: &[u8] = b"\x1b[6~";
+pub const END: &[u8] = b"\x1b[F";
+pub const ESC: &[u8] = b"\x1b";
+pub const CTRL_C: &[u8] = b"\x03";
 
 /// Where a program is, when this machine has it at all.
 pub fn which(program: &str) -> Option<PathBuf> {
@@ -46,8 +51,41 @@ pub fn on_a_terminal(
     wait_for: Option<&str>,
     keys: &[u8],
 ) -> String {
+    plain(&String::from_utf8_lossy(
+        &on_the_terminal(directory, variables, arguments, wait_for, keys, None).bytes,
+    ))
+}
+
+/// What a run on a pseudo-terminal showed, and how it ended.
+pub struct Shown {
+    /// Every byte the terminal received, its escape sequences included.
+    pub bytes: Vec<u8>,
+    /// The exit status of `rbm`; `None` when `script` does not pass it on.
+    pub code: Option<i32>,
+}
+
+/// As [`on_a_terminal`], on a terminal of `size` rows by columns when given,
+/// as `"24 80"`: without one, it is of whatever size the terminal of the test
+/// has, which may be none. Returns what the terminal showed as it came.
+pub fn on_the_terminal(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+    wait_for: Option<&str>,
+    keys: &[u8],
+    size: Option<&str>,
+) -> Shown {
     let program = env!("CARGO_BIN_EXE_rbm");
-    let line = format!("{} {}", program, shell_words(arguments));
+    let line = match size {
+        Some(size) => {
+            let (rows, columns) = size.split_once(' ').expect("rows by columns");
+            format!(
+                "stty rows {rows} cols {columns} && exec {program} {}",
+                shell_words(arguments)
+            )
+        }
+        None => format!("{program} {}", shell_words(arguments)),
+    };
     // util-linux returns the exit status of the command with -e; the BSD
     // script of macOS has no such option.
     let util_linux = Command::new("script")
@@ -116,9 +154,17 @@ pub fn on_a_terminal(
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(stdin);
-    let _ = child.wait();
+    let status = child.wait();
     let _ = reader.join();
-    plain(&String::from_utf8_lossy(&shown.lock().unwrap()))
+    Shown {
+        bytes: shown.lock().unwrap().clone(),
+        // util-linux returns the status of the command; the BSD script of
+        // macOS has no such option.
+        code: util_linux
+            .then(|| status.ok())
+            .flatten()
+            .and_then(|status| status.code()),
+    }
 }
 
 /// Words as a shell takes them: only quotes and backslashes need care here.

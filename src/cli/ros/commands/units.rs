@@ -64,7 +64,7 @@ pub(super) fn uninstall(options: &Options, shell: &Shell) -> CliResult<()> {
             ));
             if session
                 .prompts
-                .yes_no("Uninstall their services as well?", true)
+                .yes_no("Uninstall their services as well?", true)?
             {
                 units
             } else {

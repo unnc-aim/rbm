@@ -55,17 +55,14 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
     }
 
     // From the file of the earlier tool, when that is what is wanted.
-    let content = match legacy::read(&target.with_file_name(LEGACY_FILE))? {
-        Some(legacy)
-            if prompts.yes_no(
-                &format!(
-                    "{LEGACY_FILE} is here, from ros2-systemd-manager; turn it into {FILE_NAME}?"
-                ),
-                true,
-            ) =>
-        {
-            legacy::to_toml(&legacy, &directory)
-        }
+    let legacy = legacy::read(&target.with_file_name(LEGACY_FILE))?;
+    let from_legacy = legacy.is_some()
+        && prompts.yes_no(
+            &format!("{LEGACY_FILE} is here, from ros2-systemd-manager; turn it into {FILE_NAME}?"),
+            true,
+        )?;
+    let content = match legacy {
+        Some(legacy) if from_legacy => legacy::to_toml(&legacy, &directory),
         _ => template(
             &identity,
             Distro::pick(
@@ -95,7 +92,7 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
             "This directory is inside the workspace of {}; register it there?",
             above.display()
         );
-        if prompts.yes_no(&question, true) {
+        if prompts.yes_no(&question, true)? {
             registered = Some((above, relative));
         }
     }
