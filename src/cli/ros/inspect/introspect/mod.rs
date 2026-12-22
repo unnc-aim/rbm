@@ -47,6 +47,16 @@ impl Package {
         }
     }
 
+    /// Where the package was installed: the prefix it is under for ROS 2, the
+    /// directory above the package for ROS 1.
+    pub fn prefix(&self) -> &Path {
+        let above = self.share.parent();
+        match self.generation {
+            Generation::Ros2 => above.and_then(Path::parent).unwrap_or(&self.share),
+            Generation::Ros1 => above.unwrap_or(&self.share),
+        }
+    }
+
     /// The launch files of the package, anywhere below its `launch` directory.
     pub fn launch_files(&self) -> Vec<PathBuf> {
         let extensions: &[&str] = match self.generation {
@@ -128,20 +138,30 @@ pub struct Argument {
 
 /// Whether every setup script is there, as a service needs them to be.
 fn check(setup: &[PathBuf]) -> Result<()> {
-    let missing: Vec<String> = setup
-        .iter()
-        .filter(|script| !script.is_file())
-        .map(|script| script.display().to_string())
-        .collect();
+    let missing = missing(setup);
     if missing.is_empty() {
         return Ok(());
     }
     Err(LookError {
-        message: format!(
-            "workspace setup script not found: {}. Is the workspace built? (run `colcon build`)",
-            missing.join(", ")
-        ),
+        message: not_found(&missing),
     })
+}
+
+/// The setup scripts that are not there, by path.
+pub fn missing(setup: &[PathBuf]) -> Vec<String> {
+    setup
+        .iter()
+        .filter(|script| !script.is_file())
+        .map(|script| script.display().to_string())
+        .collect()
+}
+
+/// What says that setup scripts are not there.
+pub fn not_found(missing: &[String]) -> String {
+    format!(
+        "workspace setup script not found: {}. Is the workspace built? (run `colcon build`)",
+        missing.join(", ")
+    )
 }
 
 /// Run a command in a shell that sourced `setup` first, and return what it
@@ -269,7 +289,9 @@ pub fn packages(setup: &[PathBuf]) -> Result<Vec<Package>> {
         Generation::Ros2 => {
             let paths = run(setup, &["printenv", "AMENT_PREFIX_PATH"])?;
             let mut packages: Vec<Package> = Vec::new();
-            for prefix in paths.split(':').filter(|prefix| !prefix.is_empty()) {
+            // `printenv` ends its line after the last prefix, which is the
+            // one of the ROS installation when a workspace is sourced over it.
+            for prefix in paths.trim().split(':').filter(|prefix| !prefix.is_empty()) {
                 let index = Path::new(prefix).join("share/ament_index/resource_index/packages");
                 let Ok(entries) = std::fs::read_dir(&index) else {
                     continue;

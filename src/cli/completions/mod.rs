@@ -47,6 +47,7 @@
 pub(crate) mod engine;
 mod install;
 
+pub(crate) use engine::values::package_completer;
 pub(crate) use engine::values::service_completer;
 pub(crate) use engine::values::submodule_completer;
 pub use engine::{config_file_completer, directory_completer, handle_complete_env};

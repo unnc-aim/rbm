@@ -68,6 +68,7 @@
     "PPID",
     "pycache",
     "PYTHONPATH",
+    "rclcpp",
     "rcutils",
     "replacen",
     "rfind",

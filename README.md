@@ -211,8 +211,8 @@ takes:
 `start` and its kind ask nothing, so they take no `--force`, and `submodule
 status` only looks. What is left is each command's own: `-l` and `--machine`
 for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`,
-`--all-packages` and `-u` for `add`. `rbm submodule` takes the file options
-before or after its subcommand.
+`--all-packages`, `--ros` and `-u` for `add`. `rbm submodule` takes the file
+options before or after its subcommand.
 
 **Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `submodule` · `set`
 
@@ -228,7 +228,7 @@ before or after its subcommand.
 - **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file.
 - **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. Reading the journal of the machine needs root or a group such as `systemd-journal`.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
-- **`add`** — The wizard over the packages of the workspace. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
+- **`add`** — The wizard over the packages of the workspace, and with `--ros` over what its setup scripts bring in from outside. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — Writes the ROS DDS variables into the startup files of the shells, and manages the shell completion. See [ROS DDS environment](#ros-dds-environment-rbm-set).
 
@@ -257,6 +257,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - A service completes by its beginning, by a word inside its name (`bri` for `soem-bringup`) or by scattered letters (`dlt` for `demo-nodes-py-listener`), from the nearest `rbm.toml` and its family.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
+- `rbm add` offers the packages of the workspace, and with `--ros` on the line those that came with ROS after them; zsh and fish say where each one is from.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
 - Where a command has subcommands, its options stand beside them, as Cargo lists them: `rbm set <Tab>` gives `completion` and every option of `set`.
 
@@ -340,19 +341,20 @@ names, with the way down to it.
 ## Adding services interactively (`rbm add`)
 
 Instead of hand-writing service entries, run the wizard: it looks into the
-built workspace through the ROS command line and writes the entries for you,
-around the comments already there.
+packages that the setup scripts bring in, through the ROS command line, and
+writes the entries for you, around the comments already there.
 
 ```bash
 rbm add                         # pick packages interactively
 rbm add demo_nodes_py           # add one package (path or name)
 rbm add --all-packages          # add every package in the workspace
+rbm add --ros foxglove_bridge   # add a package that came with ROS
 sudo rbm add -u demo_nodes_py   # add one package, then deploy the workspace
 ```
 
 The flow:
 
-1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one.
+1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them. With `--ros`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--ros` included.
 1. **Choose how to run each package** — one of its launch files, or an executable that `ros2 run` would find.
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
@@ -365,9 +367,14 @@ run. In ROS 1, a launch file below `launch/` is written by its path, since
 `roslaunch` only knows the files at the top by name, and an executable is
 whatever `rosrun` would find: under `lib/<package>` or in the package itself.
 
-Only packages installed under the workspace are offered. For one that came
-with ROS, write the service by hand and give it a `setup` of its own, as the
-[example configuration](#example-toml-configuration) does.
+The packages of the workspace come first. Anything from outside it is offered
+only with `--ros`, after them. A workspace that was never built has no
+`install/setup.bash` yet: the wizard looks past the script that is missing,
+with a warning, into the ones that are there, so `rbm add --ros` works before
+the first `colcon build`. A service for a package from outside the workspace is
+written with a `setup` of its own, so that it does not depend on the workspace
+being built, as the [example configuration](#example-toml-configuration) does
+by hand.
 
 Example generated entry:
 
@@ -376,6 +383,7 @@ Example generated entry:
 name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765"
 description = "foxglove_bridge"
+setup = ["/opt/ros/jazzy/setup.bash"]
 ```
 
 ## ROS DDS environment (`rbm set`)

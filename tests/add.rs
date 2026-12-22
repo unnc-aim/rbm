@@ -5,16 +5,47 @@
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use support::{DOWN, ENTER, SPACE, on_a_terminal, which};
 
-/// A built workspace with two packages, `demo` and `toolbox`, and a `ros2`
-/// that answers for them. Returns its directory, the config file, and the log
-/// of what `ros2` was asked.
-fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
-    let ws = temp.path().join("ws");
+/// A `ros2` in `bin` that writes down what it was asked, in `log`, and
+/// answers as ROS 2 Jazzy does for the packages of the fixtures.
+fn stand_in(bin: &Path, log: &Path) {
+    std::fs::write(log, "").unwrap();
+    std::fs::write(
+        bin.join("ros2"),
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+case "$*" in
+  'pkg executables demo') printf 'demo talker\ndemo listener\n' ;;
+  'launch demo talker.launch.xml --show-args')
+    cat <<'ARGS'
+Arguments (pass arguments as '<name>:=<value>'):
+
+    'robot_name':
+        the name of the robot
+        (default: 'anymal_c')
+
+    'period':
+        how long to wait, in seconds
+ARGS
+    ;;
+  'pkg executables foxglove_bridge') printf 'foxglove_bridge foxglove_bridge\n' ;;
+  'launch foxglove_bridge foxglove_bridge_launch.xml --show-args') printf "No arguments.\n" ;;
+esac
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("ros2"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What a workspace has after `colcon build`: two packages, `demo` and
+/// `toolbox`, under `install/`, and the setup script that puts them first.
+fn built(ws: &Path) {
     let install = ws.join("install");
     let demo = install.join("demo/share/demo");
     for directory in [
@@ -42,9 +73,6 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
         "node:\n  ros__parameters:\n",
     )
     .unwrap();
-
-    // What sourcing the workspace does: its packages come first, and its
-    // own programs are on the PATH.
     std::fs::write(
         install.join("setup.bash"),
         format!(
@@ -55,38 +83,17 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
         ),
     )
     .unwrap();
+}
+
+/// A built workspace with two packages, `demo` and `toolbox`, and a `ros2`
+/// that answers for them. Returns its directory, the config file, and the log
+/// of what `ros2` was asked.
+fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    built(&ws);
     let log = temp.path().join("ros2.log");
-    std::fs::write(&log, "").unwrap();
-    std::fs::write(
-        install.join("bin/ros2"),
-        format!(
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> '{log}'
-case "$*" in
-  'pkg executables demo') printf 'demo talker\ndemo listener\n' ;;
-  'launch demo talker.launch.xml --show-args')
-    cat <<'ARGS'
-Arguments (pass arguments as '<name>:=<value>'):
-
-    'robot_name':
-        the name of the robot
-        (default: 'anymal_c')
-
-    'period':
-        how long to wait, in seconds
-ARGS
-    ;;
-esac
-"#,
-            log = log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        install.join("bin/ros2"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    stand_in(&ws.join("install/bin"), &log);
 
     let config = ws.join("rbm.toml");
     std::fs::write(
@@ -95,6 +102,60 @@ esac
     )
     .unwrap();
     (temp, ws, log)
+}
+
+/// A ROS installation beside a workspace, as `/opt/ros/jazzy` is beside one:
+/// a setup script, `foxglove_bridge` in it, and a `ros2` that answers for
+/// every package here. The workspace is as `rbm init` leaves it, naming the
+/// setup script of the installation and its own; `built_too` says whether
+/// the workspace was built. Returns the workspace and the log of `ros2`.
+fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let ros = temp.path().join("ros");
+    let packages = ros.join("share/ament_index/resource_index/packages");
+    for directory in [
+        ros.join("bin"),
+        packages.clone(),
+        ros.join("share/foxglove_bridge/launch"),
+    ] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::fs::write(packages.join("foxglove_bridge"), "").unwrap();
+    std::fs::write(
+        ros.join("share/foxglove_bridge/launch/foxglove_bridge_launch.xml"),
+        "<launch/>\n",
+    )
+    .unwrap();
+    let log = temp.path().join("ros2.log");
+    stand_in(&ros.join("bin"), &log);
+    std::fs::write(
+        ros.join("setup.bash"),
+        format!(
+            "export ROS_VERSION=2\nexport AMENT_PREFIX_PATH=\"{ros}${{AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}}\"\nexport PATH=\"{bin}:$PATH\"\n",
+            ros = ros.display(),
+            bin = ros.join("bin").display()
+        ),
+    )
+    .unwrap();
+
+    let ws = temp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    if built_too {
+        built(&ws);
+    }
+    std::fs::write(
+        ws.join("rbm.toml"),
+        format!(
+            "# The robot\n\n[runtime]\nuser = \"ros\"\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            ros.join("setup.bash").display()
+        ),
+    )
+    .unwrap();
+    (temp, ws, log)
+}
+
+fn stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// A ROS 1 workspace as `catkin_make` leaves it: the package in `src`, what
@@ -322,19 +383,184 @@ fn a_package_outside_the_workspace_is_refused() {
     let (_temp, ws, _log) = workspace();
     let output = support::rbm_run(&ws, &["add", "foxglove_bridge"]);
     assert_eq!(Some(101), output.status.code());
-    let text = String::from_utf8_lossy(&output.stderr);
+    let text = stderr(&output);
     assert!(
         text.contains("package 'foxglove_bridge' is not installed in this workspace"),
         "{text}"
     );
     assert!(
-        text.contains("help: for a package that came with ROS"),
+        text.contains("help: for a package that came with ROS, rerun with `--ros`"),
         "{text}"
     );
     // There is nothing for `--force` or `--dry-run` to answer here: the
     // options do not exist.
     let output = support::rbm_run(&ws, &["add", "--force"]);
     assert_eq!(Some(2), output.status.code());
+}
+
+#[test]
+fn a_workspace_that_was_never_built_is_still_looked_into() {
+    let (_temp, ws, _log) = beside_ros(false);
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // The setup script of the workspace is not there: that is said, and what
+    // the one of the installation brings in is still looked into. Without
+    // `--ros` none of it is the workspace's own, and the way to it is said.
+    let output = support::rbm_run(&ws, &["add"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains(&format!(
+            "warning: setup script not found: {}; looking into the rest without it\n",
+            ws.join("install/setup.bash").display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "no package of this workspace is installed; build it first (`colcon build`), or pass `--ros` for the packages that came with ROS"
+        ),
+        "{text}"
+    );
+
+    // A package that came with ROS is refused by name, with the way to it.
+    let output = support::rbm_run(&ws, &["add", "foxglove_bridge"]);
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("package 'foxglove_bridge' is not installed in this workspace"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: for a package that came with ROS, rerun with `--ros`"),
+        "{text}"
+    );
+    // With `--ros` everything was searched: what is left is to build.
+    let output = support::rbm_run(&ws, &["add", "--ros", "demo"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("help: build the workspace first (`colcon build`)"),
+        "{}",
+        stderr(&output)
+    );
+
+    // Nothing was written.
+    assert_eq!(
+        before,
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn with_ros_a_package_that_came_with_ros_is_added_with_a_setup_of_its_own() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, log) = beside_ros(false);
+    // Run its launch file, which takes no argument; then take every name,
+    // and write.
+    let keys = [ENTER, ENTER, ENTER, ENTER].concat();
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "--ros", "foxglove_bridge"],
+        Some("choose how to run it"),
+        &keys,
+    );
+
+    assert!(
+        shown.contains("launch: foxglove_bridge_launch.xml"),
+        "{shown:?}"
+    );
+    // The preview says what setup the service is written with.
+    assert!(shown.contains("setup = ["), "{shown:?}");
+
+    // The service carries the setup that is there, so that it runs without
+    // the workspace ever being built.
+    let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    assert!(
+        text.contains(concat!(
+            "[[service]]\n",
+            "name = \"foxglove-bridge\"\n",
+            "command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n",
+            "description = \"foxglove_bridge\"\n",
+            "setup = [\"",
+        )),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(&format!(
+            "setup = [\"{}\"]\n",
+            ws.parent().unwrap().join("ros/setup.bash").display()
+        )),
+        "{text}"
+    );
+    // The package was asked about through the installation's own command line.
+    assert_eq!(
+        "pkg executables foxglove_bridge\nlaunch foxglove_bridge foxglove_bridge_launch.xml --show-args\n",
+        std::fs::read_to_string(&log).unwrap()
+    );
+
+    // At deploy time the service is not skipped over the missing script of
+    // the workspace: its unit is written.
+    let systemctl = ws.join("systemctl");
+    support::fake_systemctl(&ws, &ws.join("systemctl.log"));
+    let planned = support::program()
+        .args(["apply", "--dry-run"])
+        .env("RBM_SYSTEMCTL", &systemctl)
+        .current_dir(&ws)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = stderr(&planned);
+    assert!(planned.status.success(), "{text}");
+    assert!(
+        text.contains("Planned write foxglove-bridge.service to "),
+        "{text}"
+    );
+    assert!(!text.contains("skipping"), "{text}");
+}
+
+#[test]
+fn the_packages_of_the_workspace_are_offered_first_and_ros_after_them() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = beside_ros(true);
+
+    // Without `--ros`, a package that came with ROS is not in the list.
+    let shown = on_a_terminal(&ws, &[], &["add"], Some("Packages to add"), ENTER);
+    assert!(
+        shown.contains("demo") && shown.contains("toolbox"),
+        "{shown:?}"
+    );
+    assert!(!shown.contains("foxglove_bridge"), "{shown:?}");
+
+    // With it, after the ones of the workspace. Type to narrow the list down
+    // to it, tick it, run its launch file, and take every name after.
+    let keys = b"fox"
+        .iter()
+        .copied()
+        .chain([SPACE, ENTER, ENTER, ENTER, ENTER, ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_a_terminal(&ws, &[], &["add", "--ros"], Some("Packages to add"), &keys);
+    let toolbox = shown.find("toolbox").expect("toolbox is offered");
+    let bridge = shown.find("foxglove_bridge").expect("ROS is offered");
+    assert!(toolbox < bridge, "{shown:?}");
+    assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
+
+    // It needs nothing of the workspace: its setup is the installation's
+    // alone, whatever the file says for its own services.
+    let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    assert!(
+        text.ends_with(&format!(
+            "description = \"foxglove_bridge\"\nsetup = [\"{}\"]\n",
+            ws.parent().unwrap().join("ros/setup.bash").display()
+        )),
+        "{text}"
+    );
 }
 
 #[test]

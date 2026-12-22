@@ -163,6 +163,7 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
         name: "talker".to_string(),
         command: "ros2 run demo_nodes_cpp talker".to_string(),
         description: None,
+        setup: None,
     };
     edit::write_services(&path, &[(talker, false)]).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();

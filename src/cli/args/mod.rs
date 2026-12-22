@@ -323,14 +323,20 @@ pub enum Commands {
 
     /// Add services by looking into the packages of the workspace
     Add {
-        /// A package name, or a path in the workspace
-        #[arg(value_name = "TARGET")]
+        /// A package by name, or a path in the workspace
+        #[arg(
+            value_name = "TARGET",
+            add = super::completions::package_completer()
+        )]
         target: Option<String>,
-        /// Add every package of the workspace
+        /// Add every package that is offered
         #[arg(long, display_order = OWN)]
         all_packages: bool,
+        /// Also offer the packages from outside the workspace, after its own
+        #[arg(long, display_order = OWN + 1)]
+        ros: bool,
         /// Run `rbm update` afterwards
-        #[arg(short, long, display_order = OWN + 1)]
+        #[arg(short, long, display_order = OWN + 2)]
         update: bool,
         #[command(flatten)]
         scope: Scope,

@@ -250,6 +250,9 @@ pub struct Entry {
     pub name: String,
     pub command: String,
     pub description: Option<String>,
+    /// Setup scripts of the service's own, absolute. `None` leaves it to
+    /// `[runtime]`, and to whatever the file already says of it.
+    pub setup: Option<Vec<String>>,
 }
 
 /// Add services to the file at `path`, or bring the ones already there up to
@@ -281,13 +284,17 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
         });
         match existing {
             Some(table) if *replace => {
-                set(table, "name", &entry.name);
-                set(table, "command", &entry.command);
+                set(table, "name", toml_edit::value(&entry.name));
+                set(table, "command", toml_edit::value(&entry.command));
                 match &entry.description {
-                    Some(description) => set(table, "description", description),
+                    Some(description) => set(table, "description", toml_edit::value(description)),
                     None => {
                         table.remove("description");
                     }
+                }
+                // No setup of its own is not a decision: one the file has stays.
+                if let Some(setup) = &entry.setup {
+                    set(table, "setup", list(setup));
                 }
             }
             Some(_) => {}
@@ -300,6 +307,9 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
                 if let Some(description) = &entry.description {
                     table.insert("description", toml_edit::value(description));
                 }
+                if let Some(setup) = &entry.setup {
+                    table.insert("setup", list(setup));
+                }
                 services.push(table);
             }
         }
@@ -308,10 +318,14 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
     Ok(())
 }
 
+/// A list of strings as a value of the file.
+fn list(values: &[String]) -> Item {
+    Item::Value(Value::Array(values.iter().map(String::as_str).collect()))
+}
+
 /// Give a key of a table a new value, keeping the comment at the end of its
 /// line.
-fn set(table: &mut Table, key: &str, value: &str) {
-    let fresh = toml_edit::value(value);
+fn set(table: &mut Table, key: &str, fresh: Item) {
     match table.get_mut(key) {
         Some(item) => {
             let decor = item.as_value().map(|old| old.decor().clone());
@@ -334,6 +348,8 @@ fn same_unit(first: &str, second: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use tempfile::TempDir;
 
     use super::*;
@@ -567,6 +583,7 @@ mod tests {
             name: "vision".to_string(),
             command: "ros2 launch perception vision.launch.py name:=\"a b\"".to_string(),
             description: Some("Sees".to_string()),
+            setup: None,
         };
 
         write_services(&path, &[(entry, false)]).unwrap();
@@ -583,6 +600,56 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_of_the_service_s_own_is_written_after_its_description() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let entry = Entry {
+            name: "bridge".to_string(),
+            command: "ros2 launch foxglove_bridge foxglove_bridge_launch.xml".to_string(),
+            description: Some("Bridge".to_string()),
+            setup: Some(vec!["/opt/ros/jazzy/setup.bash".to_string()]),
+        };
+
+        write_services(&path, &[(entry.clone(), false)]).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.ends_with(concat!(
+                "[[service]]\n",
+                "name = \"bridge\"\n",
+                "command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n",
+                "description = \"Bridge\"\n",
+                "setup = [\"/opt/ros/jazzy/setup.bash\"]\n",
+            )),
+            "{written}"
+        );
+        let workspace = Workspace::open(&path).unwrap();
+        assert_eq!(
+            vec![PathBuf::from("/opt/ros/jazzy/setup.bash")],
+            workspace.units()[1].setup
+        );
+
+        // Written again without one, the setup the file has stays; with
+        // another, that one takes its place.
+        let bare = Entry {
+            setup: None,
+            ..entry.clone()
+        };
+        write_services(&path, &[(bare, true)]).unwrap();
+        assert_eq!(written, std::fs::read_to_string(&path).unwrap());
+        let other = Entry {
+            setup: Some(vec!["/opt/ros/humble/setup.bash".to_string()]),
+            ..entry
+        };
+        write_services(&path, &[(other, true)]).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("setup = [\"/opt/ros/humble/setup.bash\"]\n")
+        );
+    }
+
+    #[test]
     fn a_service_that_is_written_again_keeps_what_else_the_file_says() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("rbm.toml");
@@ -591,6 +658,7 @@ mod tests {
             name: "bringup.service".to_string(),
             command: "ros2 launch bringup bringup.launch.py".to_string(),
             description: None,
+            setup: None,
         };
 
         // Declined: the file is left as it is.

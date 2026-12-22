@@ -316,6 +316,82 @@ fn a_short_form_of_a_command_completes_on_its_own() {
     assert_eq!("--dry-run", options);
 }
 
+/// A workspace as `rbm init` writes it beside a ROS installation: `demo` of
+/// its own under `install/`, once built, and `rclcpp` in the installation.
+fn beside_ros() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("create the fixture");
+    let ros = temp.path().join("ros");
+    let ws = temp.path().join("ws");
+    let index = "share/ament_index/resource_index/packages";
+    for directory in [
+        ros.join(index),
+        ws.join("install/demo").join(index),
+        ws.join("install/bin"),
+    ] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::write(ros.join(index).join("rclcpp"), "").unwrap();
+    fs::write(
+        ros.join("setup.bash"),
+        format!(
+            "export ROS_VERSION=2\nexport AMENT_PREFIX_PATH=\"{}\"\nexport PATH=\"{}:$PATH\"\n",
+            ros.display(),
+            ros.join("bin").display()
+        ),
+    )
+    .unwrap();
+    fs::write(ws.join("install/demo").join(index).join("demo"), "").unwrap();
+    fs::write(
+        ws.join("install/setup.bash"),
+        format!(
+            "export AMENT_PREFIX_PATH=\"{}:$AMENT_PREFIX_PATH\"\n",
+            ws.join("install/demo").display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        ws.join("rbm.toml"),
+        format!(
+            "[runtime]\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            ros.join("setup.bash").display()
+        ),
+    )
+    .unwrap();
+    (temp, ws)
+}
+
+#[test]
+fn add_offers_the_packages_of_the_workspace_and_with_ros_what_else_is_there() {
+    let (_temp, ws) = beside_ros();
+    let packages = |typed: &str| offered("bash", &ws, &["rbm", "add", "--ros", typed]);
+
+    // The packages of the workspace alone, and with `--ros` the rest after
+    // them; typed further, as any candidate is.
+    assert_eq!("demo", offered("bash", &ws, &["rbm", "add", ""]));
+    assert_eq!(concat!("demo", "\n", "rclcpp"), packages(""));
+    assert_eq!("rclcpp", packages("rc"));
+    // Without `--ros`, a package that came with ROS completes as nothing.
+    assert_eq!("", offered("bash", &ws, &["rbm", "add", "rc"]));
+
+    // zsh and fish are told where each one is from.
+    let ros = ws.parent().unwrap().join("ros").display().to_string();
+    assert_eq!(
+        ["demo\tthis workspace", &format!("rclcpp\tfrom {ros}")].join("\n"),
+        offered("zsh", &ws, &["rbm", "add", "--ros", ""])
+    );
+
+    // Never built: nothing of its own, so the options stand in, `--ros` among
+    // them; with it, what the installation has.
+    fs::remove_dir_all(ws.join("install")).unwrap();
+    let options = offered("bash", &ws, &["rbm", "add", ""]);
+    assert!(
+        options.lines().all(|option| option.starts_with('-')),
+        "{options}"
+    );
+    assert!(options.contains("--ros"), "{options}");
+    assert_eq!("rclcpp", packages(""));
+}
+
 #[test]
 fn options_are_offered_where_a_service_belongs_only_as_a_last_resort() {
     let fixture = fixture();

@@ -166,6 +166,8 @@ fn a_launch_file_is_named_by_itself_only_when_no_other_shares_the_name() {
     );
     assert!(package.is_under(root.path()));
     assert!(!package.is_under(Path::new("/opt/ros")));
+    // A prefix of its own under the workspace, as colcon installs a package.
+    assert_eq!(prefix, package.prefix());
 
     // The same name in two places: the path tells them apart.
     std::fs::write(share.join("launch/talker.launch.xml"), "").unwrap();
@@ -246,6 +248,8 @@ fn ros1_takes_launch_files_by_their_extension_and_executables_by_permission() {
             .ends_with("/launch/sub/other.launch")
     );
     assert!(package.is_under(&temp.path().join("ws")));
+    // A package of ROS 1 is its directory, so where it is, is what is above it.
+    assert_eq!(package.share, package.prefix().join("demo"));
 
     // Where catkin put it comes first, as `rosrun` looks there first.
     let found = executables(&setup, &package).unwrap();
@@ -284,4 +288,60 @@ fn the_generation_is_what_the_setup_scripts_say() {
         "{}",
         missing.message
     );
+}
+
+#[test]
+fn the_scripts_that_are_not_there_are_named_together() {
+    let temp = TempDir::new().unwrap();
+    let there = temp.path().join("setup.bash");
+    std::fs::write(&there, "true\n").unwrap();
+    let elsewhere = temp.path().join("install/setup.bash");
+    assert!(missing(&[]).is_empty());
+    assert!(missing(std::slice::from_ref(&there)).is_empty());
+    assert_eq!(
+        vec![elsewhere.display().to_string()],
+        missing(&[there, elsewhere.clone()])
+    );
+    assert_eq!(
+        format!(
+            "workspace setup script not found: {}. Is the workspace built? (run `colcon build`)",
+            elsewhere.display()
+        ),
+        not_found(&[elsewhere.display().to_string()])
+    );
+}
+
+#[test]
+fn the_last_prefix_of_the_path_is_looked_into_like_the_rest() {
+    let temp = TempDir::new().unwrap();
+    let index = |prefix: &Path, name: &str| {
+        let directory = prefix.join("share/ament_index/resource_index/packages");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(name), "").unwrap();
+    };
+    let overlay = temp.path().join("install/demo");
+    let ros = temp.path().join("ros");
+    index(&overlay, "demo");
+    index(&ros, "rclcpp");
+    // The same package under both: the first prefix has it, as an overlay
+    // comes before what it covers.
+    index(&ros, "demo");
+    let setup = temp.path().join("setup.bash");
+    std::fs::write(
+        &setup,
+        format!(
+            "export ROS_VERSION=2\nexport AMENT_PREFIX_PATH={}:{}\n",
+            overlay.display(),
+            ros.display()
+        ),
+    )
+    .unwrap();
+
+    let found = packages(&[setup]).unwrap();
+    let names: Vec<&str> = found.iter().map(|package| package.name.as_str()).collect();
+    // `printenv` ends the line after the ROS installation: that prefix is
+    // read like the others.
+    assert_eq!(vec!["demo", "rclcpp"], names);
+    assert_eq!(overlay.join("share/demo"), found[0].share);
+    assert_eq!(ros, found[1].prefix());
 }

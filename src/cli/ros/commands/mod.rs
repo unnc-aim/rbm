@@ -7,7 +7,7 @@
 //! `install`, `apply`, `update`, `uninstall` and `prune`. [`submodule`] is a
 //! command with subcommands of its own, one file each.
 
-mod add;
+pub(in crate::cli) mod add;
 mod init;
 mod lifecycle;
 mod list;
@@ -35,9 +35,17 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         Commands::Add {
             target,
             all_packages,
+            ros,
             update,
             ..
-        } => add::run(target.as_deref(), *all_packages, *update, options, shell),
+        } => add::run(
+            target.as_deref(),
+            *all_packages,
+            *ros,
+            *update,
+            options,
+            shell,
+        ),
         Commands::Set {
             domain_id,
             rmw,

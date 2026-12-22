@@ -140,6 +140,37 @@ fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     candidates
 }
 
+/// The packages `rbm add` offers: those of the workspace, and with `--ros` on
+/// the line what its setup scripts bring in from elsewhere, after them. Each
+/// with where it is.
+pub fn package_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(complete_packages)
+}
+
+fn complete_packages(_: &OsStr) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::add;
+    let words = line();
+    let Some(workspace) = selected(&words) else {
+        return Vec::new();
+    };
+    let ros = words.iter().any(|word| word == "--ros");
+    // Nothing is said of what went wrong: a completion offers candidates only.
+    let packages = add::found(&workspace, ros)
+        .map(|found| found.packages)
+        .unwrap_or_default();
+    packages
+        .into_iter()
+        .map(|package| {
+            let told = if package.is_under(&workspace.directory) {
+                "this workspace".to_string()
+            } else {
+                format!("from {}", package.prefix().display())
+            };
+            CompletionCandidate::new(package.name).help(Some(StyledStr::from(told)))
+        })
+        .collect()
+}
+
 /// Which file the command line being completed selects.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selection {
