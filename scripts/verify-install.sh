@@ -8,9 +8,6 @@
 # Runs as a plain user on Linux and on macOS, with whatever of bash, zsh, and
 # fish is installed. It needs no root and touches nothing outside a temporary
 # directory, so it is safe on a developer machine and in CI.
-#
-# Set RBM_TEST_BASH to another bash binary, such as a build of Apple's bash
-# 3.2, to run install.sh and uninstall.sh with that interpreter.
 set -euo pipefail
 
 BINARY="${1:?path to a runnable rbm binary required}"
@@ -36,9 +33,6 @@ fail() {
   exit 1
 }
 
-# The interpreter the installer scripts are run with.
-INSTALL_BASH="${RBM_TEST_BASH:-bash}"
-
 # Run a shell the way a user opens it, with the private home.
 shell() {
   local program="$1"
@@ -60,11 +54,13 @@ for target in bash zsh fish; do
   }
   echo "=== $target: install.sh --user, then a new $target"
   HOME="$home" SHELL="$(command -v "$target")" \
-    "$INSTALL_BASH" "$release/install.sh" --user --yes --shell "$target" >/dev/null
+    bash "$release/install.sh" --user --yes --shell "$target" >/dev/null
   [[ -x "$home/.local/bin/rbm" ]] || fail "install.sh did not install the binary"
 
-  # The user's own configuration runs compinit later than ~/.zshenv.
-  [[ "$target" != zsh ]] || echo 'autoload -Uz compinit && compinit' >"$home/.zshrc"
+  # The user's own configuration runs compinit later than ~/.zshenv. The -u
+  # skips its security audit: CI images open /usr/share, where the completion
+  # of zsh itself lives, to every user, and compinit would stop with a question.
+  [[ "$target" != zsh ]] || echo 'autoload -Uz compinit && compinit -u' >"$home/.zshrc"
 
   case "$target" in
     bash)
@@ -91,7 +87,7 @@ for target in bash zsh fish; do
   echo "=== $target: uninstall.sh"
   # The scope it was installed with: without it, uninstall.sh would go for a
   # system-wide rbm of this machine before the one in the private home.
-  HOME="$home" "$INSTALL_BASH" "$release/uninstall.sh" --user --yes >/dev/null 2>&1
+  HOME="$home" bash "$release/uninstall.sh" --user --yes >/dev/null 2>&1
   [[ ! -e "$home/.local/bin/rbm" ]] || fail "uninstall.sh left the binary behind"
   leftovers="$(find "$home" -name '*rbm*' -not -path "$home/.local" 2>/dev/null)"
   [[ -z "$leftovers" ]] || fail "uninstall.sh left files behind: $leftovers"

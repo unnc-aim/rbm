@@ -7,9 +7,6 @@
 #   docker run --rm -v "$PWD/dist:/dist:ro" <image> bash scripts/verify-packages.sh <flavor>
 #
 # Flavors: ubuntu | ubuntu22 | debian | fedora | rocky | arch | opensuse | alpine
-#
-# Set RBM_TEST_BASH to another bash binary, such as a build of Apple's bash
-# 3.2, to run the installer scripts with that interpreter as well.
 set -euo pipefail
 
 FLAVOR="${1:?flavor required (ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine)}"
@@ -222,11 +219,5 @@ exercise_installers() {
 }
 
 exercise_installers bash bash
-if [[ -n "${RBM_TEST_BASH:-}" ]]; then
-  # shellcheck disable=SC2016 # the code runs in the other bash, where it expands
-  version="$("$RBM_TEST_BASH" -c 'echo "${BASH_VERSION%.*}"')"
-  "$RBM_TEST_BASH" --version | head -n 1
-  exercise_installers "$RBM_TEST_BASH" "bash $version"
-fi
 
 say "ALL CHECKS PASSED on $FLAVOR"

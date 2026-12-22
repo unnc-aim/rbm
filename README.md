@@ -510,8 +510,7 @@ machine: bash always, and zsh and fish when they are installed.
 `scripts/verify-install.sh <binary>` installs a build into a temporary home as a
 plain user, checks that a new shell finds `rbm` and completes with it, and
 uninstalls again. It runs on Linux and macOS and touches nothing outside the
-temporary directory. Set `RBM_TEST_BASH` to run the installers with another
-bash, such as a build of Apple's bash 3.2.
+temporary directory.
 
 ### Layout
 

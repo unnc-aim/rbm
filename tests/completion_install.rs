@@ -578,6 +578,10 @@ out=$1
 directory=$2
 shift 2
 export RBM_OUT=$out
+# Ubuntu's /etc/zsh/zshrc runs compinit of its own before ~/.zshrc, and stops
+# with a question where zsh's directories look insecure, as on a CI image: the
+# compinit typed below is enough.
+export skip_global_compinit=1
 zpty z zsh -i
 # What a user's ~/.zshrc does before completion works, and a key that hands
 # the line being edited to this script instead of running it.

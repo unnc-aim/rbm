@@ -72,6 +72,10 @@ press() {
     cd "$directory"
     # systemd need not run here: a stand-in for systemctl answers every query
     # with nothing, so each service is reported as missing, by name.
+    # Ubuntu's /etc/zsh/zshrc runs compinit of its own, before ~/.zshrc, and
+    # stops with a question where zsh's directories look insecure, as on a CI
+    # image: the ~/.zshrc of the home is what is checked.
+    [[ "$shell" != zsh ]] || export skip_global_compinit=1
     env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
       HOME="$HOME" PATH="$PATH" TERM=xterm RBM_SYSTEMCTL="$true_program" \
       python3 "$HERE/press.py" "$shell" "$keys" || echo "press.py exited with status $?"

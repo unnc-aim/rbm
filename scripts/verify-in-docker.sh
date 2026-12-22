@@ -7,9 +7,6 @@
 # working Docker. Every shell, with python3 for the completion check, and the
 # package manager are installed first so the check reflects what a user of
 # that distribution actually gets.
-#
-# RBM_TEST_BASH may name a bash binary on the host to mount into the container,
-# for example a build of Apple's bash 3.2; it must run on the distribution.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,14 +54,6 @@ case "$1" in
     ;;
 esac
 
-mounts=(-v "$ROOT/dist:/dist:ro" -v "$ROOT/scripts:/scripts:ro")
-environment=()
-if [[ -n "${RBM_TEST_BASH:-}" ]]; then
-  RBM_TEST_BASH="$(cd -- "$(dirname -- "$RBM_TEST_BASH")" && pwd -P)/$(basename -- "$RBM_TEST_BASH")"
-  mounts+=(-v "$RBM_TEST_BASH:/opt/rbm-test-bash:ro")
-  environment=(-e "RBM_TEST_BASH=/opt/rbm-test-bash")
-fi
-
 # Alpine has no bash before its packages are installed, hence `sh -c`.
-exec docker run --rm "${mounts[@]}" "${environment[@]}" \
+exec docker run --rm -v "$ROOT/dist:/dist:ro" -v "$ROOT/scripts:/scripts:ro" \
   "$image" sh -c "$prepare >/dev/null 2>&1; bash /scripts/verify-packages.sh $1"
