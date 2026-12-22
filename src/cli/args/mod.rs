@@ -333,8 +333,8 @@ pub enum Commands {
         #[arg(long, display_order = OWN)]
         all_packages: bool,
         /// Also offer the packages from outside the workspace, after its own
-        #[arg(long, display_order = OWN + 1)]
-        ros: bool,
+        #[arg(short, long, display_order = OWN + 1)]
+        external: bool,
         /// Run `rbm update` afterwards
         #[arg(short, long, display_order = OWN + 2)]
         update: bool,

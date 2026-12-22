@@ -361,34 +361,39 @@ fn beside_ros() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
-fn add_offers_the_packages_of_the_workspace_and_with_ros_what_else_is_there() {
+fn add_offers_the_packages_of_the_workspace_and_with_external_what_else_is_there() {
     let (_temp, ws) = beside_ros();
-    let packages = |typed: &str| offered("bash", &ws, &["rbm", "add", "--ros", typed]);
+    let packages = |typed: &str| offered("bash", &ws, &["rbm", "add", "--external", typed]);
 
-    // The packages of the workspace alone, and with `--ros` the rest after
+    // The packages of the workspace alone, and with `--external` the rest after
     // them; typed further, as any candidate is.
     assert_eq!("demo", offered("bash", &ws, &["rbm", "add", ""]));
     assert_eq!(concat!("demo", "\n", "rclcpp"), packages(""));
     assert_eq!("rclcpp", packages("rc"));
-    // Without `--ros`, a package that came with ROS completes as nothing.
+    // Without `--external`, a package that came with ROS completes as nothing.
     assert_eq!("", offered("bash", &ws, &["rbm", "add", "rc"]));
+    // `-e` is the same on the line.
+    assert_eq!(
+        concat!("demo", "\n", "rclcpp"),
+        offered("bash", &ws, &["rbm", "add", "-e", ""])
+    );
 
     // zsh and fish are told where each one is from.
     let ros = ws.parent().unwrap().join("ros").display().to_string();
     assert_eq!(
         ["demo\tthis workspace", &format!("rclcpp\tfrom {ros}")].join("\n"),
-        offered("zsh", &ws, &["rbm", "add", "--ros", ""])
+        offered("zsh", &ws, &["rbm", "add", "--external", ""])
     );
 
-    // Never built: nothing of its own, so the options stand in, `--ros` among
-    // them; with it, what the installation has.
+    // Never built: nothing of its own, so the options stand in, `--external`
+    // among them; with it, what the installation has.
     fs::remove_dir_all(ws.join("install")).unwrap();
     let options = offered("bash", &ws, &["rbm", "add", ""]);
     assert!(
         options.lines().all(|option| option.starts_with('-')),
         "{options}"
     );
-    assert!(options.contains("--ros"), "{options}");
+    assert!(options.contains("--external"), "{options}");
     assert_eq!("rclcpp", packages(""));
 }
 

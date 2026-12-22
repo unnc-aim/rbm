@@ -2,10 +2,10 @@
 //! its `rbm.toml`.
 //!
 //! The packages of the workspace are looked into through the ROS 2 command
-//! line, after the setup scripts of the file were sourced. With `--ros`, what
-//! those bring in from outside the workspace follows after them, the packages
-//! that came with ROS above all. A setup script that is not there, as in a
-//! workspace that was never built, is looked past. For each package the
+//! line, after the setup scripts of the file were sourced. With `--external`,
+//! what those bring in from outside the workspace follows after them, the
+//! packages that came with ROS above all. A setup script that is not there, as
+//! in a workspace that was never built, is looked past. For each package the
 //! person at the terminal says how to run it, with what arguments, and under
 //! what name; the result is appended to the file, around whatever comments
 //! and services are already there.
@@ -32,11 +32,11 @@ pub(in crate::cli) struct Found {
     pub missing: Vec<String>,
 }
 
-/// The packages of the workspace, and with `ros` what its setup scripts
+/// The packages of the workspace, and with `external` what its setup scripts
 /// bring in from elsewhere, after them. A script that is not there, as in a
 /// workspace that was never built, is looked past; only when there is none
 /// at all is nothing to be found.
-pub(in crate::cli) fn found(workspace: &Workspace, ros: bool) -> CliResult<Found> {
+pub(in crate::cli) fn found(workspace: &Workspace, external: bool) -> CliResult<Found> {
     let setup = workspace.setup();
     let present: Vec<PathBuf> = setup
         .iter()
@@ -52,7 +52,7 @@ pub(in crate::cli) fn found(workspace: &Workspace, ros: bool) -> CliResult<Found
         .into_iter()
         .partition(|package| package.is_under(&workspace.directory));
     let mut packages = own;
-    if ros {
+    if external {
         packages.extend(elsewhere);
     }
     Ok(Found {
@@ -80,7 +80,7 @@ struct Planned {
 pub fn run(
     target: Option<&str>,
     all_packages: bool,
-    ros: bool,
+    external: bool,
     update: bool,
     options: &Options,
     shell: &Shell,
@@ -101,7 +101,7 @@ pub fn run(
         "Discovering",
         format!("the packages of {}", workspace.directory.display()),
     );
-    let found = found(&workspace, ros)?;
+    let found = found(&workspace, external)?;
     for script in &found.missing {
         shell.warning(format!(
             "setup script not found: {script}; looking into the rest without it"
@@ -109,7 +109,7 @@ pub fn run(
     }
     let setup = &found.present;
 
-    let targets = targets(shell, &workspace, &found, target, all_packages, ros)?;
+    let targets = targets(shell, &workspace, &found, target, all_packages, external)?;
     let mut planned = Vec::new();
     // What to do about a name that is taken: the first answer holds.
     let mut taken: Option<bool> = None;
@@ -292,7 +292,7 @@ fn targets(
     found: &Found,
     target: Option<&str>,
     all_packages: bool,
-    ros: bool,
+    external: bool,
 ) -> CliResult<Vec<Package>> {
     let packages = &found.packages;
     if let Some(target) = target {
@@ -304,10 +304,10 @@ fn targets(
             Some(package) => Ok(vec![package.clone()]),
             None => Err(CliError::with_help(
                 format!("package '{target}' is not installed in this workspace"),
-                if ros {
+                if external {
                     "build the workspace first (`colcon build`)".to_string()
                 } else {
-                    "for a package that came with ROS, rerun with `--ros`".to_string()
+                    "for a package from outside the workspace, rerun with `--external`".to_string()
                 },
             )),
         };
@@ -316,10 +316,10 @@ fn targets(
         return Ok(packages.to_vec());
     }
     if packages.is_empty() {
-        if ros {
+        if external {
             shell.note("no package was found through the setup scripts of this file");
         } else {
-            shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--ros` for the packages that came with ROS");
+            shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace");
         }
         return Ok(Vec::new());
     }

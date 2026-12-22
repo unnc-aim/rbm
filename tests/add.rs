@@ -389,7 +389,7 @@ fn a_package_outside_the_workspace_is_refused() {
         "{text}"
     );
     assert!(
-        text.contains("help: for a package that came with ROS, rerun with `--ros`"),
+        text.contains("help: for a package from outside the workspace, rerun with `--external`"),
         "{text}"
     );
     // There is nothing for `--force` or `--dry-run` to answer here: the
@@ -405,7 +405,7 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
 
     // The setup script of the workspace is not there: that is said, and what
     // the one of the installation brings in is still looked into. Without
-    // `--ros` none of it is the workspace's own, and the way to it is said.
+    // `--external` none of it is the workspace's own, and the way to it is said.
     let output = support::rbm_run(&ws, &["add"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stderr(&output);
@@ -418,7 +418,7 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
     );
     assert!(
         text.contains(
-            "no package of this workspace is installed; build it first (`colcon build`), or pass `--ros` for the packages that came with ROS"
+            "no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace"
         ),
         "{text}"
     );
@@ -432,11 +432,11 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
         "{text}"
     );
     assert!(
-        text.contains("help: for a package that came with ROS, rerun with `--ros`"),
+        text.contains("help: for a package from outside the workspace, rerun with `--external`"),
         "{text}"
     );
-    // With `--ros` everything was searched: what is left is to build.
-    let output = support::rbm_run(&ws, &["add", "--ros", "demo"]);
+    // With `--external` everything was searched: what is left is to build.
+    let output = support::rbm_run(&ws, &["add", "--external", "demo"]);
     assert_eq!(Some(101), output.status.code());
     assert!(
         stderr(&output).contains("help: build the workspace first (`colcon build`)"),
@@ -452,19 +452,19 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
 }
 
 #[test]
-fn with_ros_a_package_that_came_with_ros_is_added_with_a_setup_of_its_own() {
+fn with_external_a_package_from_outside_is_added_with_a_setup_of_its_own() {
     if which("script").is_none() {
         eprintln!("skipped: script is not installed");
         return;
     }
     let (_temp, ws, log) = beside_ros(false);
     // Run its launch file, which takes no argument; then take every name,
-    // and write.
+    // and write. `-e` is `--external` in short.
     let keys = [ENTER, ENTER, ENTER, ENTER].concat();
     let shown = on_a_terminal(
         &ws,
         &[],
-        &["add", "--ros", "foxglove_bridge"],
+        &["add", "-e", "foxglove_bridge"],
         Some("choose how to run it"),
         &keys,
     );
@@ -523,14 +523,14 @@ fn with_ros_a_package_that_came_with_ros_is_added_with_a_setup_of_its_own() {
 }
 
 #[test]
-fn the_packages_of_the_workspace_are_offered_first_and_ros_after_them() {
+fn the_packages_of_the_workspace_are_offered_first_and_what_is_outside_after_them() {
     if which("script").is_none() {
         eprintln!("skipped: script is not installed");
         return;
     }
     let (_temp, ws, _log) = beside_ros(true);
 
-    // Without `--ros`, a package that came with ROS is not in the list.
+    // Without `--external`, a package that came with ROS is not in the list.
     let shown = on_a_terminal(&ws, &[], &["add"], Some("Packages to add"), ENTER);
     assert!(
         shown.contains("demo") && shown.contains("toolbox"),
@@ -545,7 +545,13 @@ fn the_packages_of_the_workspace_are_offered_first_and_ros_after_them() {
         .copied()
         .chain([SPACE, ENTER, ENTER, ENTER, ENTER, ENTER].concat())
         .collect::<Vec<u8>>();
-    let shown = on_a_terminal(&ws, &[], &["add", "--ros"], Some("Packages to add"), &keys);
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "--external"],
+        Some("Packages to add"),
+        &keys,
+    );
     let toolbox = shown.find("toolbox").expect("toolbox is offered");
     let bridge = shown.find("foxglove_bridge").expect("ROS is offered");
     assert!(toolbox < bridge, "{shown:?}");

@@ -285,7 +285,7 @@ fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) 
 # 1) each [[service]] becomes <name>.service, and needs only name and command.
 #    Tip: instead of writing services by hand, run `rbm add` to look into the
 #    packages of the workspace: launch files, executables and their arguments.
-#    `rbm add --ros` offers a package that came with ROS too.
+#    `rbm add --external` offers a package from outside the workspace too.
 # 2) a service can list `requires`, the services of this file that must be up
 #    first. Example: if A requires B, unit A gets Requires=B and After=B.
 # 3) a service can list `options`, raw lines for the [Service] section, as

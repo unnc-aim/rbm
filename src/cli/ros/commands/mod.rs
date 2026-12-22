@@ -35,13 +35,13 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         Commands::Add {
             target,
             all_packages,
-            ros,
+            external,
             update,
             ..
         } => add::run(
             target.as_deref(),
             *all_packages,
-            *ros,
+            *external,
             *update,
             options,
             shell,
