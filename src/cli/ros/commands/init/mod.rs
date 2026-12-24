@@ -370,8 +370,8 @@ wanted_by = "multi-user.target"
 # What every service takes, unless one of them says otherwise: the restart
 # policy, the source scripts and the variables. Without `user`, the
 # services run as whoever deploys this file, with that user's group and home;
-# without `shell`, with the login shell of that user when it is Bash or Zsh,
-# and bash.
+# without `shell`, with the login shell of that user when that is Bash, Zsh,
+# a POSIX shell or Fish, and with `/bin/bash` when it is not.
 [default]
 restart = "on-failure"
 restart_sec = 3
@@ -498,9 +498,10 @@ fn without_notes(machine: &Machine) -> String {
 # submodules = ["perception", "src/driver_ws"]
 
 # How the services run, unless one of them says otherwise: without `user` and
-# `shell`, the services run as whoever deploys this file, in that user's group,
-# home and login shell (Bash or Zsh; bash otherwise). A service sets user,
-# group, home, source_scripts, restart, restart_sec or environment of its own.
+# `shell`, the services run as whoever deploys this file, in that user's group
+# and home, with that login shell when it is Bash, Zsh, a POSIX shell or Fish
+# and with `/bin/bash` when it is not. A service sets user, group, home,
+# source_scripts, restart, restart_sec or environment of its own.
 [default]
 restart = "on-failure"
 restart_sec = 3

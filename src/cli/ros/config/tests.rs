@@ -107,7 +107,7 @@ fn an_account_comes_from_the_service_from_the_default_or_from_whoever_runs_rbm()
     let units = Workspace::open(&path).unwrap().units();
 
     // Nothing named: whoever runs rbm, in their primary group, in their home,
-    // with their login shell when a unit can run its line with it.
+    // with their login shell when the line of a unit can be written for it.
     let who = invoking();
     let group = |user: &uzers::User| {
         uzers::get_group_by_gid(user.primary_group_id())
@@ -120,21 +120,17 @@ fn an_account_comes_from_the_service_from_the_default_or_from_whoever_runs_rbm()
         units[0].home,
         "the home of the password database, which systemd can read too"
     );
-    let shell = |user: &uzers::User| {
-        if runs_a_unit(Path::new(user.shell())) {
-            PathBuf::from(user.shell())
-        } else {
-            PathBuf::from(BASH)
-        }
-    };
-    assert_eq!(shell(&who), units[0].shell);
+    assert_eq!(shell_of(Some(PathBuf::from(who.shell()))), units[0].shell);
 
     // A named account brings its group and its shell, and the home named.
     let root_user = uzers::get_user_by_name("root").expect("root is on every machine");
     assert_eq!("root", units[1].user);
     assert_eq!(group(&root_user), units[1].group);
     assert_eq!(Some(PathBuf::from("/elsewhere")), units[1].home);
-    assert_eq!(shell(&root_user), units[1].shell);
+    assert_eq!(
+        shell_of(Some(PathBuf::from(root_user.shell()))),
+        units[1].shell
+    );
 
     // One without a record on this machine brings nothing, and loses nothing.
     assert_eq!("no-such-user-rbm", units[2].user);
@@ -148,6 +144,45 @@ fn an_account_comes_from_the_service_from_the_default_or_from_whoever_runs_rbm()
     assert_eq!(who.name().to_string_lossy(), units[3].user);
     assert_eq!(Some("staff".to_string()), units[3].group);
     assert_eq!(Some(PathBuf::from(who.home_dir())), units[3].home);
+}
+
+#[test]
+fn a_login_shell_is_taken_when_the_line_of_a_unit_can_be_written_for_it() {
+    // By the name of its file, wherever it is.
+    for (login, expected) in [
+        ("/bin/bash", Dialect::Source),
+        ("/usr/bin/zsh", Dialect::Source),
+        ("/bin/sh", Dialect::Dot),
+        ("/usr/bin/dash", Dialect::Dot),
+        ("/bin/ash", Dialect::Dot),
+        ("/usr/bin/fish", Dialect::Fish),
+    ] {
+        assert_eq!(Some(expected), dialect_of(Path::new(login)), "{login}");
+        assert_eq!(
+            PathBuf::from(login),
+            shell_of(Some(PathBuf::from(login))),
+            "{login}"
+        );
+    }
+
+    // No shell at all, or one of another family: bash stands in.
+    for login in [
+        "/usr/sbin/nologin",
+        "/bin/false",
+        "/bin/sync",
+        "/bin/tcsh",
+        "/bin/csh",
+        "/opt/ros/setup.bash",
+        "",
+    ] {
+        assert_eq!(None, dialect_of(Path::new(login)), "{login}");
+        assert_eq!(
+            PathBuf::from(BASH),
+            shell_of(Some(PathBuf::from(login))),
+            "{login}"
+        );
+    }
+    assert_eq!(PathBuf::from(BASH), shell_of(None));
 }
 
 #[test]

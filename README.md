@@ -585,16 +585,16 @@ filled in, with two demo nodes more.
 The defaults of every service. Apart from `shell`, every key can be set on one
 service alone.
 
-| Key               | Default           | What it says                                                                                                                             |
-| ----------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `user`            | whoever runs rbm  | The account the services run as: the user who asked for root when `sudo` runs it                                                         |
-| `group`           | of `user`         | The group the services run as: the primary group of the account                                                                          |
-| `home`            | of `user`         | Its `HOME`: the home directory of the account                                                                                            |
-| `shell`           | of `user`         | The shell that sources `source_scripts` and runs `command`: the login shell of `user` when it is Bash or Zsh, and `/bin/bash` otherwise  |
-| `restart`         | `on-failure`      | `Restart=` of the units                                                                                                                  |
-| `restart_sec`     | `3`               | `RestartSec=` of the units                                                                                                               |
-| `source_scripts`  | `[]`              | Scripts a shell sources before it runs a command. Relative to the directory of the `rbm.toml`                                            |
-| `environment`     | `{}`              | Variables for every service, as `{ KEY = "value" }`                                                                                      |
+| Key               | Default           | What it says                                                                                                                                                            |
+| ----------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user`            | whoever runs rbm  | The account the services run as: the user who asked for root when `sudo` runs it                                                                                        |
+| `group`           | of `user`         | The group the services run as: the primary group of the account                                                                                                         |
+| `home`            | of `user`         | Its `HOME`: the home directory of the account                                                                                                                           |
+| `shell`           | of `user`         | The shell that sources `source_scripts` and runs `command`: the login shell of `user` when it is Bash, Zsh, a POSIX shell such as `sh`, or Fish; `/bin/bash` otherwise  |
+| `restart`         | `on-failure`      | `Restart=` of the units                                                                                                                                                 |
+| `restart_sec`     | `3`               | `RestartSec=` of the units                                                                                                                                              |
+| `source_scripts`  | `[]`              | Scripts a shell sources before it runs a command. Relative to the directory of the `rbm.toml`                                                                           |
+| `environment`     | `{}`              | Variables for every service, as `{ KEY = "value" }`                                                                                                                     |
 
 A variable is a string, an integer or a boolean. A service adds its own with
 `environment = { KEY = "value" }`, on top of these or in place of their values.
@@ -603,11 +603,15 @@ TOML keeps an inline table on one line; a long one can be written as a
 
 Without `user`, the services run as whoever runs `rbm`, also when `rbm` asks
 for root itself, and take the group and the home of that user: a file that
-names no account works for whoever deploys it. The line a unit runs is
-written in Bash, which is why the login shell of an account is taken only
-when it is Bash or Zsh: `root`, whose shell is often `nologin`, `sh` where it
-is Dash, and Fish all get `/bin/bash`. A relative path in `source_scripts`
-starts at the directory of the `rbm.toml`.
+names no account works for whoever deploys it. The line a unit runs is written
+in the dialect of `shell`: `source` for Bash, Zsh and Fish, `.` for the POSIX
+shells. That is why the login shell of an account is taken only when it is one
+of those: `root`, whose shell is often `nologin`, and an account with a C shell
+or no shell at all get `/bin/bash`. Whichever shell it is, the command itself
+always runs in Bash. The source scripts are read by the shell itself, so each
+has to be written in its dialect, as `setup.bash` is for Bash, `setup.sh` for
+`sh` and `setup.fish` for Fish, the way ROS 2 ships them. A relative path in
+`source_scripts` starts at the directory of the `rbm.toml`.
 
 ### `submodules` — the workspaces below
 
@@ -777,6 +781,11 @@ edited by hand. The login shell sources the scripts and hands the last word
 to a shell of its own, so a command runs as the line that was typed:
 `ROS_DOMAIN_ID=1 ros2 …`, `cd log && …`, a pipe. One that is a single program
 takes the place of both shells and becomes the main process of the unit.
+
+The line is written in the dialect of `shell`: `source` as above for Bash and
+Zsh, `.` for a POSIX shell such as `sh`. Fish has no parameter to hand the
+command on with, so its unit carries the command inside the line, in single
+quotes: `ExecStart=fish -lc "source \"<source script>\" && exec bash -c '<command>'"`.
 
 ## File tracking and safety
 

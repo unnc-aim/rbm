@@ -36,7 +36,8 @@ pub const FILE_NAME: &str = "rbm.toml";
 pub const SYSTEM_FILE: &str = "/etc/rbm/rbm.toml";
 /// Where systemd keeps units, unless a file names another directory.
 pub const DEFAULT_UNIT_DIR: &str = "/etc/systemd/system";
-/// The shell a service runs with when its account says nothing usable.
+/// The shell a service runs with when its account says nothing usable, or
+/// says `nologin`.
 pub(crate) const BASH: &str = "/bin/bash";
 /// The unit type every service becomes.
 const SUFFIX: &str = ".service";
@@ -582,10 +583,9 @@ impl Workspace {
                 .clone()
                 .or_else(|| defaults.home.clone())
                 .or_else(|| account.as_ref().map(|user| PathBuf::from(user.home_dir()))),
-            shell: defaults
-                .shell
-                .clone()
-                .unwrap_or_else(|| shell_of(account.as_ref())),
+            shell: defaults.shell.clone().unwrap_or_else(|| {
+                shell_of(account.as_ref().map(|user| PathBuf::from(user.shell())))
+            }),
             source_scripts: service
                 .source_scripts
                 .as_deref()
@@ -815,23 +815,35 @@ fn group_of(user: &uzers::User) -> Option<String> {
 }
 
 /// The shell that runs the command of a service when neither it nor
-/// `[default]` names one: the login shell of its account when that is a shell
-/// a unit can run its line with, and bash otherwise.
-fn shell_of(account: Option<&uzers::User>) -> PathBuf {
-    account
-        .map(|user| PathBuf::from(user.shell()))
-        .filter(|shell| runs_a_unit(shell))
+/// `[default]` names one: the login shell of its account when the line of a
+/// unit can be written for it, and bash otherwise.
+fn shell_of(login: Option<PathBuf>) -> PathBuf {
+    login
+        .filter(|shell| dialect_of(shell).is_some())
         .unwrap_or_else(|| PathBuf::from(BASH))
 }
 
-/// Whether `shell` reads the line a unit runs, by the name of its file: Bash
-/// and Zsh do. Others do not, as Dash has no `source` and Fish no `$1`; and a
-/// login shell can be no shell at all, as `nologin` is.
-pub(crate) fn runs_a_unit(shell: &Path) -> bool {
-    matches!(
-        shell.file_name().and_then(|name| name.to_str()),
-        Some("bash" | "zsh")
-    )
+/// How a shell reads the line a unit runs, by the name of its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    /// Bash and Zsh, which read `source`.
+    Source,
+    /// The POSIX shells, Dash as `/bin/sh` among them, which read `.` only.
+    Dot,
+    /// Fish: `source` too, and no parameter to hand a command on with.
+    Fish,
+}
+
+/// The dialect of a shell, by the name of its file; `None` for a shell the
+/// line cannot be written for, as a C shell is, or for no shell at all, as
+/// `nologin` is.
+pub(crate) fn dialect_of(shell: &Path) -> Option<Dialect> {
+    match shell.file_name().and_then(|name| name.to_str())? {
+        "bash" | "zsh" => Some(Dialect::Source),
+        "sh" | "dash" | "ash" | "ksh" | "ksh93" | "mksh" | "posh" | "yash" => Some(Dialect::Dot),
+        "fish" => Some(Dialect::Fish),
+        _ => None,
+    }
 }
 
 /// A workspace, the submodules it registers and the files above it.
