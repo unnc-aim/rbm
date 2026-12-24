@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::args::Options;
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::ros::colcon::sources::package_name;
 use crate::cli::ros::config::edit::{self, Entry};
 use crate::cli::ros::config::{Workspace, is_unit_name};
 use crate::cli::ros::inspect::distro::Generation;
@@ -440,13 +441,6 @@ fn package_at(workspace: &Workspace, found: &Found, path: &Path) -> CliResult<Pa
         "could not find the package of '{}': it is not installed in this workspace",
         path.display()
     )))
-}
-
-/// The name inside a `package.xml`, wherever in the file it is written.
-fn package_name(text: &str) -> Option<String> {
-    let start = text.find("<name>")? + "<name>".len();
-    let end = start + text[start..].find("</name>")?;
-    Some(text[start..end].trim().to_string())
 }
 
 /// `~/` as the home directory.

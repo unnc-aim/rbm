@@ -17,7 +17,7 @@ regenerating any file.
 ## Highlights
 
 - **One file, many services** — a `[[service]]` table each, with dependencies, settings for the `[Service]` section and a user of its own, all declarative.
-- **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services.
+- **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `build` builds the package a service runs, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services.
 - **Reconcile, don't replace** — `update` stops what it deployed before, removes what the file no longer has and starts the rest; a unit edited by hand is shown as a diff before it is replaced.
 - **Multi-project friendly** — one `rbm.toml` per workspace, and `submodules` let one command cover a workspace and those below it.
 - **Safe by default** — a checksum in every unit, `--dry-run` on the commands that deploy, and under `sudo` only a file of root, or of the user who ran `sudo`, is run.
@@ -36,6 +36,7 @@ regenerating any file.
    - [Scoping: the nearest `rbm.toml`](#scoping-the-nearest-rbmtoml)
    - [Submodules](#submodules)
 - [Adding services interactively (`rbm add`)](#adding-services-interactively-rbm-add)
+- [Building (`rbm build`)](#building-rbm-build)
 - [ROS DDS environment (`rbm set`)](#ros-dds-environment-rbm-set)
 - [Init](#init)
 - [TOML reference](#toml-reference)
@@ -65,6 +66,7 @@ sudo rbm apply
 # 5. live happily ever after
 rbm status            # how is everything doing?
 rbm logs              # follow the journal of the services
+rbm build demo-talker # changed a package? build the one a service runs
 ```
 
 <img src="docs/screenshots/status.png" width="1083" alt="rbm status lists the six services of the example configuration with their state: three active, one failed, one that starts only when named, and one that is not installed yet">
@@ -168,6 +170,7 @@ commands run as anyone.
 | ------------------------------ | ----------- | ----------------------------------------------------------------------------------------- |
 | `rbm init`                     |             | Writes `rbm.toml` for a workspace                                                         |
 | `rbm add [TARGET]`             |             | Adds services by looking into the packages of the workspace                               |
+| `rbm build [SERVICE…] [-- …]`  |             | Runs `colcon build` for the packages the services run, where they run                     |
 | `sudo rbm install`             | `i`         | Writes the unit files; nothing is started                                                 |
 | `sudo rbm apply`               |             | Writes the unit files, starts the services, enables them on boot                          |
 | `sudo rbm update`              |             | Stops what it deployed before, removes what the file no longer has, applies               |
@@ -202,13 +205,13 @@ arrow keys, or by typing, and cancelled with Esc or Ctrl+C: with it the
 command, and nothing is done. Each help page lists only what its command
 takes:
 
-| Option                     | Commands                                                                                        | What it does                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `-c`, `--user`, `--global` | Every command but `set`                                                                         | Which `rbm.toml` is worked on                                                         |
-| `-a`, `--all`              | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                            | Include the services kept out of the group by `start = "manual"` or `stop = "manual"` |
-| `-f`, `--force`            | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`, `submodule add` and `remove` | Take yes for every question                                                           |
-| `-d`, `--dry-run`          | The same, and `start` with its kind                                                             | List what would be done without changing anything                                     |
-| `--color`, `-v`, `-q`      | Every command                                                                                   | As in Cargo: coloring, diagnostic details, no status lines                            |
+| Option                      | Commands                                                                                         | What it does                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `-c`, `--user`, `--global`  | Every command but `set`                                                                          | Which `rbm.toml` is worked on                                                          |
+| `-a`, `--all`               | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                             | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
+| `-f`, `--force`             | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`, `submodule add` and `remove`  | Take yes for every question                                                            |
+| `-d`, `--dry-run`           | The same, `start` with its kind, and `build`                                                     | List what would be done without changing anything                                      |
+| `--color`, `-v`, `-q`       | Every command                                                                                    | As in Cargo: coloring, diagnostic details, no status lines                             |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule
 status` only looks. What is left is each command's own: `--minimal` for
@@ -216,7 +219,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 `--machine` for `list`, `--all-packages`, `--external` (`-e`) and `-u` for
 `add`. `rbm submodule` takes the file options before or after its subcommand.
 
-**Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `submodule` · `set`
+**Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set`
 
 ### Action reference
 
@@ -231,6 +234,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 - **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. Reading the journal of the machine needs root or a group such as `systemd-journal`.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its setup scripts bring in from outside. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
+- **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — Writes the ROS DDS variables into the startup files of the shells, and manages the shell completion. See [ROS DDS environment](#ros-dds-environment-rbm-set).
 
@@ -244,7 +248,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
 `rbm status --long` and `rbm logs` run `systemctl` and `journalctl` as they
-are, and exit with their status.
+are, and exit with their status; `rbm build` does the same with `colcon`.
 
 The columns of `rbm status` are as wide as their widest cell. In a terminal
 narrower than the table, the columns on the right are cut short with `...`, the
@@ -261,6 +265,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the setup scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
+- `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
 - Where a command has subcommands, its options stand beside them, as Cargo lists them: `rbm set <Tab>` gives `completion` and every option of `set`.
 
@@ -399,6 +404,45 @@ command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765"
 description = "foxglove_bridge"
 setup = ["/opt/ros/jazzy/setup.bash"]
 ```
+
+## Building (`rbm build`)
+
+`colcon build` builds a whole workspace, and takes a package by its name in
+the directory of the workspace. What is usually wanted is one package: the one
+a service runs. `rbm build` finds it from the service's command and builds it
+where the service runs.
+
+```bash
+rbm build                           # every package, of this workspace and of those it registers
+rbm build demo-talker               # the package the service runs, with --packages-select
+rbm build soem-bringup chassis      # as many as named, one build per directory
+rbm build chassis -- --symlink-install   # what follows `--` goes to colcon as it is
+rbm build --dry-run chassis         # lists the commands and builds nothing
+```
+
+A service is named as everywhere else, by its unit or without the suffix, and
+Tab completes the names. The package is read from the command, as `ros2 launch
+PKG …`, `ros2 run PKG …`, `rosrun PKG …` and `roslaunch PKG …` name it, and
+must be in the sources of the workspace; a service that runs a package which
+came with ROS, as `foxglove_bridge`, has nothing to build here and is refused
+by name, where colcon would only warn that it knows nothing of the package.
+The build runs in the directory of the service, its `dir` or else the
+directory of the `rbm.toml`; services that share a directory share a build.
+Everything is settled before anything runs.
+
+The build runs in the environment of this shell, with the setup scripts of
+the workspace sourced first, as a service sources them, except for those
+inside the workspace: those are what the build is about to make. A script from
+outside that is not there is warned of and left out. What colcon prints is
+shown as it comes, and its exit status is rbm's: a build that fails stops
+there. `--packages-select` after `--` is refused beside named services, since
+colcon takes the last one it is given and the services would be left out.
+
+Without a service, every workspace of the tree is built whole: this one first,
+then the ones it registers. After the `--`, Tab offers the options of
+`colcon build` that rbm knows, each with what it does, and what takes packages
+offers the packages of the workspace. `RBM_COLCON` names another program to
+run in place of colcon, for tests.
 
 ## ROS DDS environment (`rbm set`)
 
@@ -818,7 +862,7 @@ src/
     │   ├── engine/              answers a request
     │   │   ├── matching.rs      loose matches, ranked
     │   │   ├── scripts.rs       what the shells load
-    │   │   └── values.rs        the services of the nearest rbm.toml
+    │   │   └── values.rs        the services of the nearest rbm.toml, and what colcon takes
     │   └── install/             where the files go, and the startup hooks
     │       ├── paths/           the directories each shell searches
     │       └── startup/         the block rbm keeps in a startup file
@@ -828,6 +872,7 @@ src/
         │   ├── mod.rs           dispatch; which file a command works on; the root a command needs
         │   ├── init/            with legacy.rs, for the file of the earlier tool
         │   ├── add.rs           the wizard over the packages of a workspace
+        │   ├── build.rs          colcon build for the packages the services run
         │   ├── units.rs         install, apply, update, uninstall, prune
         │   ├── lifecycle.rs     start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
@@ -840,6 +885,7 @@ src/
         │   ├── registry.rs      which units on the machine are rbm's
         │   └── systemd.rs       the calls to systemctl and journalctl
         ├── inspect/             distro.rs, the ROS installations; introspect.rs, the packages
+        ├── colcon/              the build tool of a workspace: its options, the packages in the sources
         └── terminal/            prompt.rs asks on the terminal; diff.rs shows what changed
 ```
 

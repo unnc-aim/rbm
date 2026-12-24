@@ -1,13 +1,14 @@
 //! The commands, and what they share: the file a command works on, and how it
 //! gets to root.
 //!
-//! One file per command: [`init`], [`add`], [`set`], [`status`], [`logs`] and
-//! [`list`]. The ones that are a few lines each sit together: [`lifecycle`]
-//! has `start`, `stop`, `restart`, `enable` and `disable`, and [`units`] has
-//! `install`, `apply`, `update`, `uninstall` and `prune`. [`submodule`] is a
-//! command with subcommands of its own, one file each.
+//! One file per command: [`init`], [`add`], [`build`], [`set`], [`status`],
+//! [`logs`] and [`list`]. The ones that are a few lines each sit together:
+//! [`lifecycle`] has `start`, `stop`, `restart`, `enable` and `disable`, and
+//! [`units`] has `install`, `apply`, `update`, `uninstall` and `prune`.
+//! [`submodule`] is a command with subcommands of its own, one file each.
 
 pub(in crate::cli) mod add;
+mod build;
 mod init;
 mod lifecycle;
 mod list;
@@ -32,6 +33,9 @@ use crate::cli::shell::{DIVIDER, Shell};
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
     match command {
         Commands::Init { minimal, .. } => init::run(*minimal, options, shell),
+        Commands::Build {
+            services, colcon, ..
+        } => build::run(options, shell, services, colcon),
         Commands::Add {
             target,
             all_packages,
@@ -222,8 +226,9 @@ fn changing(
 }
 
 /// An exit code of a program that was run as it was, such as `systemctl
-/// status`: zero is success, anything else is passed on for scripts.
-fn pass_on(code: i32) -> CliResult<()> {
+/// status` or `colcon build`: zero is success, anything else is passed on for
+/// scripts.
+pub(super) fn pass_on(code: i32) -> CliResult<()> {
     if code == 0 {
         Ok(())
     } else {

@@ -460,6 +460,83 @@ fn an_option_offers_its_values_rather_than_more_options() {
     assert_eq!("", set("--rmw", "xyz"));
 }
 
+/// A package in the sources of a workspace, as colcon finds it: by the name
+/// in its manifest.
+fn package(directory: &Path, name: &str) {
+    fs::create_dir_all(directory).unwrap();
+    fs::write(
+        directory.join("package.xml"),
+        format!("<package><name>{name}</name></package>"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn build_offers_the_services_and_after_the_dash_dash_what_colcon_takes() {
+    let fixture = fixture();
+    package(&fixture.inner, "demo");
+    package(&fixture.root.join("src/soem_bringup"), "soem_bringup");
+    let build = |words: &[&str]| offered("bash", &fixture.root, words);
+
+    // The services, as wherever a service belongs.
+    assert_eq!("ros2-demo-talker", build(&["rbm", "build", "ros2-demo-t"]));
+
+    // After the `--` the options of `colcon build` that rbm knows, by their
+    // beginning: nothing of colcon is taken for a service.
+    let options = build(&["rbm", "build", "--", ""]);
+    assert!(
+        options.lines().all(|option| option.starts_with("--")),
+        "{options}"
+    );
+    assert!(options.contains("--symlink-install"), "{options}");
+    assert_eq!(
+        "--symlink-install",
+        build(&["rbm", "build", "talker", "--", "--sy"])
+    );
+
+    // What an option takes: its words, and the packages of the workspace.
+    assert_eq!(
+        ["parallel", "sequential"].join("\n"),
+        build(&["rbm", "build", "--", "--executor", ""])
+    );
+    assert_eq!(
+        ["demo", "soem_bringup"].join("\n"),
+        build(&["rbm", "build", "--", "--packages-up-to", ""])
+    );
+    assert_eq!(
+        "soem_bringup",
+        build(&["rbm", "build", "--", "--packages-skip", "so"])
+    );
+    // From the file selected on the line, wherever that is.
+    let config = fixture.root.join("rbm.toml");
+    assert_eq!(
+        "demo",
+        offered(
+            "bash",
+            &fixture.outside,
+            &[
+                "rbm",
+                "-c",
+                config.to_str().unwrap(),
+                "build",
+                "--",
+                "--packages-select",
+                "d"
+            ]
+        )
+    );
+
+    // zsh and fish are told what an option does.
+    assert_eq!(
+        "--symlink-install\tUse symlinks instead of copying files where possible",
+        offered("zsh", &fixture.root, &["rbm", "build", "--", "--sym"])
+    );
+
+    // The value bash hands over apart from its option.
+    let value = complete("bash", 5, &["rbm", "build", "--", "--executor", "=", "pa"]);
+    assert_eq!("parallel", stdout(&value));
+}
+
 #[test]
 fn what_the_shell_has_is_offered_to_set() {
     let temp = tempfile::tempdir().expect("create the fixture");

@@ -140,6 +140,137 @@ fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     candidates
 }
 
+/// What the word being typed takes when it goes to colcon, after the `--` of
+/// `rbm build`: the options of `colcon build` that rbm knows, each with what it
+/// does; where one takes packages, the packages of the workspace; where one
+/// takes a word, those words. `None` everywhere else on a command line.
+///
+/// clap gets lost there: the services take as many words as are given, so it
+/// never comes to the options of colcon, and keeps asking for services. This
+/// reads the line itself, candidates unfiltered: [`super::matching::ranked`]
+/// does the matching, as for every completer.
+pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
+    use crate::cli::ros::colcon::{options, sources};
+    use options::Takes;
+    let escape = escape(line)?;
+    // The `--` itself being typed is the beginning of an option of rbm, which
+    // clap completes.
+    if escape + 1 == line.len() {
+        return None;
+    }
+    let passed = &line[escape + 1..];
+    let typed = passed.last()?.to_string_lossy().into_owned();
+    // bash breaks `--executor=pa` at the `=`; by now the word is whole again,
+    // and what is offered for it is made whole the same way.
+    let (typed, whole) = match typed.split_once('=') {
+        Some((option, value)) if option.starts_with('-') => {
+            (value.to_string(), Some(format!("{option}=")))
+        }
+        _ => (typed, None),
+    };
+    let takes = match &whole {
+        // An option written with its `=`: what it takes, and nothing for one
+        // that is not among those rbm knows.
+        Some(option) => {
+            options::named(option.trim_end_matches('=')).map_or(Takes::Text, |s| s.takes)
+        }
+        // An option started by hand is completed as one.
+        None if typed.starts_with('-') => return Some(every_option("")),
+        None => pending(&passed[..passed.len() - 1]),
+    };
+    let whole = whole.unwrap_or_default();
+    let values: Vec<String> = match takes {
+        // Nothing is said of what went wrong: a completion offers candidates only.
+        Takes::Packages => selected(line)
+            .map(|workspace| sources::packages(&workspace.directory))
+            .unwrap_or_default(),
+        Takes::OneOf(words) => words.iter().map(|word| word.to_string()).collect(),
+        // Nothing is pending, as after `--symlink-install`: the options again.
+        Takes::Nothing => return Some(every_option(&whole)),
+        Takes::Text => Vec::new(),
+    };
+    Some(
+        values
+            .into_iter()
+            .map(|value| CompletionCandidate::new(format!("{whole}{value}")))
+            .collect(),
+    )
+}
+
+/// The options of `colcon build`, each with what it does, as `whole` and
+/// itself.
+fn every_option(whole: &str) -> Vec<CompletionCandidate> {
+    crate::cli::ros::colcon::options::BUILD
+        .iter()
+        .map(|setting| {
+            CompletionCandidate::new(format!("{whole}{}", setting.name))
+                .help(Some(StyledStr::from(setting.help)))
+        })
+        .collect()
+}
+
+/// What the option before the word being typed takes: the last one given,
+/// while it still takes more.
+fn pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
+    use crate::cli::ros::colcon::options::{self, Takes};
+    let mut taking = Takes::Nothing;
+    for word in before {
+        let word = word.to_string_lossy();
+        // `--executor=parallel` carries its word along: it takes no second one.
+        let (word, carried) = match word.split_once('=') {
+            Some((option, _)) => (option, true),
+            None => (word.as_ref(), false),
+        };
+        match options::named(word) {
+            Some(setting) => {
+                taking = if carried && matches!(setting.takes, Takes::OneOf(_)) {
+                    Takes::Nothing
+                } else {
+                    setting.takes
+                }
+            }
+            // One word is all that `--executor` takes.
+            None if matches!(taking, Takes::OneOf(_)) => taking = Takes::Nothing,
+            None => {}
+        }
+    }
+    taking
+}
+
+/// Where the `--` of a `rbm build` on the line stands: everything after it
+/// goes to colcon.
+fn escape(line: &[OsString]) -> Option<usize> {
+    let mut words = line
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(at, word)| (at + 1, word.to_string_lossy()));
+    // The command is the first word that is neither an option nor the value of
+    // one: `--config`, `--color` and `-c` take a value, `-v` and `--user` none.
+    let takes_value = |word: &str, name: &str| {
+        word.strip_prefix(name)
+            .filter(|rest| rest.is_empty())
+            .is_some()
+    };
+    loop {
+        let (_, word) = words.next()?;
+        if ["--config", "--color", "-c"]
+            .iter()
+            .any(|name| takes_value(&word, name))
+        {
+            words.next();
+            continue;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
+        return (word == "build")
+            .then(|| words.find(|(_, word)| word == "--"))
+            .flatten()
+            .map(|(at, _)| at);
+    }
+}
+
 /// The packages `rbm add` offers: those of the workspace that have something
 /// to run, and with `--external` on the line what its setup scripts bring in
 /// from elsewhere, after them. Each with where it is.
@@ -299,5 +430,102 @@ mod tests {
             PathBuf::from("."),
             relative_from(Path::new("/w/c"), Path::new("/w/c"))
         );
+    }
+
+    /// What a shell is offered after the `--` of `rbm build` on the line: the
+    /// candidates of [`to_colcon`], ranked by the last word as the engine does.
+    /// An empty last word is the one being typed.
+    fn colcon(line: &str) -> Option<Vec<String>> {
+        let words: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let typed = words.last()?.to_string_lossy().into_owned();
+        let candidates = to_colcon(&words)?;
+        Some(super::super::matching::ranked(
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.get_value().to_string_lossy().into_owned()),
+            &typed,
+        ))
+    }
+
+    #[test]
+    fn after_the_dash_dash_of_build_come_the_options_of_colcon() {
+        // In the order of the help page of colcon, and as options only.
+        let all = colcon("rbm build -- ").unwrap();
+        assert_eq!(45, all.len());
+        assert!(all.iter().all(|word| word.starts_with("--")), "{all:?}");
+        assert_eq!(vec!["--build-base", "--mixin"], vec![&all[0], &all[44]]);
+        // By the beginning typed, after a service, and again after an option
+        // that takes nothing more.
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm build talker -- --sy").unwrap()
+        );
+        assert_eq!(all, colcon("rbm build -- --symlink-install ").unwrap());
+        assert_eq!(all, colcon("rbm build -- --executor sequential ").unwrap());
+        // An option started by hand is completed as one, wherever it stands:
+        // the exact one first, then the others in the order of colcon.
+        let selecting = [
+            "--packages-select",
+            "--packages-select-by-dep",
+            "--packages-select-build-failed",
+            "--packages-select-test-failures",
+            "--packages-select-regex",
+        ];
+        assert_eq!(
+            selecting,
+            colcon("rbm build -- --cmake-args x --packages-select")
+                .unwrap()
+                .as_slice()
+        );
+        // A word that is no option fits nothing there.
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- zzz"));
+
+        // Elsewhere on a command line clap answers.
+        assert_eq!(None, colcon("rbm build --"));
+        assert_eq!(None, colcon("rbm build "));
+        assert_eq!(None, colcon("rbm status -- "));
+        // Whatever stands before the command.
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm -c ws/rbm.toml build --dry-run -- --sy").unwrap()
+        );
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm --color=never build -- --sy").unwrap()
+        );
+        assert_eq!(None, colcon("rbm -c build status -- "));
+    }
+
+    #[test]
+    fn an_option_of_colcon_is_followed_by_what_it_takes() {
+        assert_eq!(
+            vec!["parallel", "sequential"],
+            colcon("rbm build -- --executor ").unwrap()
+        );
+        assert_eq!(
+            vec!["sequential"],
+            colcon("rbm build -- --executor seq").unwrap()
+        );
+        // In the form bash hands over, in which the option and its value are
+        // one word again by then.
+        assert_eq!(
+            vec!["--executor=parallel"],
+            colcon("rbm build -- --executor=pa").unwrap()
+        );
+        // Its word given, on its own or with its `=`, an option comes next.
+        let next = colcon("rbm build -- --executor sequential --cmake-c").unwrap();
+        assert_eq!(
+            ["--cmake-clean-cache", "--cmake-clean-first"],
+            next.as_slice()
+        );
+        assert_eq!(
+            next,
+            colcon("rbm build -- --executor=parallel --cmake-c").unwrap()
+        );
+        // An option that takes anything else is left to be typed, as is one
+        // that rbm does not know.
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --build-base out "));
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --cmake-args=x"));
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --unknown=x"));
     }
 }

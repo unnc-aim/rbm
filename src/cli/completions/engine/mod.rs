@@ -135,8 +135,15 @@ fn complete(shell: &str) -> clap::error::Result<()> {
             .map_err(io_error);
     }
 
-    let candidates =
-        clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?;
+    // After the `--` of `rbm build` everything goes to colcon, and clap cannot
+    // tell the services from the options of colcon there: the word is answered
+    // from what colcon takes.
+    let candidates = match values::to_colcon(&arguments) {
+        Some(candidates) => candidates,
+        None => {
+            clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?
+        }
+    };
     // Where a value belongs, as after `rbm start` or after `--rmw`, only values
     // are offered, known before the matching by what they are tagged with: the
     // services and nothing else, and what `--rmw` takes, whatever was typed.

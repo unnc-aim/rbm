@@ -167,6 +167,24 @@ impl From<&Selection> for Switches {
     }
 }
 
+/// The switch of `build`: it runs colcon as it is, and asks nothing.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Plan {
+    /// List what would be done without changing anything
+    #[arg(short, long, display_order = SWITCHES + 2)]
+    pub dry_run: bool,
+}
+
+impl From<&Plan> for Switches {
+    fn from(plan: &Plan) -> Self {
+        Switches {
+            all: false,
+            force: false,
+            dry_run: plan.dry_run,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Create rbm.toml for the workspace in the current directory
@@ -345,6 +363,20 @@ pub enum Commands {
         scope: Scope,
     },
 
+    /// Build with colcon: the packages the named services run, or the whole workspace
+    Build {
+        /// Services whose packages to build, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
+        /// Options for `colcon build`, after `--`
+        #[arg(last = true, value_name = "COLCON")]
+        colcon: Vec<OsString>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        plan: Plan,
+    },
+
     /// Show the directories registered below a workspace, register one, or take one out
     Submodule {
         #[command(flatten)]
@@ -427,6 +459,7 @@ impl Commands {
                 (Some(scope), Switches::default())
             }
             Commands::Prune { scope, confirm } => (Some(scope), Switches::from(confirm)),
+            Commands::Build { scope, plan, .. } => (Some(scope), Switches::from(plan)),
             Commands::Submodule { scope, command } => {
                 // The file options go before or after the subcommand, as
                 // before any command; the one after it wins.
@@ -511,6 +544,7 @@ impl Commands {
             Commands::Logs { .. } => "logs",
             Commands::List { .. } => "list",
             Commands::Prune { .. } => "prune",
+            Commands::Build { .. } => "build",
             Commands::Add { .. } => "add",
             Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",

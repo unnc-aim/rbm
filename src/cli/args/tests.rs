@@ -136,6 +136,7 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
     // only read, and `start` and its kind ask nothing `--force` could answer.
     for arguments in [
         vec!["rbm", "add", "--force"],
+        vec!["rbm", "build", "--force"],
         vec!["rbm", "list", "--all"],
         vec!["rbm", "status", "--dry-run"],
         vec!["rbm", "set", "--all"],
@@ -156,11 +157,47 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "start", "-a", "-d"],
         vec!["rbm", "prune", "-f", "-d", "--global"],
         vec!["rbm", "add", "-c", "x.toml", "--all-packages"],
+        vec!["rbm", "build", "-d", "--user", "talker"],
         vec!["rbm", "submodule", "add", "-f", "-d", "perception"],
         vec!["rbm", "submodule", "remove", "-f", "perception", "--user"],
     ] {
         parse_from(arguments.clone()).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
     }
+}
+
+#[test]
+fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
+    // Everything after `--` belongs to colcon, whatever it looks like: rbm's own
+    // options are read before it only.
+    let cli = parse_from([
+        "rbm",
+        "build",
+        "-d",
+        "--user",
+        "talker",
+        "driver",
+        "--",
+        "--dry-run",
+        "--force",
+        "--packages-skip",
+        "x",
+    ])
+    .unwrap();
+    let Commands::Build {
+        services,
+        colcon,
+        scope,
+        plan,
+    } = cli.command
+    else {
+        panic!("expected the build command")
+    };
+    assert_eq!(["talker", "driver"], services.as_slice());
+    assert_eq!(
+        ["--dry-run", "--force", "--packages-skip", "x"],
+        colcon.as_slice()
+    );
+    assert!(scope.user && plan.dry_run);
 }
 
 #[test]
