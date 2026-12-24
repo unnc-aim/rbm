@@ -5,6 +5,7 @@ fn identity() -> Identity {
         user: "ros".to_string(),
         group: "robots".to_string(),
         home: PathBuf::from("/home/ros"),
+        shell: PathBuf::from("/bin/bash"),
         owner: None,
     }
 }
@@ -23,11 +24,15 @@ fn distro(name: &str, generation: Generation) -> Distro {
 fn nothing_running(content: &str) {
     let workspace = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), content).unwrap();
     assert!(workspace.services().is_empty(), "{content}");
-    assert!(content.lines().all(|line| !line.starts_with("[[service]]")));
+    assert!(
+        content
+            .lines()
+            .all(|line| !line.starts_with("[[services]]"))
+    );
 }
 
 /// After the last setting of `[default]`, only comments follow: a
-/// `[[service]]` which `rbm add` appends goes in front of them, as a table of
+/// `[[services]]` which `rbm add` appends goes in front of them, as a table of
 /// its own.
 fn comments_after_the_last_setting(content: &str) {
     let trailing: Vec<&str> = content
@@ -41,7 +46,7 @@ fn comments_after_the_last_setting(content: &str) {
         .nth(trailing.len())
         .expect("a setting");
     // The last setting is the `environment`, or `restart_sec` on a machine
-    // without a distribution, whose `setup` is an example in a comment.
+    // without a distribution, whose `source_scripts` is an example in a comment.
     assert!(
         ["environment = ", "restart_sec = "]
             .iter()
@@ -66,7 +71,9 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
-        content.contains("user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\n"),
+        content.contains(
+            "user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\nshell = \"/bin/bash\"\n"
+        ),
         "{content}"
     );
     // The domain the shell already has goes in as it is.
@@ -75,13 +82,14 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         "{content}"
     );
     assert!(
-        content.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+        content
+            .contains("source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
         "{content}"
     );
     // An example of each kind of service, commented, with what it shows.
     for example in [
         "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
-        "# setup = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
+        "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
         "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
         "# options = { CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\", AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\" }",
         "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
@@ -107,7 +115,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
-        content.contains("setup = [\"/opt/ros/noetic/setup.bash\", \"devel/setup.bash\"]"),
+        content.contains("source_scripts = [\"/opt/ros/noetic/setup.bash\", \"devel/setup.bash\"]"),
         "{content}"
     );
     // A domain is ROS 2's, and so is `rbm set`; ROS 1 is told where to find
@@ -129,7 +137,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
         "{content}"
     );
     assert!(
-        content.contains("# setup = [\"/opt/ros/noetic/setup.bash\"]"),
+        content.contains("# source_scripts = [\"/opt/ros/noetic/setup.bash\"]"),
         "{content}"
     );
     assert!(
@@ -139,12 +147,14 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
 }
 
 #[test]
-fn without_a_distribution_the_setup_line_is_left_as_an_example() {
+fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
     let content = template(&identity(), None, None, false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
-        content.contains("# setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+        content.contains(
+            "# source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]",
+        ),
         "{content}"
     );
     assert!(
@@ -172,11 +182,14 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
     // The sections as in the full file, and the file ends on the last of
     // them: a service of `rbm add` goes after it.
     assert!(
-        content.contains("user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\n"),
+        content.contains(
+            "user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\nshell = \"/bin/bash\"\n"
+        ),
         "{content}"
     );
     assert!(
-        content.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+        content
+            .contains("source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
         "{content}"
     );
     assert!(
@@ -189,10 +202,9 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "# requires = [\"power\"]",
         "# options = { CPUAffinity = \"2 3\" }",
         "# user = \"root\"",
-        "# setup = [\"/opt/ros/jazzy/setup.bash\"]",
+        "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]",
         "# restart = \"always\"",
         "# restart_sec = 10",
-        "# dir = \".\"",
         "# start = \"manual\"",
         "# stop = \"manual\"",
         "# enable = true",
@@ -206,6 +218,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "Example of a service that:",
         "[systemd]",
         "foxglove_bridge",
+        "# dir = ",
     ] {
         assert!(!content.contains(absent), "{absent}\n{content}");
     }
@@ -223,7 +236,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         name: "talker".to_string(),
         command: "ros2 run demo_nodes_cpp talker".to_string(),
         description: None,
-        setup: None,
+        source_scripts: None,
     };
     for domain in [Some("42"), None] {
         let content = template(
@@ -295,14 +308,14 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
         name: "talker".to_string(),
         command: "ros2 run demo_nodes_cpp talker".to_string(),
         description: None,
-        setup: None,
+        source_scripts: None,
     };
     edit::write_services(&path, &[(talker, false)]).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         content.replacen(
             "environment = { ROS_DOMAIN_ID = 42 }\n",
-            "environment = { ROS_DOMAIN_ID = 42 }\n\n[[service]]\nname = \"talker\"\n\
+            "environment = { ROS_DOMAIN_ID = 42 }\n\n[[services]]\nname = \"talker\"\n\
              command = \"ros2 run demo_nodes_cpp talker\"\n",
             1
         ),
@@ -325,4 +338,81 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     assert!(edit::unregister_submodule(&path, "driver").unwrap());
     let after = std::fs::read_to_string(&path).unwrap();
     assert_eq!(before, after, "the list came back as it was");
+}
+
+/// A bash with processes under it, as `script` says, ending in one that
+/// waits and whose pid the script prints. The shell waits for it too, so
+/// that it stays the one at the top.
+#[cfg(target_os = "linux")]
+fn under(script: &str) -> (std::process::Child, u32) {
+    let mut shell = std::process::Command::new("/bin/bash")
+        // Last on the line, so that bash forks for the script instead of
+        // taking its place.
+        .args(["-c", &format!("{script}; :; wait")])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut printed = String::new();
+    let stdout = shell.stdout.take().unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut printed).unwrap();
+    let pid: u32 = printed.trim().parse().unwrap();
+    (shell, pid)
+}
+
+#[cfg(target_os = "linux")]
+fn end(mut shell: std::process::Child, under: u32) {
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    std::process::Command::new("kill")
+        .arg(under.to_string())
+        .status()
+        .unwrap();
+}
+
+/// Who called a process is read off `/proc`: the program of the one above.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_caller_is_the_program_of_the_process_above() {
+    // A shell with a process under it, whose pid it prints.
+    let (shell, under) = under("sleep 30 & printf '%s\\n' \"$!\"");
+    assert_eq!(
+        std::fs::canonicalize("/bin/bash").ok(),
+        caller(under),
+        "bash called it"
+    );
+    end(shell, under);
+    // A process that is not there has none.
+    assert_eq!(None, caller(u32::MAX));
+}
+
+/// sudo runs a command through one or two of its processes: the shell that
+/// ran sudo is above them all.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_caller_is_what_ran_sudo() {
+    let root = tempfile::tempdir().unwrap();
+    // Two programs by the name of sudo, each running the next one, as the
+    // two of sudo in a terminal do.
+    let sudo = |at: &str| {
+        let path = root.path().join(at).join("sudo");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/bash", &path).unwrap();
+        path
+    };
+    let inner = root.path().join("inner.sh");
+    std::fs::write(&inner, "sleep 30 & printf '%s\\n' \"$!\"\nwait\n").unwrap();
+    let outer = root.path().join("outer.sh");
+    std::fs::write(
+        &outer,
+        format!("{} {}; :\n", sudo("b").display(), inner.display()),
+    )
+    .unwrap();
+    let (shell, under) = under(&format!("{} {}", sudo("a").display(), outer.display()));
+
+    assert_eq!(
+        std::fs::canonicalize("/bin/bash").ok(),
+        caller(under),
+        "bash ran sudo, twice"
+    );
+    end(shell, under);
 }

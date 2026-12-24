@@ -342,7 +342,7 @@ fn the_generation_is_what_the_setup_scripts_say() {
     assert!(
         broken
             .message
-            .contains("`the setup scripts` failed (exit 1): no ros here"),
+            .contains("`the source scripts` failed (exit 1): no ros here"),
         "{}",
         broken.message
     );

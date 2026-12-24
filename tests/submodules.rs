@@ -20,7 +20,7 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     std::fs::write(
         workspace.join("rbm.toml"),
         format!(
-            "submodules = [\"src/driver_ws\", \"nowhere/deep\", \"broken\"]\n\n[systemd]\nunit_dir = \"{}\"\n\n[[service]]\nname = \"base\"\ncommand = \"a\"\n",
+            "submodules = [\"src/driver_ws\", \"nowhere/deep\", \"broken\"]\n\n[systemd]\nunit_dir = \"{}\"\n\n[[services]]\nname = \"base\"\ncommand = \"a\"\n",
             units.display()
         ),
     )
@@ -29,7 +29,7 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     std::fs::write(
         workspace.join("src/driver_ws/rbm.toml"),
         format!(
-            "[systemd]\nunit_dir = \"{}\"\n\n[[service]]\nname = \"driver\"\ncommand = \"b\"\n",
+            "[systemd]\nunit_dir = \"{}\"\n\n[[services]]\nname = \"driver\"\ncommand = \"b\"\n",
             units.display()
         ),
     )

@@ -16,7 +16,7 @@ regenerating any file.
 
 ## Highlights
 
-- **One file, many services** — a `[[service]]` table each, with dependencies, settings for the `[Service]` section and a user of its own, all declarative.
+- **One file, many services** — a `[[services]]` table each, with dependencies, settings for the `[Service]` section and a user of its own, all declarative.
 - **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `build` builds the package a service runs, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services and sets the defaults of `colcon build`.
 - **Reconcile, don't replace** — `update` stops what it deployed before, removes what the file no longer has and starts the rest; a unit edited by hand is shown as a diff before it is replaced.
 - **Multi-project friendly** — one `rbm.toml` per workspace, and `submodules` let one command cover a workspace and those below it.
@@ -57,7 +57,7 @@ rbm --version          # sanity check
 cd ~/robot_ws
 rbm init
 
-# 3. add services: it asks which packages to run, and how. Or write [[service]] tables by hand
+# 3. add services: it asks which packages to run, and how. Or write [[services]] tables by hand
 rbm add
 
 # 4. deploy: write the unit files, start the services, enable them on boot
@@ -230,8 +230,8 @@ status` only looks. What is left is each command's own: `--minimal` for
 
 ### Action reference
 
-- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the account running the command, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
-- **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service whose `setup` script is missing is skipped with a warning, and the others are still installed. **Requires root.**
+- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the account running the command, the shell it was called from, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
+- **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. **Requires root.**
 - **`apply`** — Writes the unit files of the services named, or of the workspace, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. **Requires root.**
 - **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Of the services named, only they are stopped and applied, and nothing is removed. Only the units this file owns are touched. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. **Requires root.**
@@ -240,7 +240,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 - **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file.
 - **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. Reading the journal of the machine needs root or a group such as `systemd-journal`.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
-- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its setup scripts bring in from outside. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
+- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — Writes the ROS DDS variables into the startup files of the shells, manages the shell completion, and with `build` sets the defaults of `colcon build` for the user or for the machine. See [ROS DDS environment](#ros-dds-environment-rbm-set).
@@ -272,7 +272,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - `rbm install <Tab>` offers the services, as `start` does, and so do `apply`, `update` and `uninstall`: after a service the services again, as many as named, and the options of the command after `--`.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
-- `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the setup scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
+- `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the source scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm set build` offers `on` and `off` for each of its flags, and what colcon takes for the others, `off` with them; what the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
@@ -358,7 +358,7 @@ names, with the way down to it.
 ## Adding services interactively (`rbm add`)
 
 Instead of hand-writing service entries, run the wizard: it looks into the
-packages that the setup scripts bring in, through the ROS command line, and
+packages that the source scripts bring in, through the ROS command line, and
 writes the entries for you, around the comments already there.
 
 ```bash
@@ -371,7 +371,7 @@ sudo rbm add -u demo_nodes_py       # add one package, then deploy the workspace
 
 The flow:
 
-1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them: those with a launch file or an executable, since the wizard could do nothing with the others. With `--external`, what the setup scripts bring in from outside follows after them: the packages that came with ROS, above all. Typing narrows the list down, the arrows, PgUp and PgDn move in it, space ticks, and the title says which part of a long list is on the terminal. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
+1. **Choose packages** — with no `TARGET`, the packages installed under the workspace are offered, to tick any number of them: those with a launch file or an executable, since the wizard could do nothing with the others. With `--external`, what the source scripts bring in from outside follows after them: the packages that came with ROS, above all. Typing narrows the list down, the arrows, PgUp and PgDn move in it, space ticks, and the title says which part of a long list is on the terminal. A package name, or a path inside the workspace, selects the package it belongs to; `--all-packages` takes every one that is offered. Tab completes the same names, `--external` included.
 1. **Choose how to run each package** — one of its launch files, or an executable that `ros2 run` would find.
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
@@ -383,7 +383,7 @@ wizard: nothing is written, and rbm exits with `130`. A yes/no question that
 is cancelled takes no answer at all, where one that nobody is there to answer
 takes its default.
 
-The setup scripts are sourced in a clean environment, which is what a service
+The source scripts are sourced in a clean environment, which is what a service
 gets, so that what the wizard finds is what the unit will run. Sourcing is the
 slow part, so what they bring in is kept for a minute under
 `$XDG_CACHE_HOME/rbm` (`~/.cache/rbm` by default): a rebuilt or edited
@@ -400,18 +400,18 @@ only with `--external`, after them. A workspace that was never built has no
 `install/setup.bash` yet: the wizard looks past the script that is missing,
 with a warning, into the ones that are there, so `rbm add --external` works
 before the first `colcon build`. A service for a package from outside the
-workspace is written with a `setup` of its own, so that it does not depend on
-the workspace being built, as the [example configuration](#example-toml-configuration) does
+workspace is written with `source_scripts` of its own, so that it does not
+depend on the workspace being built, as the [example configuration](#example-toml-configuration) does
 by hand.
 
 Example generated entry:
 
 ```toml
-[[service]]
+[[services]]
 name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765"
 description = "foxglove_bridge"
-setup = ["/opt/ros/jazzy/setup.bash"]
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
 ```
 
 ## Building (`rbm build`)
@@ -435,12 +435,11 @@ PKG …`, `ros2 run PKG …`, `rosrun PKG …` and `roslaunch PKG …` name it, 
 must be in the sources of the workspace; a service that runs a package which
 came with ROS, as `foxglove_bridge`, has nothing to build here and is refused
 by name, where colcon would only warn that it knows nothing of the package.
-The build runs in the directory of the service, its `dir` or else the
-directory of the `rbm.toml`; services that share a directory share a build.
-Everything is settled before anything runs.
+A service runs where its `rbm.toml` is, and so does its build: the services
+of a file share one. Everything is settled before anything runs.
 
-The build runs in the environment of this shell, with the setup scripts of
-the workspace sourced first, as a service sources them, except for those
+The build runs in the environment of this shell, with the source scripts of
+the file sourced first, as a service sources them, except for those
 inside the workspace: those are what the build is about to make. A script from
 outside that is not there is warned of and left out. What colcon prints is
 shown as it comes, and its exit status is rbm's: a build that fails stops
@@ -551,7 +550,7 @@ rbm init
 
 Generates:
 
-- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the account running the command, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has. A service is added by `rbm add`, or by filling in an example.
+- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the account running the command, the shell it was called from, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has. A service is added by `rbm add`, or by filling in an example.
 
 For a workspace whose services `rbm add` will write, `rbm init --minimal` gives
 a short file instead: the commands, one commented service with every key, and
@@ -564,6 +563,11 @@ built by colcon into `install`, a ROS 1 one by catkin into `devel`, and ROS 1
 needs a master before anything else runs, so its examples start with a
 commented `roscore` service.
 
+The `shell` of `[default]` is the one `rbm init` was called from, as Linux
+shows it, when that is Bash or Zsh: the shells that read the line a unit
+runs. Otherwise it is the login shell of the account when that is one of
+them, and `/bin/bash`.
+
 An existing `rbm.toml` is only written again with `--force`. `--user` and
 `--global` write `~/rbm.toml` and `/etc/rbm/rbm.toml`, the latter as root. Inside
 a workspace, `rbm init` asks whether to register the new file in the one above.
@@ -572,7 +576,7 @@ filled in, with two demo nodes more.
 
 ## TOML reference
 
-**Sections:** `submodules`, `[systemd]`, `[default]`, `[[service]]`.
+**Sections:** `submodules`, `[systemd]`, `[default]`, `[[services]]`.
 
 ### `systemd` — where the units go
 
@@ -586,21 +590,29 @@ filled in, with two demo nodes more.
 The defaults of every service. Apart from `shell`, every key can be set on one
 service alone.
 
-| Key            | Default       | What it says                                                                                |
-| -------------- | ------------- | ------------------------------------------------------------------------------------------- |
-| `user`         | `root`        | The account the services run as                                                             |
-| `group`        | of `user`     | The group the services run as: the primary group of the account unless set                  |
-| `home`         | of `user`     | Its `HOME`: the home directory of the account unless set                                    |
-| `shell`        | `/bin/bash`   | The shell that sources `setup` and runs `command`                                           |
-| `restart`      | `on-failure`  | `Restart=` of the units                                                                     |
-| `restart_sec`  | `3`           | `RestartSec=` of the units                                                                  |
-| `setup`        | none          | Scripts a shell sources before it runs a command. Relative to the directory of the service  |
-| `environment`  | `{}`          | Variables for every service, as `{ KEY = "value" }`                                         |
+| Key               | Default           | What it says                                                                                                                             |
+| ----------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `user`            | whoever runs rbm  | The account the services run as: the user who asked for root when `sudo` runs it                                                         |
+| `group`           | of `user`         | The group the services run as: the primary group of the account                                                                          |
+| `home`            | of `user`         | Its `HOME`: the home directory of the account                                                                                            |
+| `shell`           | of `user`         | The shell that sources `source_scripts` and runs `command`: the login shell of `user` when it is Bash or Zsh, and `/bin/bash` otherwise  |
+| `restart`         | `on-failure`      | `Restart=` of the units                                                                                                                  |
+| `restart_sec`     | `3`               | `RestartSec=` of the units                                                                                                               |
+| `source_scripts`  | `[]`              | Scripts a shell sources before it runs a command. Relative to the directory of the `rbm.toml`                                            |
+| `environment`     | `{}`              | Variables for every service, as `{ KEY = "value" }`                                                                                      |
 
 A variable is a string, an integer or a boolean. A service adds its own with
 `environment = { KEY = "value" }`, on top of these or in place of their values.
 TOML keeps an inline table on one line; a long one can be written as a
 `[default.environment]` table instead, which reads the same.
+
+Without `user`, the services run as whoever runs `rbm`, also when `rbm` asks
+for root itself, and take the group and the home of that user: a file that
+names no account works for whoever deploys it. The line a unit runs is
+written in Bash, which is why the login shell of an account is taken only
+when it is Bash or Zsh: `root`, whose shell is often `nologin`, `sh` where it
+is Dash, and Fish all get `/bin/bash`. A relative path in `source_scripts`
+starts at the directory of the `rbm.toml`.
 
 ### `submodules` — the workspaces below
 
@@ -609,22 +621,22 @@ The commands run here cover their services too. See [Submodules](#submodules).
 
 ### Service entries
 
-A service becomes `<name>.service`. Only `name` and `command` are needed.
+A service becomes `<name>.service`. Only `name` and `command` are needed, and
+it runs where its `rbm.toml` is: a relative path in it starts there.
 
-| Key                               | Needed  | Default                    | What it says                                                                                        |
-| --------------------------------- | ------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
-| `name`                            | yes     |                            | The service is `<name>.service`, and is called that on the command line with or without the suffix  |
-| `command`                         | yes     |                            | What runs once `setup` is sourced, as it would be typed                                             |
-| `description`                     | no      | the unit name              | What systemd shows for the unit                                                                     |
-| `dir`                             | no      | the directory of the file  | Where it runs, and where a relative `setup` starts                                                  |
-| `requires`                        | no      | `[]`                       | Services of the same file that must be up first: `Requires=` and `After=`                           |
-| `options`                         | no      | `{}`                       | Settings of the `[Service]` section as `{ Key = "value" }`, a `Key=value` line each                 |
-| `user`, `group`, `home`, `setup`  | no      | of `[default]`             | What `[default]` says, for this service alone                                                       |
-| `environment`                     | no      | of `[default]`             | Variables on top of the `environment` of `[default]`, as `{ KEY = "value" }`                        |
-| `restart`, `restart_sec`          | no      | of `[default]`             | `Restart=` and `RestartSec=` for this unit alone, in place of `[default]`                           |
-| `enable`                          | no      | `true`                     | Whether to start on boot                                                                            |
-| `start`                           | no      | `auto`                     | `manual`: started only when named, and not on boot                                                  |
-| `stop`                            | no      | `auto`                     | `manual`: stopped, disabled or removed only when named, and left running by `apply` and `update`    |
+| Key                                        | Needed  | Default         | What it says                                                                                        |
+| ------------------------------------------ | ------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `name`                                     | yes     |                 | The service is `<name>.service`, and is called that on the command line with or without the suffix  |
+| `command`                                  | yes     |                 | What runs once `source_scripts` are sourced, as it would be typed                                   |
+| `description`                              | no      | the unit name   | What systemd shows for the unit                                                                     |
+| `requires`                                 | no      | `[]`            | Services of the same file that must be up first: `Requires=` and `After=`                           |
+| `options`                                  | no      | `{}`            | Settings of the `[Service]` section as `{ Key = "value" }`, a `Key=value` line each                 |
+| `user`, `group`, `home`, `source_scripts`  | no      | of `[default]`  | What `[default]` says, for this service alone; `source_scripts` in place of its list                |
+| `environment`                              | no      | of `[default]`  | Variables on top of the `environment` of `[default]`, as `{ KEY = "value" }`                        |
+| `restart`, `restart_sec`                   | no      | of `[default]`  | `Restart=` and `RestartSec=` for this unit alone, in place of `[default]`                           |
+| `enable`                                   | no      | `true`          | Whether to start on boot                                                                            |
+| `start`                                    | no      | `auto`          | `manual`: started only when named, and not on boot                                                  |
+| `stop`                                     | no      | `auto`          | `manual`: stopped, disabled or removed only when named, and left running by `apply` and `update`    |
 
 `options` holds each setting once, as a table does: one that systemd takes
 several times, such as `ExecStartPre`, combines them on one line, through
@@ -657,28 +669,28 @@ home = "/home/ros"
 shell = "/bin/bash"
 restart = "on-failure"
 restart_sec = 3
-# Sourced before a command runs; a relative path starts at the workspace.
-setup = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
+# Sourced before a command runs; a relative path starts at this directory.
+source_scripts = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
 # Variables for every service. A service adds its own with `environment = { KEY = "value" }`.
 environment = { ROS_DOMAIN_ID = 42, ROS_LOCALHOST_ONLY = "1" }
 
 # Example of a service that:
 #  - is kept running by `stop = "manual"`: apply, update and uninstall leave it alone
 #  - runs a globally installed package (foxglove_bridge from /opt/ros), so it carries
-#    its own `setup` and does not depend on this workspace being built
-[[service]]
+#    its own `source_scripts` and does not depend on this workspace being built
+[[services]]
 name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
 description = "ROS2 Foxglove Bridge"
 # Optional: default false. Left running by apply, update and uninstall, as a bridge
 # clients stay connected to. Stop or restart it on demand: `sudo rbm stop foxglove-bridge`.
 stop = "manual"
-# Optional: in place of the `setup` of [default], for a globally installed package.
-setup = ["/opt/ros/jazzy/setup.bash"]
+# Optional: in place of the `source_scripts` of [default], for a globally installed package.
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
 
 # Example of a service that:
 #  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
-[[service]]
+[[services]]
 name = "soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.py"
 description = "ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)"
@@ -692,7 +704,7 @@ options = { CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN", AmbientCapabili
 #  - may perform dangerous operations (e.g. motor control), and
 #  - should not start on boot (enable = false), and
 #  - should not be started with the other services (start = "manual")
-[[service]]
+[[services]]
 name = "infantry-chassis"
 command = "ros2 launch infantry_controller infantry_chassis.launch.py"
 description = "ROS2 Infantry Chassis Controller"
@@ -705,19 +717,19 @@ enable = false
 
 # Example of a service that uses CPU affinity to restrict which cores it can
 # run on.
-[[service]]
+[[services]]
 name = "sp-vision-autoaim"
 command = "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml"
 description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
 options = { CPUAffinity = "1 2 3" }  # Example of setting CPU affinity for a service
 
 # The demo nodes of ROS 2: as simple as a service gets.
-[[service]]
+[[services]]
 name = "talker"
 command = "ros2 run demo_nodes_cpp talker"
 description = "ROS 2 demo: publishes Hello World"
 
-[[service]]
+[[services]]
 name = "listener"
 command = "ros2 run demo_nodes_cpp listener"
 description = "ROS 2 demo: hears what the talker says"
@@ -725,9 +737,9 @@ description = "ROS 2 demo: hears what the talker says"
 
 This demonstrates: where the units go, shared `[default]` settings,
 `requires` ordering, `options` for capabilities and CPU affinity,
-`stop = "manual"`, `start = "manual"`, `enable = false`, a `setup` of a
-service's own, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo
-nodes with nothing but a `name`, a `command` and a `description`.
+`stop = "manual"`, `start = "manual"`, `enable = false`,
+`source_scripts` of a service's own, `ROS_DOMAIN_ID` DDS isolation, `submodules`,
+and the demo nodes with nothing but a `name`, a `command` and a `description`.
 
 ### Generated unit structure
 
@@ -750,11 +762,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=<user>
-Group=<group>                         # only when group is set
-WorkingDirectory=<dir>
+Group=<group>                         # the primary group of the account unless one is set
+WorkingDirectory=<the directory of the rbm.toml>
 Environment=HOME=<home>
 Environment=ROS_DOMAIN_ID=42              # each variable of the environment in [default] and of the service
-ExecStart=<shell> -lc 'source "<setup>" && ... && exec bash -c "$1"' rbm '<command>'
+ExecStart=<shell> -lc 'source "<source script>" && ... && exec bash -c "$1"' rbm '<command>'
 <options ...>                         # only when options is set
 Restart=<restart>
 RestartSec=<restart_sec>
@@ -766,8 +778,8 @@ WantedBy=<wanted_by>
 
 The first and the last line are rbm's own: the first says which `rbm.toml` the
 unit came from, and the checksum tells a file rbm wrote from one somebody
-edited by hand. The login shell sources `setup` and hands the last word to a
-shell of its own, so a command runs as the line that was typed:
+edited by hand. The login shell sources the scripts and hands the last word
+to a shell of its own, so a command runs as the line that was typed:
 `ROS_DOMAIN_ID=1 ros2 …`, `cd log && …`, a pipe. One that is a single program
 takes the place of both shells and becomes the main process of the unit.
 
@@ -784,7 +796,7 @@ it.
 
 ### General safety
 
-- Use trusted launch commands only: they run as the account of `[default]`, as root when it says so.
+- Use trusted launch commands only: they run as the account the service names, `root` when it says so.
 - `status`, `logs` and `list` change nothing, and `--dry-run` lists what a command would do before it does it.
 - Prefer `install` first for brand-new services, and look at the units with `systemctl cat`.
 
@@ -820,12 +832,6 @@ Run `rbm init` in the workspace to create one, or select one with
 
 Its unit is not installed: it came into `rbm.toml` after the last
 `sudo rbm apply`, or was never applied. Run it again.
-
-### `install` says the directory of a service is not a directory
-
-`dir` in `rbm.toml` names a directory that is not there, often one of another
-machine. Fix `dir`, or create the directory: this is told before any password
-is asked for.
 
 ### Does `update` or `uninstall` touch my *other* projects?
 
@@ -1049,7 +1055,7 @@ Coming from ROS2 Systemd Manager:
 | `explicit_start: true`                                | `start = "manual"`                                                   |
 | `explicit_stop: true`                                 | `stop = "manual"`                                                    |
 | `use_root: true`                                      | `user = "root"` on the service                                       |
-| `setup_script`, `setup_scripts`                       | `setup`, a list                                                      |
+| `setup_script`, `setup_scripts`                       | `source_scripts`, a list                                             |
 | `ros_domain_id` of a workspace                        | `ROS_DOMAIN_ID` in the `environment` of `[default]`                  |
 | `makefile`, and the generated `Makefile`              | none: the commands complete by themselves                            |
 

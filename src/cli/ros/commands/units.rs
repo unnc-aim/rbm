@@ -21,7 +21,7 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
         shell,
         "install",
         requested,
-        |family| ready(family, requested),
+        |family| selected(family, requested),
         |session, _family, units| {
             let installed = deploy::install(session, &units)?;
             if session.systemd.is_dry_run() {
@@ -60,7 +60,7 @@ pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> C
         shell,
         "apply",
         requested,
-        |family| ready(family, requested),
+        |family| selected(family, requested),
         |session, _family, units| deploy::apply(session, &units),
     )
 }
@@ -73,7 +73,7 @@ pub(super) fn update(options: &Options, shell: &Shell, requested: &[String]) -> 
         shell,
         "update",
         requested,
-        |family| ready(family, requested),
+        |family| selected(family, requested),
         |session, family, units| deploy::update(session, family, &units, requested.is_empty()),
     )
 }
@@ -115,16 +115,6 @@ pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) 
             deploy::uninstall(session, &units)
         },
     )
-}
-
-/// What `install`, `apply` and `update` act on, as far as whoever runs can
-/// tell: each service runs in a directory that is there.
-fn ready(family: &Family, requested: &[String]) -> CliResult<Vec<Unit>> {
-    let units = selected(family, requested)?;
-    for unit in &units {
-        deploy::check_directory(unit)?;
-    }
-    Ok(units)
 }
 
 /// The units of the services named on the command line, each once and wherever
@@ -179,12 +169,12 @@ mod tests {
         fs::create_dir_all(root.path().join("robot/perception")).unwrap();
         fs::write(
             root.path().join("robot/rbm.toml"),
-            "submodules = [\"perception\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+            "submodules = [\"perception\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
         )
         .unwrap();
         fs::write(
             root.path().join("robot/perception/rbm.toml"),
-            "[[service]]\nname = \"vision.service\"\ncommand = \"b\"\n",
+            "[[services]]\nname = \"vision.service\"\ncommand = \"b\"\n",
         )
         .unwrap();
         let family =

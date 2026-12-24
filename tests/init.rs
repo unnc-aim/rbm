@@ -52,7 +52,9 @@ fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
     // ROS 2 Jazzy as the packages install it, when it is there.
     if Path::new("/opt/ros/jazzy/setup.bash").is_file() {
         assert!(
-            text.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+            text.contains(
+                "source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"
+            ),
             "{text}"
         );
     }
@@ -95,6 +97,89 @@ fn init_minimal_writes_a_short_file() {
         .unwrap();
     assert!(status.status.success(), "{}", stderr(&status));
     assert_eq!("No services found\n", stdout(&status));
+}
+
+/// The shell `[default]` names after `rbm init` wrote the file of `directory`.
+#[cfg(target_os = "linux")]
+fn shell_of_the_file(directory: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(directory.join("rbm.toml")).unwrap();
+    let written = text
+        .lines()
+        .find_map(|line| line.strip_prefix("shell = "))
+        .expect("a shell in [default]");
+    let path = written.trim_matches('"');
+    assert!(Path::new(path).is_absolute(), "{path}");
+    PathBuf::from(path)
+}
+
+/// `rbm init` in `directory`, called by the test itself, with `$SHELL` saying
+/// `login_shell`.
+#[cfg(target_os = "linux")]
+fn init_called_by_the_test(directory: &Path, login_shell: &str) {
+    std::fs::create_dir_all(directory).unwrap();
+    let output = rbm()
+        .args(["init"])
+        .current_dir(directory)
+        .env("SHELL", login_shell)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+}
+
+/// The shell `rbm init` was called from is the one the file names, whatever
+/// `$SHELL` says.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_names_the_shell_it_was_called_from() {
+    let root = fresh();
+    // A login shell by name, which the file would name instead.
+    std::fs::create_dir_all(root.path().join("shells")).unwrap();
+    let zsh = root.path().join("shells/zsh");
+    std::fs::write(&zsh, "#!/bin/sh\n").unwrap();
+    let mut command = Command::new("/bin/bash");
+    command
+        // Last on the line, so that bash forks for rbm instead of taking
+        // its place: it is the shell rbm was called from.
+        .args(["-c", &format!("'{}' init; :", env!("CARGO_BIN_EXE_rbm"))])
+        .env_remove("SUDO_ASKPASS")
+        .env("SHELL", &zsh)
+        .current_dir(root.path());
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    // As `/proc` shows the caller, which is the shell however it was named.
+    assert_eq!(
+        std::fs::canonicalize("/bin/bash").unwrap(),
+        shell_of_the_file(root.path()).canonicalize().unwrap()
+    );
+}
+
+/// Where no shell called it, the login shell is named when a unit can run its
+/// line with it and it is there, and bash otherwise.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_names_the_login_shell_where_no_shell_called_it() {
+    let root = fresh();
+    // A login shell by name only, and one whose name is not Bash or Zsh.
+    std::fs::create_dir_all(root.path().join("shells")).unwrap();
+    let zsh = root.path().join("shells/zsh");
+    std::fs::write(&zsh, "#!/bin/sh\n").unwrap();
+    for (at, login_shell, expected) in [
+        (
+            "there",
+            zsh.to_string_lossy().into_owned(),
+            Some(zsh.clone()),
+        ),
+        ("gone", "/nowhere/zsh".to_string(), None),
+        ("sh", "/bin/sh".to_string(), None),
+    ] {
+        let directory = root.path().join(at);
+        init_called_by_the_test(&directory, &login_shell);
+        assert_eq!(
+            expected.unwrap_or_else(|| PathBuf::from("/bin/bash")),
+            shell_of_the_file(&directory),
+            "{login_shell}"
+        );
+    }
 }
 
 #[test]
@@ -208,7 +293,7 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
     std::fs::create_dir_all(root.path().join("robot/src/driver_ws/src")).unwrap();
     std::fs::write(
         root.path().join("robot/rbm.toml"),
-        "[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     )
     .unwrap();
 
@@ -230,7 +315,7 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
     );
     std::fs::write(
         root.path().join("robot/src/driver_ws/rbm.toml"),
-        "[[service]]\nname = \"driver\"\ncommand = \"ros2 run driver driver_node\"\n",
+        "[[services]]\nname = \"driver\"\ncommand = \"ros2 run driver driver_node\"\n",
     )
     .unwrap();
 
@@ -347,7 +432,7 @@ fn a_config_that_is_broken_says_where() {
     let root = fresh();
     std::fs::write(
         root.path().join("rbm.toml"),
-        "[[service]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n",
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n",
     )
     .unwrap();
     let output = rbm()

@@ -13,23 +13,23 @@ mod support;
 use support::{program, stdout};
 
 const CONFIG: &str = r#"[default]
-setup = ["/opt/ros/jazzy/setup.bash"]
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
 
-[[service]]
+[[services]]
 name = "ros2-demo-talker.service"
 command = "ros2 launch demo_nodes_cpp talker.launch.xml"
 description = "ROS 2 demo talker"
 
-[[service]]
+[[services]]
 name = "ros2-demo-listener.service"
 command = "ros2 launch demo_nodes_cpp listener.launch.xml"
 
-[[service]]
+[[services]]
 name = "ros2-soem-bringup.service"
 command = "ros2 launch soem_bringup bringup.launch.xml"
 description = "SOEM bringup"
 
-[[service]]
+[[services]]
 name = "sim-world.service"
 command = "ros2 launch sim_bringup world.launch.xml"
 "#;
@@ -254,13 +254,13 @@ fn a_submodule_sees_the_rest_of_the_family_after_its_own_services() {
         robot.join("rbm.toml"),
         concat!(
             "submodules = [\"perception\"]\n",
-            "[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
         ),
     )
     .unwrap();
     fs::write(
         perception.join("rbm.toml"),
-        "[[service]]\nname = \"vision\"\ncommand = \"b\"\ndescription = \"Vision\"\n",
+        "[[services]]\nname = \"vision\"\ncommand = \"b\"\ndescription = \"Vision\"\n",
     )
     .unwrap();
 
@@ -427,7 +427,7 @@ fn beside_ros() -> (tempfile::TempDir, PathBuf) {
     fs::write(
         ws.join("rbm.toml"),
         format!(
-            "[default]\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            "[default]\nsource_scripts = [\"{}\", \"install/setup.bash\"]\n",
             ros.join("setup.bash").display()
         ),
     )

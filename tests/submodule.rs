@@ -28,20 +28,20 @@ impl Fixture {
         };
         write(
             "rbm.toml",
-            "submodules = [\"perception\", \"nowhere/deep\", \"broken\"]\n\n[[service]]\nname = \"base\"\ncommand = \"a\"\n",
+            "submodules = [\"perception\", \"nowhere/deep\", \"broken\"]\n\n[[services]]\nname = \"base\"\ncommand = \"a\"\n",
         );
         write(
             "perception/rbm.toml",
-            "submodules = [\"src/driver_ws\"]\n\n[[service]]\nname = \"vision\"\ncommand = \"b\"\n",
+            "submodules = [\"src/driver_ws\"]\n\n[[services]]\nname = \"vision\"\ncommand = \"b\"\n",
         );
         write(
             "perception/src/driver_ws/rbm.toml",
-            "[[service]]\nname = \"driver\"\ncommand = \"d\"\n",
+            "[[services]]\nname = \"driver\"\ncommand = \"d\"\n",
         );
         write("broken/rbm.toml", "submodules = [\n");
         write(
             "loose/rbm.toml",
-            "[[service]]\nname = \"loose\"\ncommand = \"e\"\n",
+            "[[services]]\nname = \"loose\"\ncommand = \"e\"\n",
         );
         Self { temp, workspace }
     }
@@ -196,7 +196,7 @@ fn add_registers_a_directory_that_has_a_file() {
     let file_there = fixture.path("deep/a/b/rbm.toml");
     std::fs::write(
         &file_there,
-        "[[service]]\nname = \"deep\"\ncommand = \"f\"\n",
+        "[[services]]\nname = \"deep\"\ncommand = \"f\"\n",
     )
     .unwrap();
     let from_inside = fixture.rbm(
@@ -421,7 +421,9 @@ fn remove_takes_one_out_again() {
     );
     assert!(last.status.success(), "{}", stderr(&last));
     assert!(
-        fixture.file().starts_with("[[service]]\nname = \"base\"\n"),
+        fixture
+            .file()
+            .starts_with("[[services]]\nname = \"base\"\n"),
         "{}",
         fixture.file()
     );

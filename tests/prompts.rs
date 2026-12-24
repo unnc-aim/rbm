@@ -16,14 +16,14 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(
         workspace.join("rbm.toml"),
         format!(
-            "submodules = [\"sub\"]\n\n[systemd]\nunit_dir = \"{}\"\n\n[[service]]\nname = \"a\"\ncommand = \"a\"\n",
+            "submodules = [\"sub\"]\n\n[systemd]\nunit_dir = \"{}\"\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n",
             temp.path().join("units").display()
         ),
     )
     .unwrap();
     std::fs::write(
         submodule.join("rbm.toml"),
-        "[[service]]\nname = \"b\"\ncommand = \"b\"\n",
+        "[[services]]\nname = \"b\"\ncommand = \"b\"\n",
     )
     .unwrap();
 

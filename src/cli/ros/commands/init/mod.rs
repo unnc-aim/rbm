@@ -10,7 +10,7 @@ use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::edit;
-use crate::cli::ros::config::{FILE_NAME, SYSTEM_FILE, Workspace};
+use crate::cli::ros::config::{BASH, FILE_NAME, SYSTEM_FILE, Workspace, runs_a_unit};
 use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
@@ -155,12 +155,16 @@ fn enclosing(directory: &Path) -> CliResult<Option<(PathBuf, String)>> {
     Ok(Some((above.path, relative)))
 }
 
-/// Who the services of a new file run as: whoever runs rbm, and the user who
-/// asked for root when root runs it.
+/// Who the services of a new file run as, and with which shell: whoever runs
+/// rbm, and the user who asked for root when root runs it.
 struct Identity {
     user: String,
     group: String,
     home: PathBuf,
+    /// The shell the file names: the one `rbm init` was called from when a
+    /// unit can run its line with it, and otherwise the login shell of the
+    /// user when that is one and is there, and bash.
+    shell: PathBuf,
     /// The user who asked for root, when root is running.
     owner: Option<(u32, u32)>,
 }
@@ -179,10 +183,43 @@ impl Identity {
         Ok(Identity {
             user,
             group,
+            shell: caller(std::process::id())
+                .into_iter()
+                .chain(std::iter::once(account.login_shell.clone()))
+                .find(|shell| runs_a_unit(shell) && shell.is_file())
+                .unwrap_or_else(|| PathBuf::from(BASH)),
             home: account.home,
             owner,
         })
     }
+}
+
+/// The program of the process that called `pid`, as Linux shows it, and
+/// `None` where it cannot be seen, as on macOS. A command of sudo comes out
+/// of one or two of its processes: in a terminal a monitor runs it, under
+/// the sudo that was typed. So every sudo in a row is passed over, and what
+/// ran sudo is the caller.
+fn caller(pid: u32) -> Option<PathBuf> {
+    let mut above = parent_process(pid)?;
+    loop {
+        let called = program(above);
+        if called.file_name().is_none_or(|name| name != "sudo") {
+            return Some(called);
+        }
+        above = parent_process(above)?;
+    }
+}
+
+/// The parent of a process, as `/proc` says.
+fn parent_process(pid: u32) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find(|line| line.starts_with("PPid:"))?;
+    line["PPid:".len()..].trim().parse().ok()
+}
+
+/// The program a process runs, as `/proc` shows it.
+fn program(pid: u32) -> PathBuf {
+    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default()
 }
 
 /// A new file for the workspace. With `minimal`, what there is to edit and
@@ -213,9 +250,9 @@ struct Machine {
     /// The setup script of the ROS installation, Jazzy as the example on a
     /// machine without one.
     ros_setup: String,
-    /// The `setup` of `[default]` as a line, commented out without an
-    /// installation to source.
-    setup: String,
+    /// The `source_scripts` of `[default]` as a line, commented out without
+    /// an installation to source.
+    source_scripts: String,
     /// What the `environment` of `[default]` is for, ending the comment above
     /// it.
     example: &'static str,
@@ -242,9 +279,13 @@ impl Machine {
         } else {
             "install/setup.bash"
         };
-        let setup = format!(
+        let source_scripts = format!(
             "{} = [{}, {}]",
-            if distro.is_some() { "setup" } else { "# setup" },
+            if distro.is_some() {
+                "source_scripts"
+            } else {
+                "# source_scripts"
+            },
             string(&ros_setup),
             string(workspace_setup)
         );
@@ -255,7 +296,7 @@ impl Machine {
                 " For example ROS_IP = 192.168.1.10, for other machines to find this one.",
                 "environment = {}\n".to_string(),
                 "# ROS 1 needs a master before anything else runs.\n\
-                 # [[service]]\n\
+                 # [[services]]\n\
                  # name = \"roscore\"\n\
                  # command = \"roscore\"\n\
                  #\n",
@@ -276,7 +317,7 @@ impl Machine {
         Machine {
             ros1,
             ros_setup,
-            setup,
+            source_scripts,
             example,
             environment,
             master,
@@ -290,7 +331,7 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
     let Machine {
         ros1,
         ros_setup,
-        setup,
+        source_scripts,
         example,
         environment,
         master,
@@ -334,9 +375,10 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 # below this directory, and `rbm` works on the nearest one.
 #
 # Notes:
-# 1) each [[service]] becomes <name>.service, and needs only name and command.
-#    Tip: instead of writing services by hand, run `rbm add` to look into the
-#    packages of the workspace: launch files, executables and their arguments.
+# 1) each [[services]] becomes <name>.service, needs only name and command, and
+#    runs where this file is. Tip: instead of writing services by hand, run
+#    `rbm add` to look into the packages of the workspace: launch files,
+#    executables and their arguments.
 #    `rbm add --external` offers a package from outside the workspace too.
 # 2) a service can list `requires`, the services of this file that must be up
 #    first. Example: if A requires B, unit A gets Requires=B and After=B.
@@ -349,10 +391,10 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 #    `sudo rbm start <name>`, or include it with `--all`. Useful on demand.
 # 6) a service can set `stop = "manual"` to keep it running: stop, disable,
 #    update and uninstall leave it alone. Name it, or pass `--all`, to stop it.
-# 7) a service can set `user = "root"` to run as root, and `setup` of its own,
-#    in place of the `setup` of [default]: /opt/ros/<distro>/setup.bash alone
-#    for a package that came with ROS, or [] to source nothing.
-# 8) a service whose setup script is missing is skipped with a warning, and
+# 7) a service can set `user = "root"` to run as root, and `source_scripts` of
+#    its own, in place of those of [default]: /opt/ros/<distro>/setup.bash
+#    alone for a package that came with ROS, or [] to source nothing.
+# 8) a service whose source script is missing is skipped with a warning, and
 #    the others are still installed. For a package of the workspace, build
 #    the workspace first.
 {notes}#
@@ -380,18 +422,18 @@ unit_dir = "/etc/systemd/system"
 wanted_by = "multi-user.target"
 
 # What every service takes, unless one of them says otherwise: the account,
-# the restart policy, the setup scripts and the variables.
+# the shell, the restart policy, the source scripts and the variables.
 # Set `user = "root"` on a service to force that one to run as root.
 [default]
 user = {user}
 group = {group}
 home = {home}
-shell = "/bin/bash"
+shell = {shell}
 restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command, in order; a relative path
 # starts at this directory.
-{setup}
+{source_scripts}
 
 # Variables for every service. A service adds its own with
 # environment = {{ KEY = "value" }}.{example}
@@ -400,20 +442,20 @@ restart_sec = 3
 #  - is kept running by `stop = "manual"`: apply, update and uninstall
 #    leave it alone
 #  - runs a globally installed package (foxglove_bridge from /opt/ros), so
-#    it carries its own `setup` and does not depend on this workspace
+#    it carries its own `source_scripts` and does not depend on this workspace
 #    being built
-# [[service]]
+# [[services]]
 # name = "foxglove-bridge"
 # command = "{foxglove}"
 # description = "ROS2 Foxglove Bridge"
-# # In place of the `setup` of [default]; an empty list sources nothing at all.
-# setup = [{ros_setup}]
+# # In place of the `source_scripts` of [default]; an empty list sources nothing.
+# source_scripts = [{ros_setup}]
 # # Stopped, disabled or removed only when named.
 # stop = "manual"
 #
 # Example of a service that:
 #  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
-# [[service]]
+# [[services]]
 # name = "soem-bringup"
 # command = "{soem}"
 # description = "ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)"
@@ -426,7 +468,7 @@ restart_sec = 3
 #  - may perform dangerous operations (e.g. motor control), and
 #  - should not start on boot (enable = false), nor with the other
 #    services (start = "manual")
-# [[service]]
+# [[services]]
 # name = "infantry-chassis"
 # command = "{chassis}"
 # description = "ROS2 Infantry Chassis Controller"
@@ -439,7 +481,7 @@ restart_sec = 3
 #
 # Example of a service that uses CPU affinity to restrict which cores it can
 # run on.
-# [[service]]
+# [[services]]
 # name = "sp-vision-autoaim"
 # command = "{autoaim}"
 # description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
@@ -447,16 +489,15 @@ restart_sec = 3
 # # How systemd restarts this one, in place of [default].
 # restart = "always"
 # restart_sec = 10
-# # Where it runs, and where a relative `setup` starts; this directory.
-# dir = "."
 # # Variables on top of the `environment` in [default].
 # environment = {{ RCUTILS_COLORIZED_OUTPUT = "0" }}
 "#,
         user = string(&identity.user),
         group = string(&identity.group),
         home = string(&identity.home.to_string_lossy()),
+        shell = string(&identity.shell.to_string_lossy()),
         ros_setup = string(ros_setup),
-        setup = setup,
+        source_scripts = source_scripts,
         notes = notes,
         commands = commands,
         example = example,
@@ -484,10 +525,10 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 #   sudo rbm apply   write the unit files, start the services, start them on boot
 #   rbm status       see what the services are doing
 #
-# A service is a [[service]] table at the end of this file, and becomes
+# A service is a [[services]] table at the end of this file, and becomes
 # <name>.service. Everything but name and command is optional:
 #
-{master}# [[service]]
+{master}# [[services]]
 # name = "bringup"
 # command = "{launch}"
 # description = "What it does, as systemd shows it"
@@ -497,13 +538,12 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # options = {{ CPUAffinity = "2 3" }}
 # # Run as root, in place of the account of [default].
 # user = "root"
-# # In place of the `setup` of [default]; a relative path starts at `dir`.
-# setup = [{ros_setup}]
+# # In place of the `source_scripts` of [default]; a relative path starts at
+# # this directory.
+# source_scripts = [{ros_setup}]
 # # How systemd restarts this one, in place of [default].
 # restart = "always"
 # restart_sec = 10
-# # Where it runs, and where a relative `setup` starts; this directory.
-# dir = "."
 # # Started only when named, and not on boot.
 # start = "manual"
 # # Stopped, disabled or removed only when named.
@@ -518,17 +558,18 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # submodules = ["perception", "src/driver_ws"]
 
 # How the services run, unless one of them says otherwise. A service sets
-# user, group, home, setup, restart, restart_sec or environment of its own.
+# user, group, home, shell, source_scripts, restart, restart_sec or
+# environment of its own.
 [default]
 user = {user}
 group = {group}
 home = {home}
-shell = "/bin/bash"
+shell = {shell}
 restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command; a relative path
 # starts at this directory.
-{setup}
+{source_scripts}
 
 # Variables for every service. A service adds its own with
 # environment = {{ KEY = "value" }}.{example}
@@ -536,8 +577,9 @@ restart_sec = 3
         user = string(&identity.user),
         group = string(&identity.group),
         home = string(&identity.home.to_string_lossy()),
+        shell = string(&identity.shell.to_string_lossy()),
         ros_setup = string(&machine.ros_setup),
-        setup = machine.setup,
+        source_scripts = machine.source_scripts,
         example = machine.example,
         environment = machine.environment,
         master = machine.master,

@@ -35,29 +35,29 @@ mkdir -p "$work/robot/src" "$work/nested/sim"
 cat >"$work/rbm.toml" <<'EOF'
 submodules = ["robot", "nested/sim"]
 
-[[service]]
+[[services]]
 name = "base"
 command = "ros2 launch robot_bringup base.launch.py"
 description = "What every robot needs first"
 EOF
 cat >"$work/robot/rbm.toml" <<'EOF'
-[[service]]
+[[services]]
 name = "ros2-demo-talker"
 command = "ros2 launch demo_nodes_cpp talker.launch.xml"
 description = "ROS 2 demo talker"
 
-[[service]]
+[[services]]
 name = "ros2-demo-listener"
 command = "ros2 launch demo_nodes_cpp listener.launch.xml"
 description = "ROS 2 demo listener"
 
-[[service]]
+[[services]]
 name = "ros2-soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.xml"
 description = "SOEM bringup"
 EOF
 cat >"$work/nested/sim/rbm.toml" <<'EOF'
-[[service]]
+[[services]]
 name = "sim-world"
 command = "ros2 launch sim_bringup world.launch.xml"
 EOF

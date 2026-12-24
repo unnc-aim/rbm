@@ -56,7 +56,7 @@ pub struct Installed {
     pub enable_only: Vec<String>,
     /// Installed but not started: `start = "manual"`.
     pub deferred_start: Vec<String>,
-    /// Not installed: a setup script is missing, or a file was in the way.
+    /// Not installed: a source script is missing, or a file was in the way.
     pub skipped: Vec<String>,
 }
 
@@ -106,31 +106,13 @@ fn their(units: &[String]) -> &'static str {
     if units.len() == 1 { "its" } else { "their" }
 }
 
-/// Whether a service runs where its file says: `dir` is a directory. One this
-/// process may not look into is taken as one, and root looks again.
-pub fn check_directory(unit: &Unit) -> CliResult<()> {
-    match std::fs::metadata(&unit.directory) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
-        _ => Err(CliError::with_help(
-            format!(
-                "the directory of {} is not a directory: {}",
-                unit.unit,
-                unit.directory.display()
-            ),
-            "fix `dir` in the config, or create the directory".to_string(),
-        )),
-    }
-}
-
 /// Write the unit files and reload systemd; nothing is started.
 pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
     let mut installed = Installed::default();
     let mut wrote = false;
     for unit in units {
-        check_directory(unit)?;
         let missing: Vec<PathBuf> = unit
-            .setup
+            .source_scripts
             .iter()
             .filter(|script| !script.is_file())
             .cloned()
@@ -139,10 +121,10 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
             for script in &missing {
                 session
                     .shell
-                    .warning(format!("setup script not found: {}", script.display()));
+                    .warning(format!("source script not found: {}", script.display()));
             }
             session.shell.warning(format!(
-                "skipping {}: if it runs a package installed with ROS, give the service its own `setup`; if it needs this workspace, build the workspace first",
+                "skipping {}: if it runs a package installed with ROS, give the service its own `source_scripts`; if it needs this workspace, build the workspace first",
                 unit.unit
             ));
             installed.skipped.push(unit.unit.clone());
@@ -326,10 +308,10 @@ pub fn update(session: &Session, family: &Family, chosen: &[Unit], whole: bool) 
         previous.retain(|unit| chosen.iter().any(|named| &named.unit == unit));
     }
 
-    // A service whose setup script is missing stays as it is, running or not.
+    // A service whose source script is missing stays as it is, running or not.
     let ready: Vec<String> = chosen
         .iter()
-        .filter(|unit| unit.setup.iter().all(|script| script.is_file()))
+        .filter(|unit| unit.source_scripts.iter().all(|script| script.is_file()))
         .map(|unit| unit.unit.clone())
         .collect();
     let guarded: Vec<String> = chosen

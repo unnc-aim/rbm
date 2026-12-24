@@ -9,9 +9,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-/// A workspace as `rbm init` writes it for a robot, with its sources under
-/// `src/`, a directory of its own for a service to run in, and a submodule
-/// with sources of its own.
+/// A workspace as `rbm init` writes it for a robot, with sources under `src/`
+/// and under a directory of their own, and a submodule with sources of its own.
 struct Fixture {
     temp: tempfile::TempDir,
     colcon: PathBuf,
@@ -55,7 +54,7 @@ exit "${{COLCON_EXIT:-0}}"
     .unwrap();
     std::fs::set_permissions(&colcon, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // A setup script from outside the workspace, which says so.
+    // A source script from outside the workspace, which says so.
     let ros = path.join("ros");
     std::fs::create_dir_all(&ros).unwrap();
     std::fs::write(ros.join("setup.bash"), "export FROM_SETUP=sourced\n").unwrap();
@@ -67,12 +66,12 @@ exit "${{COLCON_EXIT:-0}}"
         robot.join("rbm.toml"),
         format!(
             "submodules = [\"perception\"]\n\n\
-             [default]\nsetup = [\"{}\", \"{}/missing/setup.bash\", \"install/setup.bash\"]\n\n\
-             [[service]]\nname = \"talker\"\ncommand = \"ros2 launch demo talker.launch.xml\"\n\n\
-             [[service]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo listener\"\n\n\
-             [[service]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\n\
-             [[service]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\ndir = \"ws\"\n\n\
-             [[service]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n",
+             [default]\nsource_scripts = [\"{}\", \"{}/missing/setup.bash\", \"install/setup.bash\"]\n\n\
+             [[services]]\nname = \"talker\"\ncommand = \"ros2 launch demo talker.launch.xml\"\n\n\
+             [[services]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo listener\"\n\n\
+             [[services]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\n\
+             [[services]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\n\n\
+             [[services]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n",
             ros.join("setup.bash").display(),
             ros.display()
         ),
@@ -83,8 +82,8 @@ exit "${{COLCON_EXIT:-0}}"
     std::fs::write(
         perception.join("rbm.toml"),
         format!(
-            "[default]\nsetup = [\"{}\"]\n\n\
-             [[service]]\nname = \"detection\"\ncommand = \"ros2 run vision detect\"\n",
+            "[default]\nsource_scripts = [\"{}\"]\n\n\
+             [[services]]\nname = \"detection\"\ncommand = \"ros2 run vision detect\"\n",
             ros.join("setup.bash").display()
         ),
     )
@@ -140,10 +139,11 @@ fn a_service_builds_the_package_it_runs_where_it_runs() {
     let output = fixture.build(robot, &["talker", "listener.service", "driver"], None);
     assert!(output.status.success(), "{}", text(&output));
 
-    // Two services on one package: one build there, the package named once;
-    // then the service with a directory of its own, built there. The setup
-    // script from outside is sourced first, the one of the workspace is not,
-    // as it is what the build is about to make.
+    // Two services on one package: the package named once. Every service of
+    // the file runs where the file is, so the third joins the same build, the
+    // packages in the order they were named. The source script from outside is
+    // sourced first, the one of the workspace is not, as it is what the build
+    // is about to make.
     assert_eq!(
         vec![
             format!("cwd={}", shown(robot)),
@@ -151,34 +151,26 @@ fn a_service_builds_the_package_it_runs_where_it_runs() {
             "arg=build".into(),
             "arg=--packages-select".into(),
             "arg=demo".into(),
-            format!("cwd={}", shown(&robot.join("ws"))),
-            "from_setup=sourced".into(),
-            "arg=build".into(),
-            "arg=--packages-select".into(),
             "arg=driver".into(),
         ],
         fixture.asked()
     );
     let said = text(&output);
     assert!(
-        said.contains(&format!("Building demo in {}", shown(robot))),
+        said.contains(&format!("Building demo, driver in {}", shown(robot))),
         "{said}"
     );
-    assert!(
-        said.contains(&format!("Building driver in {}", shown(&robot.join("ws")))),
-        "{said}"
-    );
-    // A setup script from outside that is not there is said, and left out,
+    // A source script from outside that is not there is said, and left out,
     // once per build; the one of the workspace is not, as it is what the build
     // makes.
     assert!(
         said.contains(&format!(
-            "setup script not found: {}; building without it",
+            "source script not found: {}; building without it",
             shown(&robot.parent().unwrap().join("ros/missing/setup.bash"))
         )),
         "{said}"
     );
-    assert_eq!(2, said.matches("setup script not found").count(), "{said}");
+    assert_eq!(1, said.matches("source script not found").count(), "{said}");
     assert!(!said.contains("install/setup.bash"), "{said}");
 }
 
@@ -244,9 +236,10 @@ fn the_exit_status_of_colcon_is_rbm_s() {
             .count()
     );
 
-    // Nothing is run after a build that failed.
+    // Nothing is run after a build that failed: the submodule's, which comes
+    // next, is left out.
     std::fs::write(&fixture.log, "").unwrap();
-    let failed = fixture.build(&fixture.robot, &["talker", "driver"], Some(1));
+    let failed = fixture.build(&fixture.robot, &["detection", "talker"], Some(1));
     assert_eq!(Some(1), failed.status.code());
     assert_eq!(
         1,
@@ -267,7 +260,7 @@ fn a_dry_run_lists_what_would_run() {
     let said = text(&output);
     assert!(
         said.contains(&format!(
-            "Planned `{} build --packages-select demo` in {}",
+            "Planned `{} build --packages-select demo driver` in {}",
             shown(&fixture.colcon),
             shown(robot)
         )),
@@ -280,13 +273,17 @@ fn a_dry_run_lists_what_would_run() {
         )),
         "{said}"
     );
+    // A service of the submodule is built there, after the workspace.
+    let output = fixture.build(robot, &["detection", "--dry-run"], None);
+    assert!(output.status.success(), "{}", text(&output));
     assert!(
-        said.contains(&format!(
-            "Planned `{} build --packages-select driver` in {}",
+        text(&output).contains(&format!(
+            "Planned `{} build --packages-select vision` in {}",
             shown(&fixture.colcon),
-            shown(&robot.join("ws"))
+            shown(&fixture.perception)
         )),
-        "{said}"
+        "{}",
+        text(&output)
     );
     assert_eq!(Vec::<String>::new(), fixture.asked());
 }
@@ -397,12 +394,12 @@ fn without_a_service_every_workspace_of_the_tree_is_built_whole() {
         fixture.asked()
     );
 
-    // A setup script that is not there is said once per build, however many
+    // A source script that is not there is said once per build, however many
     // services share it.
     std::fs::write(&fixture.log, "").unwrap();
     let output = fixture.build(robot, &["talker", "listener"], None);
     assert!(
-        text(&output).matches("setup script not found").count() == 1,
+        text(&output).matches("source script not found").count() == 1,
         "{}",
         text(&output)
     );

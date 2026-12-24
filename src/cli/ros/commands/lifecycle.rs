@@ -137,12 +137,12 @@ mod tests {
         fs::create_dir_all(root.path().join("robot/perception")).unwrap();
         fs::write(
             root.path().join("robot/rbm.toml"),
-            "submodules = [\"perception\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+            "submodules = [\"perception\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
         )
         .unwrap();
         fs::write(
             root.path().join("robot/perception/rbm.toml"),
-            "[[service]]\nname = \"vision.service\"\ncommand = \"b\"\n",
+            "[[services]]\nname = \"vision.service\"\ncommand = \"b\"\n",
         )
         .unwrap();
         let family =

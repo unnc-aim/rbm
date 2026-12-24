@@ -28,20 +28,20 @@ fn workspace() -> (TempDir, Workspace) {
     };
     write(
         "rbm.toml",
-        "submodules = [\"perception\", \"nowhere/deep\", \"broken\"]\n\n[[service]]\nname = \"base\"\ncommand = \"a\"\n",
+        "submodules = [\"perception\", \"nowhere/deep\", \"broken\"]\n\n[[services]]\nname = \"base\"\ncommand = \"a\"\n",
     );
     write(
         "perception/rbm.toml",
-        "submodules = [\"src/driver_ws\"]\n\n[[service]]\nname = \"vision\"\ncommand = \"b\"\n\n[[service]]\nname = \"detection.service\"\ncommand = \"c\"\n",
+        "submodules = [\"src/driver_ws\"]\n\n[[services]]\nname = \"vision\"\ncommand = \"b\"\n\n[[services]]\nname = \"detection.service\"\ncommand = \"c\"\n",
     );
     write(
         "perception/src/driver_ws/rbm.toml",
-        "[[service]]\nname = \"driver\"\ncommand = \"d\"\n",
+        "[[services]]\nname = \"driver\"\ncommand = \"d\"\n",
     );
     write("broken/rbm.toml", "submodules = [\n");
     write(
         "loose/rbm.toml",
-        "[[service]]\nname = \"loose\"\ncommand = \"e\"\n",
+        "[[services]]\nname = \"loose\"\ncommand = \"e\"\n",
     );
     let opened = Workspace::open(&root.join("rbm.toml")).unwrap();
     (temp, opened)
@@ -102,7 +102,7 @@ fn a_workspace_with_nothing_registered_says_so() {
     let temp = TempDir::new().unwrap();
     std::fs::write(
         temp.path().join("rbm.toml"),
-        "[[service]]\nname = \"a\"\ncommand = \"b\"\n",
+        "[[services]]\nname = \"a\"\ncommand = \"b\"\n",
     )
     .unwrap();
     let workspace = Workspace::open(&temp.path().join("rbm.toml")).unwrap();

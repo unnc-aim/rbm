@@ -57,7 +57,7 @@ pub fn body(unit: &Unit) -> String {
     text.push_str(&format!(
         "ExecStart={} -lc {}\n",
         unit.shell.display(),
-        shell_arguments(&unit.setup, &unit.command)
+        shell_arguments(&unit.source_scripts, &unit.command)
     ));
     for (key, value) in &unit.options {
         text.push_str(&format!("{key}={value}\n"));
@@ -150,11 +150,11 @@ fn assignment(key: &str, value: &str) -> String {
     }
 }
 
-/// The words `ExecStart` gives the shell: a login shell sources the setup
-/// scripts and hands the command on to a shell of its own, which takes its
-/// place. So the command is a line as it would be typed, with a variable in
-/// front of it, a `cd` or a pipe, and a plain program ends up as the main
-/// process of the unit, where the signals of systemd reach it.
+/// The words `ExecStart` gives the shell: a login shell sources the scripts
+/// and hands the command on to a shell of its own, which takes its place. So
+/// the command is a line as it would be typed, with a variable in front of
+/// it, a `cd` or a pipe, and a plain program ends up as the main process of
+/// the unit, where the signals of systemd reach it.
 ///
 /// systemd unquotes and expands `ExecStart` itself before Bash sees it, so
 /// anything unusual goes through a double-quoted, escaped form. Plain paths
@@ -178,7 +178,7 @@ pub fn shell_arguments(scripts: &[PathBuf], command: &str) -> String {
     format!("{first} rbm {last}")
 }
 
-/// What the shell of a unit runs: the setup scripts, then the command as it
+/// What the shell of a unit runs: the source scripts, then the command as it
 /// was given, in a shell that takes its place.
 fn shell_line(scripts: &[PathBuf]) -> String {
     let sources = scripts
@@ -240,8 +240,12 @@ fn systemd_escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
-    use crate::cli::ros::config::{Policy, Workspace};
+    use uzers::os::unix::UserExt;
+
+    use crate::cli::ros::config::{Policy, Workspace, runs_a_unit};
     use tempfile::TempDir;
 
     fn unit(text: &str) -> Unit {
@@ -254,7 +258,7 @@ mod tests {
     #[test]
     fn a_unit_file_is_the_body_between_two_lines_of_rbm() {
         let unit = unit(
-            "[[service]]\nname = \"talker\"\ncommand = \"ros2 run demo talker\"\ndescription = \"Talker\"\n",
+            "[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo talker\"\ndescription = \"Talker\"\n",
         );
         let rendered = render(&unit);
         let mut lines = rendered.lines();
@@ -277,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_unit_that_was_touched_is_not_intact_and_one_of_another_tool_is_not_rbm_s() {
-        let unit = unit("[[service]]\nname = \"a\"\ncommand = \"a\"\n");
+        let unit = unit("[[services]]\nname = \"a\"\ncommand = \"a\"\n");
         let rendered = render(&unit);
 
         let touched = rendered.replace("Type=simple", "Type=exec");
@@ -299,10 +303,11 @@ group = "ros"
 home = "/home/ros"
 restart = "always"
 restart_sec = 5
-setup = ["/opt/ros/jazzy/setup.bash"]
+shell = "/bin/bash"
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
 environment = { ROS_DOMAIN_ID = 42, RCUTILS_CONSOLE_OUTPUT_FORMAT = "message" }
 
-[[service]]
+[[services]]
 name = "chassis"
 command = "ros2 launch chassis bringup.launch.py"
 description = "Chassis controller"
@@ -311,7 +316,7 @@ options = { CPUAffinity = "1 2", Nice = -5 }
 environment = { ROS_DOMAIN_ID = 7, RUST_LOG = "a b" }
 start = "manual"
 
-[[service]]
+[[services]]
 name = "power"
 command = "ros2 run power on"
 "#,
@@ -343,7 +348,7 @@ command = "ros2 run power on"
     #[test]
     fn a_service_that_sets_its_own_restart_writes_it_over_the_default() {
         let unit = unit(
-            "[default]\nrestart = \"always\"\nrestart_sec = 3\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
+            "[default]\nrestart = \"always\"\nrestart_sec = 3\n\n[[services]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
         );
         let text = body(&unit);
         assert!(
@@ -352,20 +357,83 @@ command = "ros2 run power on"
         );
     }
 
+    /// The name of the primary group of `user`.
+    fn group_of(user: &uzers::User) -> String {
+        uzers::get_group_by_gid(user.primary_group_id())
+            .map(|group| group.name().to_string_lossy().into_owned())
+            .unwrap()
+    }
+
+    /// The shell a unit of `account` runs with when none is named: its login
+    /// shell when a unit can run its line, and bash otherwise.
+    fn shell_of(account: &uzers::User) -> String {
+        if runs_a_unit(Path::new(account.shell())) {
+            account.shell().display().to_string()
+        } else {
+            "/bin/bash".to_string()
+        }
+    }
+
     #[test]
-    fn a_service_without_a_group_and_a_home_leaves_them_to_systemd() {
-        let unit = unit("[[service]]\nname = \"a\"\ncommand = \"a\"\n");
+    fn a_service_without_an_account_of_its_own_runs_as_whoever_runs_rbm() {
+        let unit = unit("[[services]]\nname = \"a\"\ncommand = \"a\"\n");
+        // Whoever runs rbm, and the user who asked for root when root does.
+        let sudo_user = std::env::var("SUDO_USER")
+            .ok()
+            .filter(|_| uzers::get_effective_uid() == 0);
+        let user = sudo_user.unwrap_or_else(|| {
+            uzers::get_user_by_uid(uzers::get_effective_uid())
+                .map(|user| user.name().to_string_lossy().into_owned())
+                .expect("the user who runs the tests is known")
+        });
+        assert_eq!(user, unit.user);
+        let account = uzers::get_user_by_name(&user).expect("a known user");
         let text = body(&unit);
-        assert!(text.contains("User=root\nWorkingDirectory="), "{text}");
-        assert!(!text.contains("Group="), "{text}");
-        assert!(text.contains("Environment=HOME=/root"), "{text}");
+        assert!(
+            text.contains(&format!("User={user}\nGroup={}\n", group_of(&account))),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "Environment=HOME={}\n",
+                account.home_dir().display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("ExecStart={} -lc ", shell_of(&account))),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_named_account_brings_its_group_its_home_and_its_shell() {
+        let unit =
+            unit("[default]\nuser = \"root\"\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n");
+        let root = uzers::get_user_by_name("root").expect("root is on every machine");
+        let text = body(&unit);
+        assert!(
+            text.contains(&format!(
+                "User=root\nGroup={}\nWorkingDirectory=",
+                group_of(&root)
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("Environment=HOME={}\n", root.home_dir().display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("ExecStart={} -lc ", shell_of(&root))),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_command_stays_whole_between_the_quotes_of_systemd() {
         // A quote is passed on between single quotes; a dollar takes the
         // double-quoted form, where systemd reads it from `$$`.
-        let quoted = unit("[[service]]\nname = \"a\"\ncommand = \"echo \\\"a b\\\"\"\n");
+        let quoted = unit("[[services]]\nname = \"a\"\ncommand = \"echo \\\"a b\\\"\"\n");
         assert!(
             body(&quoted).contains("-lc 'exec bash -c \"$1\"' rbm 'echo \"a b\"'\n"),
             "{}",
@@ -373,7 +441,7 @@ command = "ros2 run power on"
         );
 
         let unit = unit(
-            "[[service]]\nname = \"a\"\nsetup = [\"/opt/ros foxy/setup.bash\", \"/home/a$b/setup.bash\"]\ncommand = \"PYTHONPATH=$PWD/patch:$PYTHONPATH ros2 launch a b.launch.py\"\n",
+            "[[services]]\nname = \"a\"\nsource_scripts = [\"/opt/ros foxy/setup.bash\", \"/home/a$b/setup.bash\"]\ncommand = \"PYTHONPATH=$PWD/patch:$PYTHONPATH ros2 launch a b.launch.py\"\n",
         );
         let text = body(&unit);
         assert!(
@@ -431,7 +499,7 @@ command = "ros2 run power on"
     }
 
     #[test]
-    fn a_command_runs_once_the_setup_was_sourced_and_only_then() {
+    fn a_command_runs_once_the_source_scripts_were_sourced_and_only_then() {
         let root = TempDir::new().unwrap();
         std::fs::write(root.path().join("ok.sh"), "export FROM_SETUP=1\n").unwrap();
         std::fs::write(root.path().join("broken.sh"), "false\n").unwrap();

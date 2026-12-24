@@ -1,11 +1,11 @@
 //! The `add` wizard: finding what a workspace can run, and writing it into
 //! its `rbm.toml`.
 //!
-//! The packages of the workspace are those that its setup scripts bring in,
+//! The packages of the workspace are those that its source scripts bring in,
 //! read off the filesystem the way ROS reads them; only what `--show-args`
 //! says is asked of ROS itself. With `--external`, what the scripts bring in
 //! from outside the workspace follows after them, the packages that came with
-//! ROS above all. A setup script that is not there, as in a workspace that was
+//! ROS above all. A source script that is not there, as in a workspace that was
 //! never built, is looked past. Offered are the packages with something to
 //! run, a launch file or an executable. For each package the person at the
 //! terminal says how to run it, with what arguments, and under what name; the
@@ -25,29 +25,29 @@ use crate::cli::ros::inspect::introspect::{self, Argument, Package};
 use crate::cli::ros::terminal::prompt::{self, Prompts};
 use crate::cli::shell::Shell;
 
-/// What the workspace can run, and through which setup scripts.
+/// What the workspace can run, and through which source scripts.
 pub(in crate::cli) struct Found {
     /// Every package found, those of the workspace first.
     pub packages: Vec<Package>,
-    /// The setup scripts that are there.
+    /// The source scripts that are there.
     pub present: Vec<PathBuf>,
     /// Those that are not, by path.
     pub missing: Vec<String>,
 }
 
-/// The packages of the workspace, and with `external` what its setup scripts
+/// The packages of the workspace, and with `external` what its source scripts
 /// bring in from elsewhere, after them. A script that is not there, as in a
 /// workspace that was never built, is looked past; only when there is none
 /// at all is nothing to be found.
 pub(in crate::cli) fn found(workspace: &Workspace, external: bool) -> CliResult<Found> {
-    let setup = workspace.setup();
-    let present: Vec<PathBuf> = setup
+    let scripts = workspace.source_scripts();
+    let present: Vec<PathBuf> = scripts
         .iter()
         .filter(|script| script.is_file())
         .cloned()
         .collect();
-    let missing = introspect::missing(&setup);
-    if !setup.is_empty() && missing.len() == setup.len() {
+    let missing = introspect::missing(&scripts);
+    if !scripts.is_empty() && missing.len() == scripts.len() {
         return Err(CliError::failure(introspect::not_found(&missing)));
     }
     let (own, elsewhere): (Vec<Package>, Vec<Package>) = introspect::packages(&present)
@@ -78,9 +78,9 @@ impl Found {
     }
 }
 
-fn runs(setup: &[PathBuf], package: &Package) -> bool {
+fn runs(scripts: &[PathBuf], package: &Package) -> bool {
     !package.launch_files().is_empty()
-        || introspect::executables(setup, package).is_ok_and(|names| !names.is_empty())
+        || introspect::executables(scripts, package).is_ok_and(|names| !names.is_empty())
 }
 
 /// How a package is run.
@@ -125,22 +125,22 @@ pub fn run(
     let found = found(&workspace, external)?;
     for script in &found.missing {
         shell.warning(format!(
-            "setup script not found: {script}; looking into the rest without it"
+            "source script not found: {script}; looking into the rest without it"
         ));
     }
-    let setup = &found.present;
+    let scripts = &found.present;
 
     let targets = targets(shell, &workspace, &found, target, all_packages, external)?;
     let mut planned = Vec::new();
     // What to do about a name that is taken: the first answer holds.
     let mut taken: Option<bool> = None;
     for package in &targets {
-        let Some(way) = how_to_run(shell, setup, package)? else {
+        let Some(way) = how_to_run(shell, scripts, package)? else {
             continue;
         };
         let (command, default_name, default_description) = match &way {
             Way::Launch(file) => {
-                let arguments = match introspect::launch_arguments(setup, package, file) {
+                let arguments = match introspect::launch_arguments(scripts, package, file) {
                     Ok(arguments) => arguments,
                     Err(error) => {
                         shell.warning(format!(
@@ -260,7 +260,7 @@ pub fn run(
                 name,
                 command,
                 description: (!description.is_empty()).then_some(description),
-                setup: own_setup(&workspace, &found, package),
+                source_scripts: own_scripts(&workspace, &found, package),
             },
             exists,
         });
@@ -279,9 +279,12 @@ pub fn run(
         };
         shell.human(format!("  {}{replaces}", service.entry.name));
         shell.human(format!("      {}", service.entry.command));
-        if let Some(setup) = &service.entry.setup {
-            let quoted: Vec<String> = setup.iter().map(|script| format!("\"{script}\"")).collect();
-            shell.human(format!("      setup = [{}]", quoted.join(", ")));
+        if let Some(scripts) = &service.entry.source_scripts {
+            let quoted: Vec<String> = scripts
+                .iter()
+                .map(|script| format!("\"{script}\""))
+                .collect();
+            shell.human(format!("      source_scripts = [{}]", quoted.join(", ")));
         }
     }
     if !Prompts::new(shell, false, false).yes_no("Write them to the config?", true)? {
@@ -349,7 +352,7 @@ fn targets(
     if packages.is_empty() {
         if found.packages.is_empty() {
             if external {
-                shell.note("no package was found through the setup scripts of this file");
+                shell.note("no package was found through the source scripts of this file");
             } else {
                 shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace");
             }
@@ -370,9 +373,9 @@ fn targets(
     )
 }
 
-/// The setup scripts a service is written with of its own, or `None` to leave
+/// The source scripts a service is written with of its own, or `None` to leave
 /// it to `[default]`.
-fn own_setup(workspace: &Workspace, found: &Found, package: &Package) -> Option<Vec<String>> {
+fn own_scripts(workspace: &Workspace, found: &Found, package: &Package) -> Option<Vec<String>> {
     // With a script of the file missing, as in a workspace that was never
     // built, the service gets the ones that are there: the package was found
     // through them, and at deploy time it would be skipped over the one that
@@ -454,9 +457,9 @@ fn expand(target: &str) -> PathBuf {
 }
 
 /// What the person at the terminal says about a package, or `None` to skip.
-fn how_to_run(shell: &Shell, setup: &[PathBuf], package: &Package) -> CliResult<Option<Way>> {
+fn how_to_run(shell: &Shell, scripts: &[PathBuf], package: &Package) -> CliResult<Option<Way>> {
     let launch = package.launch_files();
-    let executables = match introspect::executables(setup, package) {
+    let executables = match introspect::executables(scripts, package) {
         Ok(executables) => executables,
         Err(error) => {
             shell.warning(format!(
@@ -665,13 +668,13 @@ mod tests {
     }
 
     #[test]
-    fn a_service_gets_a_setup_of_its_own_only_where_it_needs_one() {
+    fn a_service_gets_source_scripts_of_its_own_only_where_it_needs_one() {
         let temp = tempfile::TempDir::new().unwrap();
         let path = temp.path().join("ws/rbm.toml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[default]\nsetup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
+            "[default]\nsource_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
         )
         .unwrap();
         let workspace = Workspace::open(&path).unwrap();
@@ -698,10 +701,10 @@ mod tests {
         // came with ROS takes the scripts from outside the workspace, and
         // does not depend on the workspace.
         let built = found(vec![jazzy.clone(), own_script.clone()], Vec::new());
-        assert_eq!(None, own_setup(&workspace, &built, &package(true)));
+        assert_eq!(None, own_scripts(&workspace, &built, &package(true)));
         assert_eq!(
             Some(of_ros.clone()),
-            own_setup(&workspace, &built, &package(false))
+            own_scripts(&workspace, &built, &package(false))
         );
 
         // Never built: the service gets the scripts that are there, since it
@@ -710,13 +713,13 @@ mod tests {
         for under in [true, false] {
             assert_eq!(
                 Some(of_ros.clone()),
-                own_setup(&workspace, &never_built, &package(under))
+                own_scripts(&workspace, &never_built, &package(under))
             );
         }
 
         // Nothing from outside to give: [default] it is.
         let inside = found(vec![own_script], Vec::new());
-        assert_eq!(None, own_setup(&workspace, &inside, &package(false)));
+        assert_eq!(None, own_scripts(&workspace, &inside, &package(false)));
     }
 
     #[test]

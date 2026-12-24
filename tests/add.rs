@@ -125,7 +125,7 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let config = ws.join("rbm.toml");
     std::fs::write(
         &config,
-        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n",
+        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsource_scripts = [\"install/setup.bash\"]\n",
     )
     .unwrap();
     (temp, ws, log)
@@ -176,7 +176,7 @@ fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(
         ws.join("rbm.toml"),
         format!(
-            "# The robot\n\n[default]\nuser = \"ros\"\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            "# The robot\n\n[default]\nuser = \"ros\"\nsource_scripts = [\"{}\", \"install/setup.bash\"]\n",
             ros.join("setup.bash").display()
         ),
     )
@@ -274,7 +274,7 @@ esac
     let config = ws.join("rbm.toml");
     std::fs::write(
         &config,
-        "# The ROS 1 workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"devel/setup.sh\"]\n",
+        "# The ROS 1 workspace\n\n[default]\nuser = \"ros\"\nsource_scripts = [\"devel/setup.sh\"]\n",
     )
     .unwrap();
     (temp, ws, log)
@@ -353,8 +353,8 @@ fn the_wizard_adds_a_service_by_asking_how_to_run_it() {
     );
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
     assert_eq!(
-        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n\
-         \n[[service]]\nname = \"demo\"\ncommand = \"ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=2\"\n\
+        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsource_scripts = [\"install/setup.bash\"]\n\
+         \n[[services]]\nname = \"demo\"\ncommand = \"ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=2\"\n\
          description = \"demo\"\n",
         std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
     );
@@ -435,7 +435,7 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
     let (_temp, ws, _log) = beside_ros(false);
     let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
 
-    // The setup script of the workspace is not there: that is said, and what
+    // The source script of the workspace is not there: that is said, and what
     // the one of the installation brings in is still looked into. Without
     // `--external` none of it is the workspace's own, and the way to it is said.
     let output = support::rbm_run(&ws, &["add"]);
@@ -443,7 +443,7 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
     let text = stderr(&output);
     assert!(
         text.contains(&format!(
-            "warning: setup script not found: {}; looking into the rest without it\n",
+            "warning: source script not found: {}; looking into the rest without it\n",
             ws.join("install/setup.bash").display()
         )),
         "{text}"
@@ -505,25 +505,25 @@ fn with_external_a_package_from_outside_is_added_with_a_setup_of_its_own() {
         shown.contains("launch: foxglove_bridge_launch.xml"),
         "{shown:?}"
     );
-    // The preview says what setup the service is written with.
-    assert!(shown.contains("setup = ["), "{shown:?}");
+    // The preview says what source scripts the service is written with.
+    assert!(shown.contains("source_scripts = ["), "{shown:?}");
 
-    // The service carries the setup that is there, so that it runs without
+    // The service carries the source scripts that are there, so that it runs without
     // the workspace ever being built.
     let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
     assert!(
         text.contains(concat!(
-            "[[service]]\n",
+            "[[services]]\n",
             "name = \"foxglove-bridge\"\n",
             "command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n",
             "description = \"foxglove_bridge\"\n",
-            "setup = [\"",
+            "source_scripts = [\"",
         )),
         "{text}"
     );
     assert!(
         text.ends_with(&format!(
-            "setup = [\"{}\"]\n",
+            "source_scripts = [\"{}\"]\n",
             ws.parent().unwrap().join("ros/setup.bash").display()
         )),
         "{text}"
@@ -589,12 +589,12 @@ fn the_packages_of_the_workspace_are_offered_first_and_what_is_outside_after_the
     assert!(toolbox < bridge, "{shown:?}");
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
 
-    // It needs nothing of the workspace: its setup is the installation's
-    // alone, whatever the file says for its own services.
+    // It needs nothing of the workspace: its source scripts are those of the
+    // installation alone, whatever the file says for its own services.
     let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
     assert!(
         text.ends_with(&format!(
-            "description = \"foxglove_bridge\"\nsetup = [\"{}\"]\n",
+            "description = \"foxglove_bridge\"\nsource_scripts = [\"{}\"]\n",
             ws.parent().unwrap().join("ros/setup.bash").display()
         )),
         "{text}"
@@ -778,7 +778,11 @@ fn ros2_without_an_ament_index_is_said() {
         "export ROS_VERSION=2\n# and nothing else\n",
     )
     .unwrap();
-    std::fs::write(ws.join("rbm.toml"), "[default]\nsetup = [\"setup.bash\"]\n").unwrap();
+    std::fs::write(
+        ws.join("rbm.toml"),
+        "[default]\nsource_scripts = [\"setup.bash\"]\n",
+    )
+    .unwrap();
     let output = support::rbm_run(&ws, &["add"]);
     assert_eq!(Some(101), output.status.code());
     assert!(

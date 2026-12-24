@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn status_shows_this_workspace_first_and_the_family_after_a_divider() {
-        let fixture = Fixture::new("[[service]]\nname = \"talker\"\ncommand = \"a\"\n");
+        let fixture = Fixture::new("[[services]]\nname = \"talker\"\ncommand = \"a\"\n");
         let (shell, _human, result) = captured_shell();
         let family = fixture.family();
         let mut groups = vec![(deploy::units(&family.tree), None)];
@@ -259,9 +259,9 @@ mod tests {
     #[test]
     fn the_columns_are_as_wide_as_their_widest_cell_and_a_missing_unit_says_what_to_do() {
         let fixture = Fixture::new(concat!(
-            "[[service]]\nname = \"talker\"\ncommand = \"a\"\n\n",
-            "[[service]]\nname = \"infantry-chassis\"\ncommand = \"b\"\n\n",
-            "[[service]]\nname = \"listener\"\ncommand = \"c\"\n",
+            "[[services]]\nname = \"talker\"\ncommand = \"a\"\n\n",
+            "[[services]]\nname = \"infantry-chassis\"\ncommand = \"b\"\n\n",
+            "[[services]]\nname = \"listener\"\ncommand = \"c\"\n",
         ));
         let (shell, _human, result) = captured_shell();
         let family = fixture.family();

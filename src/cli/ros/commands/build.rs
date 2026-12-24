@@ -6,7 +6,7 @@
 //! it. Without a service, every workspace of the tree is built whole, this
 //! one first and the ones it registers after it.
 //!
-//! The build runs in the environment of this shell, with the setup scripts of
+//! The build runs in the environment of this shell, with the source scripts of
 //! the file sourced first, as a unit sources them, except for those inside
 //! the workspace: that is what gets built. What follows `--` goes to
 //! `colcon build` as it is, and its exit status is rbm's.
@@ -31,7 +31,7 @@ struct Target {
     directory: PathBuf,
     /// The packages to build; every package of the directory when empty.
     packages: Vec<String>,
-    /// The setup scripts sourced first, in order.
+    /// The source scripts sourced first, in order.
     scripts: Vec<PathBuf>,
 }
 
@@ -60,7 +60,7 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
             .map(|workspace| Target {
                 directory: workspace.directory.clone(),
                 packages: Vec::new(),
-                scripts: outside(&workspace.directory, &workspace.setup()),
+                scripts: outside(&workspace.directory, &workspace.source_scripts()),
             })
             .collect());
     }
@@ -105,7 +105,7 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
                 targets.push(Target {
                     directory: unit.directory.clone(),
                     packages: Vec::new(),
-                    scripts: outside(&unit.directory, &unit.setup),
+                    scripts: outside(&unit.directory, &unit.source_scripts),
                 });
                 targets.last_mut().expect("just pushed")
             }
@@ -117,7 +117,7 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
     Ok(targets)
 }
 
-/// The setup scripts from outside `directory`: those inside it install what
+/// The source scripts from outside `directory`: those inside it install what
 /// the build is about to make, and are still those of the build before.
 fn outside(directory: &Path, scripts: &[PathBuf]) -> Vec<PathBuf> {
     let mut kept = Vec::new();
@@ -175,7 +175,7 @@ impl Target {
         for script in &self.scripts {
             if !script.is_file() {
                 shell.warning(format!(
-                    "setup script not found: {}; building without it",
+                    "source script not found: {}; building without it",
                     script.display()
                 ));
             }
@@ -263,8 +263,9 @@ mod tests {
 
     const ROS: &str = "/opt/ros/jazzy/setup.bash";
 
-    /// A workspace with three services over two packages, one of which is
-    /// not in its sources, and a directory of its own for one to run in.
+    /// A workspace with five services: three over the two packages of its
+    /// sources, one over a package that is not there, and one that runs no
+    /// package at all.
     fn family() -> (tempfile::TempDir, Family) {
         let temp = tempfile::TempDir::new().unwrap();
         let robot = temp.path().join("robot");
@@ -281,12 +282,12 @@ mod tests {
         std::fs::write(
             robot.join("rbm.toml"),
             format!(
-                "[default]\nsetup = [\"{ROS}\", \"install/setup.bash\"]\n\
-                 [[service]]\nname = \"talker\"\ncommand = \"ros2 launch demo_nodes_cpp talker.launch.xml\"\n\
-                 [[service]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo_nodes_cpp listener\"\n\
-                 [[service]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\
-                 [[service]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\ndir = \"ws\"\n\
-                 [[service]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n"
+                "[default]\nsource_scripts = [\"{ROS}\", \"install/setup.bash\"]\n\
+                 [[services]]\nname = \"talker\"\ncommand = \"ros2 launch demo_nodes_cpp talker.launch.xml\"\n\
+                 [[services]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo_nodes_cpp listener\"\n\
+                 [[services]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\
+                 [[services]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\n\
+                 [[services]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n"
             ),
         )
         .unwrap();
@@ -326,11 +327,16 @@ mod tests {
             )],
             planned(&family, &["talker", "listener.service"], &[]).unwrap()
         );
-        // A service with a directory of its own is built there, after what
-        // its command does before naming the package.
+        // Every service of the file runs where the file is: a third service,
+        // on another package, joins the build there, after what its command
+        // does before naming the package.
         assert_eq!(
-            vec![(robot.join("ws"), vec!["driver".to_string()], vec![ros])],
-            planned(&family, &["driver"], &[]).unwrap()
+            vec![(
+                robot.clone(),
+                vec!["demo_nodes_cpp".to_string(), "driver".to_string()],
+                vec![ros]
+            )],
+            planned(&family, &["talker", "driver"], &[]).unwrap()
         );
         // Everything is settled first: a service that names nothing stops it.
         let refused = planned(&family, &["talker", "logger"], &[]).unwrap_err();

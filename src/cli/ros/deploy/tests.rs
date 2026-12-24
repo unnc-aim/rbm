@@ -116,31 +116,31 @@ fn named(units: &[Unit], names: &[&str]) -> Vec<Unit> {
 
 fn config_text(root: &TempDir, services: &str) -> String {
     format!(
-        "[systemd]\nunit_dir = \"{}\"\n\n[default]\nuser = \"ros\"\nhome = \"/home/ros\"\nsetup = [\"install/setup.bash\"]\n\n{services}\n",
+        "[systemd]\nunit_dir = \"{}\"\n\n[default]\nuser = \"ros\"\nhome = \"/home/ros\"\nsource_scripts = [\"install/setup.bash\"]\n\n{services}\n",
         root.path().join("units").display(),
     )
 }
 
 fn service(name: &str, command: &str, extra: &str) -> String {
-    format!("[[service]]\nname = \"{name}\"\ncommand = \"{command}\"\n{extra}\n")
+    format!("[[services]]\nname = \"{name}\"\ncommand = \"{command}\"\n{extra}\n")
 }
 
 const SERVICES: &str = "\
-[[service]]
+[[services]]
 name = \"a\"
 command = \"ros2 run demo talker\"
 
-[[service]]
+[[services]]
 name = \"b\"
 command = \"ros2 run demo listener\"
 start = \"manual\"
 
-[[service]]
+[[services]]
 name = \"c\"
 command = \"ros2 run demo chatter\"
 enable = false
 
-[[service]]
+[[services]]
 name = \"d\"
 command = \"ros2 run demo once\"
 stop = \"manual\"
@@ -150,7 +150,11 @@ stop = \"manual\"
 fn install_writes_every_ready_unit_and_reloads_systemd() {
     let fixture = Fixture::new(&format!(
         "{SERVICES}\n{}",
-        service("u", "ros2 run demo late", "setup = [\"missing.bash\"]")
+        service(
+            "u",
+            "ros2 run demo late",
+            "source_scripts = [\"missing.bash\"]"
+        )
     ));
     let session = fixture.session(true, false, false);
     let units = fixture.units();
@@ -182,7 +186,7 @@ fn install_writes_every_ready_unit_and_reloads_systemd() {
     let output = fixture.human.text();
     assert!(output.contains("Writing "), "{output}");
     assert!(
-        output.contains("warning: setup script not found: "),
+        output.contains("warning: source script not found: "),
         "{output}"
     );
     assert!(output.contains("skipping u.service"), "{output}");
@@ -194,49 +198,6 @@ fn install_writes_every_ready_unit_and_reloads_systemd() {
         output.contains("warning: not installed: u.service"),
         "{output}"
     );
-}
-
-#[test]
-fn a_service_runs_only_where_its_file_says_there_is_a_directory() {
-    let fixture = Fixture::new(&format!(
-        "{SERVICES}\n{}",
-        service("missing", "ros2 run demo lost", "dir = \"nowhere\"")
-    ));
-    let session = fixture.session(true, false, false);
-    let missing: Unit = fixture
-        .units()
-        .into_iter()
-        .find(|unit| unit.unit == "missing.service")
-        .unwrap();
-
-    // A directory that is not there is refused, with where to look.
-    let refused = check_directory(&missing).unwrap_err();
-    assert!(
-        refused.message().contains(&format!(
-            "the directory of missing.service is not a directory: {}",
-            missing.directory.display()
-        )),
-        "{}",
-        refused.message()
-    );
-    assert_eq!(
-        Some("fix `dir` in the config, or create the directory"),
-        refused.help_text()
-    );
-
-    // `install` stops on it: nothing is written, and systemd is not asked.
-    assert!(install(&session, std::slice::from_ref(&missing)).is_err());
-    assert!(!fixture.unit_file("missing.service").exists());
-    assert!(fixture.calls().is_empty());
-
-    // One this process may not look into may be root's: taken as one.
-    let hidden = fixture.root.path().join("hidden");
-    fs::create_dir_all(hidden.join("inside")).unwrap();
-    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
-    let mut secret = missing;
-    secret.directory = hidden.join("inside");
-    check_directory(&secret).unwrap();
-    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -380,11 +341,15 @@ fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
     ));
     apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
 
-    // `a` changes, `u` loses its setup script, `c` is new.
+    // `a` changes, `u` loses its source script, `c` is new.
     fixture.rewrite(&format!(
         "{}{}{}",
         service("a", "ros2 run demo talker", "description = \"changed\""),
-        service("u", "ros2 run demo gone", "setup = [\"gone.bash\"]"),
+        service(
+            "u",
+            "ros2 run demo gone",
+            "source_scripts = [\"gone.bash\"]"
+        ),
         service("c", "ros2 run demo chatter", "")
     ));
     update(

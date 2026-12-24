@@ -625,13 +625,13 @@ fn zsh_startup_hook_makes_completion_work_in_a_new_shell() {
     fs::write(
         workspace.join("rbm.toml"),
         concat!(
-            "[[service]]\n",
+            "[[services]]\n",
             "name = \"ros2-demo-talker\"\n",
             "command = \"ros2 launch demo_nodes_cpp talker.launch.xml\"\n",
-            "[[service]]\n",
+            "[[services]]\n",
             "name = \"ros2-demo-listener\"\n",
             "command = \"ros2 launch demo_nodes_cpp listener.launch.xml\"\n",
-            "[[service]]\n",
+            "[[services]]\n",
             "name = \"ros2-soem-bringup\"\n",
             "command = \"ros2 launch soem_bringup bringup.launch.xml\"\n",
         ),

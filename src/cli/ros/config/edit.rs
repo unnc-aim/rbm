@@ -250,9 +250,9 @@ pub struct Entry {
     pub name: String,
     pub command: String,
     pub description: Option<String>,
-    /// Setup scripts of the service's own, absolute. `None` leaves it to
+    /// Source scripts of the service's own, absolute. `None` leaves it to
     /// `[default]`, and to whatever the file already says of it.
-    pub setup: Option<Vec<String>>,
+    pub source_scripts: Option<Vec<String>>,
 }
 
 /// Add services to the file at `path`, or bring the ones already there up to
@@ -264,14 +264,14 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
         .parse()
         .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
     let services = match document
-        .entry("service")
+        .entry("services")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
     {
         Item::ArrayOfTables(services) => services,
         _ => {
             return Err(invalid(
                 path,
-                "`service` is not a list, so no service can be added to it",
+                "`services` is not a list, so no service can be added to it",
             ));
         }
     };
@@ -292,9 +292,10 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
                         table.remove("description");
                     }
                 }
-                // No setup of its own is not a decision: one the file has stays.
-                if let Some(setup) = &entry.setup {
-                    set(table, "setup", list(setup));
+                // No source scripts of its own is not a decision when there are
+                // none: those the file has stay.
+                if let Some(scripts) = &entry.source_scripts {
+                    set(table, "source_scripts", list(scripts));
                 }
             }
             Some(_) => {}
@@ -307,8 +308,8 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
                 if let Some(description) = &entry.description {
                     table.insert("description", toml_edit::value(description));
                 }
-                if let Some(setup) = &entry.setup {
-                    table.insert("setup", list(setup));
+                if let Some(scripts) = &entry.source_scripts {
+                    table.insert("source_scripts", list(scripts));
                 }
                 services.push(table);
             }
@@ -355,7 +356,7 @@ mod tests {
     use super::*;
     use crate::cli::ros::config::Workspace;
 
-    const FILE: &str = "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
+    const FILE: &str = "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
 
     #[test]
     fn registering_keeps_the_comments_and_the_layout() {
@@ -367,7 +368,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             format!(
-                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
+                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
             ),
             text
         );
@@ -583,7 +584,7 @@ mod tests {
             name: "vision".to_string(),
             command: "ros2 launch perception vision.launch.py name:=\"a b\"".to_string(),
             description: Some("Sees".to_string()),
-            setup: None,
+            source_scripts: None,
         };
 
         write_services(&path, &[(entry, false)]).unwrap();
@@ -591,7 +592,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             format!(
-                "{FILE}\n[[service]]\nname = \"vision\"\ncommand = 'ros2 launch perception vision.launch.py name:=\"a b\"'\ndescription = \"Sees\"\n"
+                "{FILE}\n[[services]]\nname = \"vision\"\ncommand = 'ros2 launch perception vision.launch.py name:=\"a b\"'\ndescription = \"Sees\"\n"
             ),
             text
         );
@@ -600,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_of_the_service_s_own_is_written_after_its_description() {
+    fn source_scripts_of_the_service_s_own_are_written_after_its_description() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("rbm.toml");
         std::fs::write(&path, FILE).unwrap();
@@ -608,44 +609,44 @@ mod tests {
             name: "bridge".to_string(),
             command: "ros2 launch foxglove_bridge foxglove_bridge_launch.xml".to_string(),
             description: Some("Bridge".to_string()),
-            setup: Some(vec!["/opt/ros/jazzy/setup.bash".to_string()]),
+            source_scripts: Some(vec!["/opt/ros/jazzy/setup.bash".to_string()]),
         };
 
         write_services(&path, &[(entry.clone(), false)]).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(
             written.ends_with(concat!(
-                "[[service]]\n",
+                "[[services]]\n",
                 "name = \"bridge\"\n",
                 "command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n",
                 "description = \"Bridge\"\n",
-                "setup = [\"/opt/ros/jazzy/setup.bash\"]\n",
+                "source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n",
             )),
             "{written}"
         );
         let workspace = Workspace::open(&path).unwrap();
         assert_eq!(
             vec![PathBuf::from("/opt/ros/jazzy/setup.bash")],
-            workspace.units()[1].setup
+            workspace.units()[1].source_scripts
         );
 
-        // Written again without one, the setup the file has stays; with
+        // Written again without one, the source scripts the file has stay; with
         // another, that one takes its place.
         let bare = Entry {
-            setup: None,
+            source_scripts: None,
             ..entry.clone()
         };
         write_services(&path, &[(bare, true)]).unwrap();
         assert_eq!(written, std::fs::read_to_string(&path).unwrap());
         let other = Entry {
-            setup: Some(vec!["/opt/ros/humble/setup.bash".to_string()]),
+            source_scripts: Some(vec!["/opt/ros/humble/setup.bash".to_string()]),
             ..entry
         };
         write_services(&path, &[(other, true)]).unwrap();
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .ends_with("setup = [\"/opt/ros/humble/setup.bash\"]\n")
+                .ends_with("source_scripts = [\"/opt/ros/humble/setup.bash\"]\n")
         );
     }
 
@@ -658,7 +659,7 @@ mod tests {
             name: "bringup.service".to_string(),
             command: "ros2 launch bringup bringup.launch.py".to_string(),
             description: None,
-            setup: None,
+            source_scripts: None,
         };
 
         // Declined: the file is left as it is.
@@ -668,7 +669,7 @@ mod tests {
         write_services(&path, &[(entry, true)]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
+            "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
             text
         );
     }

@@ -24,7 +24,7 @@ SUDO_USER=ros RBM_SYSTEMCTL="$FAKE_SYSTEMCTL" exec "$@"
 "#;
 
 const TALKER: &str =
-    "[[service]]\nname = \"talker\"\ncommand = \"ros2 run demo_nodes_cpp talker\"\n";
+    "[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo_nodes_cpp talker\"\n";
 
 const NEEDS_ROOT: &str = "`rbm install` changes system services, which needs root";
 
@@ -46,17 +46,13 @@ struct Machine {
 }
 
 impl Machine {
-    /// A machine with the service `talker`, in the directory of its file.
+    /// A machine with the service `talker`.
     fn new() -> Self {
-        Machine::with(TALKER)
-    }
-
-    fn with(text: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
         let config = workspace.join("rbm.toml");
-        std::fs::write(&config, text).unwrap();
+        std::fs::write(&config, TALKER).unwrap();
         let bin = temp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("sudo"), SUDO).unwrap();
@@ -313,24 +309,6 @@ fn a_wrong_name_is_told_without_a_password_being_asked_for() {
         assert!(!shown.contains("needs root"), "{shown}");
         assert!(!machine.sudo_was_asked());
     }
-}
-
-#[test]
-fn a_service_without_its_directory_is_told_without_a_password_being_asked_for() {
-    let machine = Machine::with(&format!(
-        "{TALKER}[[service]]\nname = \"lost\"\ncommand = \"ros2 run demo_nodes_cpp talker\"\ndir = \"nowhere\"\n"
-    ));
-    let shown = machine.on_a_terminal(&machine.path(), None, &machine.command());
-    assert!(
-        shown.contains("error: the directory of lost.service is not a directory"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("fix `dir` in the config, or create the directory"),
-        "{shown}"
-    );
-    assert!(!shown.contains("needs root"), "{shown}");
-    assert!(!machine.sudo_was_asked());
 }
 
 #[test]

@@ -64,6 +64,7 @@
     "msvc",
     "nfpm",
     "noconfirm",
+    "nologin",
     "noprofile",
     "norc",
     "nullglob",

@@ -272,7 +272,7 @@ fn escape(line: &[OsString]) -> Option<usize> {
 }
 
 /// The packages `rbm add` offers: those of the workspace that have something
-/// to run, and with `--external` on the line what its setup scripts bring in
+/// to run, and with `--external` on the line what its source scripts bring in
 /// from elsewhere, after them. Each with where it is.
 pub fn package_completer() -> ArgValueCompleter {
     ArgValueCompleter::new(complete_packages)

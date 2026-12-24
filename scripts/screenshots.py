@@ -53,27 +53,27 @@ shell = "/bin/bash"
 restart = "on-failure"
 restart_sec = 3
 # Sourced before a command runs; a relative path starts at the workspace.
-setup = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
+source_scripts = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
 # Variables for every service. A service adds its own with `environment = { KEY = "value" }`.
 environment = { ROS_DOMAIN_ID = 42, ROS_LOCALHOST_ONLY = "1" }
 
 # Example of a service that:
 #  - is kept running by `stop = "manual"`: apply, update and uninstall leave it alone
 #  - runs a globally installed package (foxglove_bridge from /opt/ros), so it carries
-#    its own `setup` and does not depend on this workspace being built
-[[service]]
+#    its own `source_scripts` and does not depend on this workspace being built
+[[services]]
 name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
 description = "ROS2 Foxglove Bridge"
 # Optional: default false. Left running by apply, update and uninstall, as a bridge
 # clients stay connected to. Stop or restart it on demand: `sudo rbm stop foxglove-bridge`.
 stop = "manual"
-# Optional: in place of the `setup` of [default], for a globally installed package.
-setup = ["/opt/ros/jazzy/setup.bash"]
+# Optional: in place of the `source_scripts` of [default], for a globally installed package.
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
 
 # Example of a service that:
 #  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
-[[service]]
+[[services]]
 name = "soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.py"
 description = "ROS2 Simple Open EtherCAT Master Bringup"
@@ -87,7 +87,7 @@ options = { CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN", AmbientCapabili
 #  - may perform dangerous operations (e.g. motor control), and
 #  - should not start on boot (enable = false), and
 #  - should not be started with the other services (start = "manual")
-[[service]]
+[[services]]
 name = "infantry-chassis"
 command = "ros2 launch infantry_controller infantry_chassis.launch.py"
 description = "ROS2 Infantry Chassis Controller"
@@ -100,19 +100,19 @@ enable = false
 
 # Example of a service that uses CPU affinity to restrict which cores it can
 # run on.
-[[service]]
+[[services]]
 name = "sp-vision-autoaim"
 command = "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml"
 description = "TongjiSuperPower/sp_vision_25 Auto Aim"
 options = { CPUAffinity = "1 2 3" }  # Example of setting CPU affinity for a service
 
 # The demo nodes of ROS 2: as simple as a service gets.
-[[service]]
+[[services]]
 name = "talker"
 command = "ros2 run demo_nodes_cpp talker"
 description = "ROS 2 demo: publishes Hello World"
 
-[[service]]
+[[services]]
 name = "listener"
 command = "ros2 run demo_nodes_cpp listener"
 description = "ROS 2 demo: hears what the talker says"
@@ -128,12 +128,12 @@ source "$COLCON_CURRENT_PREFIX/local_setup.bash"
 """
 MODULES = {
     "rbm.toml": 'submodules = ["perception", "nowhere/deep", "broken"]\n\n'
-                '[[service]]\nname = "base"\ncommand = "a"\n',
+                '[[services]]\nname = "base"\ncommand = "a"\n',
     "perception/rbm.toml": 'submodules = ["src/driver_ws"]\n\n'
-                           '[[service]]\nname = "vision"\ncommand = "b"\n\n'
-                           '[[service]]\nname = "detection"\ncommand = "c"\n',
+                           '[[services]]\nname = "vision"\ncommand = "b"\n\n'
+                           '[[services]]\nname = "detection"\ncommand = "c"\n',
     "perception/src/driver_ws/rbm.toml":
-        '[[service]]\nname = "driver"\ncommand = "d"\n',
+        '[[services]]\nname = "driver"\ncommand = "d"\n',
     "broken/rbm.toml": "submodules = [\n",
 }
 

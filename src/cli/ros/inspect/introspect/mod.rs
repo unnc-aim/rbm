@@ -1,6 +1,6 @@
 //! Looking into a ROS workspace through its own command line.
 //!
-//! Every command runs in a shell that first sources the setup scripts of the
+//! Every command runs in a shell that first sources the source scripts of the
 //! workspace, so the caller only passes their absolute paths. Sourcing is
 //! what takes time, so what the scripts bring into the environment is read
 //! once and kept for a minute; the packages, and what they have to run, are
@@ -33,15 +33,15 @@ const LAUNCH_EXTENSIONS: [&str; 4] = ["py", "xml", "yaml", "yml"];
 const ROS1_LAUNCH_EXTENSIONS: [&str; 1] = ["launch"];
 
 /// What a service keeps of the environment of the user who deploys it: the
-/// little a shell needs to source the setup scripts at all.
+/// little a shell needs to source the source scripts at all.
 const KEPT: [&str; 6] = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL"];
 
-/// What a shell that sourced the setup scripts is asked, all at once: each
+/// What a shell that sourced the source scripts is asked, all at once: each
 /// variable as `NAME=value` on a line of its own, empty where it is not set.
 const ASKED: &str = "for name in ROS_VERSION AMENT_PREFIX_PATH CMAKE_PREFIX_PATH ROS_PACKAGE_PATH; \
      do printf '%s=%s\\n' \"$name\" \"${!name}\"; done";
 
-/// How long what was sourced is good for. A rebuild or an edit of the setup
+/// How long what was sourced is good for. A rebuild or an edit of the source
 /// scripts is seen at once, by what it is keyed on; this is for everything
 /// else, as a system upgrade.
 const KEPT_FOR: Duration = Duration::from_secs(60);
@@ -205,9 +205,9 @@ pub struct Argument {
     pub description: String,
 }
 
-/// Whether every setup script is there, as a service needs them to be.
-fn check(setup: &[PathBuf]) -> Result<()> {
-    let missing = missing(setup);
+/// Whether every source scripts is there, as a service needs them to be.
+fn check(scripts: &[PathBuf]) -> Result<()> {
+    let missing = missing(scripts);
     if missing.is_empty() {
         return Ok(());
     }
@@ -216,16 +216,16 @@ fn check(setup: &[PathBuf]) -> Result<()> {
     })
 }
 
-/// The setup scripts that are not there, by path.
-pub fn missing(setup: &[PathBuf]) -> Vec<String> {
-    setup
+/// The source scripts that are not there, by path.
+pub fn missing(scripts: &[PathBuf]) -> Vec<String> {
+    scripts
         .iter()
         .filter(|script| !script.is_file())
         .map(|script| script.display().to_string())
         .collect()
 }
 
-/// What says that setup scripts are not there.
+/// What says that source scripts are not there.
 pub fn not_found(missing: &[String]) -> String {
     format!(
         "workspace setup script not found: {}. Is the workspace built? (run `colcon build`)",
@@ -233,12 +233,12 @@ pub fn not_found(missing: &[String]) -> String {
     )
 }
 
-/// A shell that first sources `setup` and then runs what `script` says in
+/// A shell that first sources `scripts` and then runs what `script` says in
 /// it. Nothing of the environment of this process comes along, only what a
 /// service gets.
-fn bash(setup: &[PathBuf], script: &str, arguments: &[&str]) -> Result<Command> {
-    check(setup)?;
-    let sources: String = setup
+fn bash(scripts: &[PathBuf], script: &str, arguments: &[&str]) -> Result<Command> {
+    check(scripts)?;
+    let sources: String = scripts
         .iter()
         .map(|script| {
             format!(
@@ -262,10 +262,10 @@ fn bash(setup: &[PathBuf], script: &str, arguments: &[&str]) -> Result<Command> 
     Ok(command)
 }
 
-/// Run a command in a shell that sourced `setup` first, and return what it
+/// Run a command in a shell that sourced `scripts` first, and return what it
 /// printed.
-pub fn run(setup: &[PathBuf], arguments: &[&str]) -> Result<String> {
-    let output = bash(setup, "exec \"$@\"", arguments)?
+pub fn run(scripts: &[PathBuf], arguments: &[&str]) -> Result<String> {
+    let output = bash(scripts, "exec \"$@\"", arguments)?
         .output()
         .map_err(|error| LookError {
             message: format!("could not run bash to source the workspace: {error}"),
@@ -288,7 +288,7 @@ pub fn run(setup: &[PathBuf], arguments: &[&str]) -> Result<String> {
     Err(failed(&output, &arguments.join(" ")))
 }
 
-/// Why a shell that sourced the setup scripts failed: what it said, cut short.
+/// Why a shell that sourced the source scripts failed: what it said, cut short.
 fn failed(output: &std::process::Output, asked: &str) -> LookError {
     let text = |bytes: &[u8]| plain(&String::from_utf8_lossy(bytes)).trim().to_string();
     let mut message = text(&output.stderr);
@@ -329,7 +329,7 @@ fn plain(text: &str) -> String {
     plain
 }
 
-/// What the setup scripts brought into the environment: all that is needed
+/// What the source scripts brought into the environment: all that is needed
 /// to find the packages, and nothing of the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sourced {
@@ -341,18 +341,18 @@ pub struct Sourced {
 }
 
 impl Sourced {
-    /// What `setup` brings in. Sourcing is the slow part of looking into a
-    /// workspace, so it is done at most once a minute per setup: what the
+    /// What `scripts` brings in. Sourcing is the slow part of looking into a
+    /// workspace, so it is done at most once a minute per scripts: what the
     /// shell said is kept in `cache` for the runs that follow. `None` when
     /// there is nowhere to keep it.
-    pub fn of(setup: &[PathBuf], cache: Option<&Path>) -> Result<Self> {
-        let Some(key) = key(setup) else {
-            return Self::source(setup);
+    pub fn of(scripts: &[PathBuf], cache: Option<&Path>) -> Result<Self> {
+        let Some(key) = key(scripts) else {
+            return Self::source(scripts);
         };
         if let Some(sourced) = cache.and_then(|cache| recalled(cache, key)) {
             return Ok(sourced);
         }
-        let sourced = Self::source(setup)?;
+        let sourced = Self::source(scripts)?;
         if let Some(cache) = cache {
             keep(cache, key, &sourced.said());
         }
@@ -360,17 +360,17 @@ impl Sourced {
     }
 
     /// By sourcing the scripts in a shell, which is what takes time.
-    fn source(setup: &[PathBuf]) -> Result<Self> {
-        let output = bash(setup, ASKED, &[])?
+    fn source(scripts: &[PathBuf]) -> Result<Self> {
+        let output = bash(scripts, ASKED, &[])?
             .output()
             .map_err(|error| LookError {
                 message: format!("could not run bash to source the workspace: {error}"),
             })?;
         if !output.status.success() {
-            return Err(failed(&output, "the setup scripts"));
+            return Err(failed(&output, "the source scripts"));
         }
         Self::read(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| LookError {
-            message: "the setup scripts did not say what they bring in".to_string(),
+            message: "the source scripts did not say what they bring in".to_string(),
         })
     }
 
@@ -451,19 +451,19 @@ impl Sourced {
     }
 }
 
-/// What the setup scripts bring in, kept for a minute where there is a cache
+/// What the source scripts bring in, kept for a minute where there is a cache
 /// to keep it in; see [`Sourced::of`].
-pub fn sourced(setup: &[PathBuf]) -> Result<Sourced> {
-    Sourced::of(setup, cache_directory().as_deref())
+pub fn sourced(scripts: &[PathBuf]) -> Result<Sourced> {
+    Sourced::of(scripts, cache_directory().as_deref())
 }
 
 /// What a sourced environment depends on, hashed to name the file it is kept
-/// in: the setup scripts by path and content, what colcon installed next to
+/// in: the source scripts by path and content, what colcon installed next to
 /// them, and the environment they start from. `None` when a script cannot be
 /// read, which is then said by the sourcing.
-fn key(setup: &[PathBuf]) -> Option<u64> {
+fn key(scripts: &[PathBuf]) -> Option<u64> {
     let mut hash = DefaultHasher::new();
-    for script in setup {
+    for script in scripts {
         script.hash(&mut hash);
         std::fs::read(script).ok()?.hash(&mut hash);
         installed_next_to(script).hash(&mut hash);
@@ -566,12 +566,12 @@ fn trim(cache: &Path) {
 
 /// Every package of the workspace's index, by name. The first prefix that has
 /// a package wins, as it does for ROS: an overlay comes before what it covers.
-pub fn packages(setup: &[PathBuf]) -> Result<Vec<Package>> {
-    let sourced = sourced(setup)?;
+pub fn packages(scripts: &[PathBuf]) -> Result<Vec<Package>> {
+    let sourced = sourced(scripts)?;
     let generation = sourced.generation();
     let mut packages = match generation {
         // `rospack` names each package by its directory, built or not.
-        Generation::Ros1 => parse_rospack(&run(setup, &["rospack", "list"])?)
+        Generation::Ros1 => parse_rospack(&run(scripts, &["rospack", "list"])?)
             .into_iter()
             .map(|(name, share)| Package {
                 name,
@@ -606,8 +606,8 @@ pub fn parse_rospack(output: &str) -> Vec<(String, PathBuf)> {
 
 /// The executables of a package, by name: for ROS 2 those that `ros2 run`
 /// finds under its prefix, for ROS 1 whatever `rosrun` would.
-pub fn executables(setup: &[PathBuf], package: &Package) -> Result<Vec<String>> {
-    Ok(executables_of(&sourced(setup)?, package))
+pub fn executables(scripts: &[PathBuf], package: &Package) -> Result<Vec<String>> {
+    Ok(executables_of(&sourced(scripts)?, package))
 }
 
 fn executables_of(sourced: &Sourced, package: &Package) -> Vec<String> {
@@ -635,10 +635,14 @@ fn executables_of(sourced: &Sourced, package: &Package) -> Vec<String> {
 /// The arguments of a launch file, as the command line of the release lists
 /// them. `file` is what names it: its name, or its path when another has the
 /// same.
-pub fn launch_arguments(setup: &[PathBuf], package: &Package, file: &str) -> Result<Vec<Argument>> {
+pub fn launch_arguments(
+    scripts: &[PathBuf],
+    package: &Package,
+    file: &str,
+) -> Result<Vec<Argument>> {
     if package.generation == Generation::Ros2 {
         return Ok(parse_show_args(&run(
-            setup,
+            scripts,
             &["ros2", "launch", &package.name, file, "--show-args"],
         )?));
     }
@@ -647,7 +651,7 @@ pub fn launch_arguments(setup: &[PathBuf], package: &Package, file: &str) -> Res
     } else {
         vec!["roslaunch", "--ros-args", &package.name, file]
     };
-    Ok(parse_ros_args(&run(setup, &named)?))
+    Ok(parse_ros_args(&run(scripts, &named)?))
 }
 
 /// Read `ros2 launch --show-args`. The layout differs between ROS 2 releases,

@@ -36,6 +36,8 @@ pub const FILE_NAME: &str = "rbm.toml";
 pub const SYSTEM_FILE: &str = "/etc/rbm/rbm.toml";
 /// Where systemd keeps units, unless a file names another directory.
 pub const DEFAULT_UNIT_DIR: &str = "/etc/systemd/system";
+/// The shell a service runs with when its account says nothing usable.
+pub(crate) const BASH: &str = "/bin/bash";
 /// The unit type every service becomes.
 const SUFFIX: &str = ".service";
 
@@ -53,7 +55,8 @@ pub struct File {
     /// the service says otherwise.
     #[serde(default)]
     pub default: Defaults,
-    #[serde(default, rename = "service")]
+    /// The services of the file, a `[[services]]` table each.
+    #[serde(default)]
     pub services: Vec<Service>,
 }
 
@@ -65,7 +68,7 @@ pub struct Systemd {
     pub wanted_by: Option<String>,
 }
 
-/// The identity, the restart policy, the setup scripts and the variables the
+/// The identity, the restart policy, the source scripts and the variables the
 /// services of a file share, until one of them says otherwise.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -77,11 +80,12 @@ pub struct Defaults {
     pub restart: Option<String>,
     pub restart_sec: Option<Variable>,
     /// Scripts a shell sources before it runs the command.
-    pub setup: Option<Vec<String>>,
+    pub source_scripts: Option<Vec<String>>,
     /// Variables for every service, as `environment = { KEY = "value" }`.
     pub environment: IndexMap<String, Variable>,
 }
 
+/// One service. It runs where its file is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
@@ -90,10 +94,6 @@ pub struct Service {
     pub command: String,
     #[serde(default)]
     pub description: Option<String>,
-    /// Where the service runs, and where relative `setup` paths start. The
-    /// directory of the file when left out.
-    #[serde(default)]
-    pub dir: Option<PathBuf>,
     /// Units that must be up first; services of the same file.
     #[serde(default)]
     pub requires: Vec<String>,
@@ -107,9 +107,9 @@ pub struct Service {
     pub group: Option<String>,
     #[serde(default)]
     pub home: Option<PathBuf>,
-    /// Replaces the `setup` of `[default]` for this service.
+    /// Replaces the `source_scripts` of `[default]` for this service.
     #[serde(default)]
-    pub setup: Option<Vec<String>>,
+    pub source_scripts: Option<Vec<String>>,
     /// Variables in addition to those of `[default]`, or in place of their
     /// values.
     #[serde(default)]
@@ -188,6 +188,7 @@ pub struct Unit {
     pub name: String,
     pub command: String,
     pub description: Option<String>,
+    /// Where the service runs: the directory of its file.
     pub directory: PathBuf,
     pub requires: Vec<String>,
     /// The settings of the `[Service]` section, each a `Key=value` line.
@@ -196,7 +197,7 @@ pub struct Unit {
     pub group: Option<String>,
     pub home: Option<PathBuf>,
     pub shell: PathBuf,
-    pub setup: Vec<PathBuf>,
+    pub source_scripts: Vec<PathBuf>,
     pub environment: Vec<(String, String)>,
     pub restart: String,
     pub restart_sec: String,
@@ -362,10 +363,10 @@ impl Workspace {
                     length: 0,
                 });
             }
-            for script in service.setup.iter().flatten() {
+            for script in service.source_scripts.iter().flatten() {
                 if script.trim().is_empty() {
                     return Err(ConfigError {
-                        message: format!("{}: setup scripts must not be empty", service.name),
+                        message: format!("{}: source scripts must not be empty", service.name),
                         offset: None,
                         length: 0,
                     });
@@ -416,10 +417,10 @@ impl Workspace {
 impl File {
     /// What only shows when the file is read as a whole.
     fn check(&self, path: &Path) -> Result<(), ConfigError> {
-        for script in self.default.setup.iter().flatten() {
+        for script in self.default.source_scripts.iter().flatten() {
             if script.trim().is_empty() {
                 return Err(ConfigError {
-                    message: "setup scripts must not be empty".to_string(),
+                    message: "source scripts must not be empty".to_string(),
                     offset: None,
                     length: 0,
                 });
@@ -508,10 +509,10 @@ impl Workspace {
     }
 
     /// The scripts every service of the file sources by default, absolute.
-    pub fn setup(&self) -> Vec<PathBuf> {
+    pub fn source_scripts(&self) -> Vec<PathBuf> {
         self.file
             .default
-            .setup
+            .source_scripts
             .as_deref()
             .unwrap_or(&[])
             .iter()
@@ -536,28 +537,17 @@ impl Workspace {
             .collect()
     }
 
-    /// Fill a service in from the defaults of the file and the machine.
+    /// Fill a service in from the defaults of the file and the machine. It
+    /// runs where its file is, and its account is the one named, or whoever
+    /// runs rbm: the user who asked for root when root runs it.
     pub fn resolve(&self, service: &Service) -> Unit {
         let defaults = &self.file.default;
         let user = service
             .user
             .as_deref()
             .or(defaults.user.as_deref())
-            .unwrap_or("root")
-            .to_string();
-        let directory = service
-            .dir
-            .as_deref()
-            .map(|dir| self.directory.join(dir))
-            .unwrap_or_else(|| self.directory.clone());
-        let setup = service
-            .setup
-            .as_deref()
-            .or(defaults.setup.as_deref())
-            .unwrap_or(&[])
-            .iter()
-            .map(|script| directory.join(script))
-            .collect();
+            .map_or_else(invoking_user, String::from);
+        let account = uzers::get_user_by_name(&user);
         let mut environment: IndexMap<String, String> = defaults
             .environment
             .iter()
@@ -574,7 +564,7 @@ impl Workspace {
             name: stem(&service.name).to_string(),
             command: service.command.clone(),
             description: service.description.clone(),
-            directory,
+            directory: self.directory.clone(),
             requires: service.requires.clone(),
             options: service
                 .options
@@ -585,19 +575,25 @@ impl Workspace {
                 .group
                 .as_deref()
                 .or(defaults.group.as_deref())
-                .map(String::from),
+                .map(String::from)
+                .or_else(|| account.as_ref().and_then(group_of)),
             home: service
                 .home
                 .clone()
                 .or_else(|| defaults.home.clone())
-                .or_else(|| {
-                    uzers::get_user_by_name(&user).map(|user| PathBuf::from(user.home_dir()))
-                }),
+                .or_else(|| account.as_ref().map(|user| PathBuf::from(user.home_dir()))),
             shell: defaults
                 .shell
                 .clone()
-                .unwrap_or_else(|| PathBuf::from("/bin/bash")),
-            setup,
+                .unwrap_or_else(|| shell_of(account.as_ref())),
+            source_scripts: service
+                .source_scripts
+                .as_deref()
+                .or(defaults.source_scripts.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|script| self.directory.join(script))
+                .collect(),
             environment: environment.into_iter().collect(),
             restart: filled(
                 service.restart.as_deref().or(defaults.restart.as_deref()),
@@ -799,6 +795,43 @@ fn filled(setting: Option<&str>, default: &str) -> String {
         .filter(|setting| !setting.trim().is_empty())
         .unwrap_or(default)
         .to_string()
+}
+
+/// The account a service runs as when neither it nor `[default]` names one:
+/// whoever runs rbm, and the user who asked for root when root runs it.
+fn invoking_user() -> String {
+    std::env::var_os("SUDO_USER")
+        .filter(|_| uzers::get_effective_uid() == 0)
+        .and_then(|name| uzers::get_user_by_name(&name))
+        .or_else(|| uzers::get_user_by_uid(uzers::get_effective_uid()))
+        .map(|user| user.name().to_string_lossy().into_owned())
+        .unwrap_or_else(|| uzers::get_effective_uid().to_string())
+}
+
+/// The primary group of an account, by name.
+fn group_of(user: &uzers::User) -> Option<String> {
+    uzers::get_group_by_gid(user.primary_group_id())
+        .map(|group| group.name().to_string_lossy().into_owned())
+}
+
+/// The shell that runs the command of a service when neither it nor
+/// `[default]` names one: the login shell of its account when that is a shell
+/// a unit can run its line with, and bash otherwise.
+fn shell_of(account: Option<&uzers::User>) -> PathBuf {
+    account
+        .map(|user| PathBuf::from(user.shell()))
+        .filter(|shell| runs_a_unit(shell))
+        .unwrap_or_else(|| PathBuf::from(BASH))
+}
+
+/// Whether `shell` reads the line a unit runs, by the name of its file: Bash
+/// and Zsh do. Others do not, as Dash has no `source` and Fish no `$1`; and a
+/// login shell can be no shell at all, as `nologin` is.
+pub(crate) fn runs_a_unit(shell: &Path) -> bool {
+    matches!(
+        shell.file_name().and_then(|name| name.to_str()),
+        Some("bash" | "zsh")
+    )
 }
 
 /// A workspace, the submodules it registers and the files above it.
