@@ -567,10 +567,8 @@ commented `roscore` service.
 An existing `rbm.toml` is only written again with `--force`. `--user` and
 `--global` write `~/rbm.toml` and `/etc/rbm/rbm.toml`, the latter as root. Inside
 a workspace, `rbm init` asks whether to register the new file in the one above.
-A `ros2_services.yaml` of ROS2 Systemd Manager in the directory is turned into
-`rbm.toml` when agreed to; the old file stays as it is. The [example
-configuration](#example-toml-configuration) shows the examples filled in, with
-two demo nodes more.
+The [example configuration](#example-toml-configuration) shows the examples
+filled in, with two demo nodes more.
 
 ## TOML reference
 
@@ -913,7 +911,7 @@ src/
         ├── mod.rs               run
         ├── commands/            one file per command, and what they share
         │   ├── mod.rs           dispatch; which file a command works on; the root a command needs
-        │   ├── init/            with legacy.rs, for the file of the earlier tool
+        │   ├── init/            rbm.toml for a workspace, from what the machine has
         │   ├── add.rs           the wizard over the packages of a workspace
         │   ├── build.rs          colcon build for the packages the services run
         │   ├── units.rs         install, apply, update, uninstall, prune
@@ -1028,7 +1026,7 @@ Coming from ROS2 Systemd Manager:
 
 | ROS2 Systemd Manager                                  | rbm                                                                  |
 | ----------------------------------------------------- | -------------------------------------------------------------------- |
-| `ros2_services.yaml`                                  | `rbm.toml`; `rbm init` turns the old file into it, when agreed to    |
+| `ros2_services.yaml`                                  | `rbm.toml`                                                           |
 | `ros2-systemd-manager init`, `add`, `set`             | `rbm init`, `rbm add`, `rbm set`                                     |
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`     |
 | `make install`, `apply`, `update`, `uninstall`        | `sudo rbm install`, `apply`, `update`, `uninstall`                   |

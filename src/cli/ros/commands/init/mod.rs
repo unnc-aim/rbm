@@ -1,11 +1,7 @@
-//! Creating `rbm.toml` for a workspace: from what the machine has, or from
-//! the `ros2_services.yaml` of `ros2-systemd-manager` when there is one, which
-//! [`legacy`] reads.
+//! Creating `rbm.toml` for a workspace from what the machine has.
 //!
 //! Inside a workspace already, the new file joins it: the question is asked
 //! once, and the directory is registered in the `submodules` of the file above.
-
-mod legacy;
 
 use std::path::{Path, PathBuf};
 
@@ -18,8 +14,6 @@ use crate::cli::ros::config::{FILE_NAME, SYSTEM_FILE, Workspace};
 use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
-
-use legacy::LEGACY_FILE;
 
 pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
     if create(options, minimal, shell)? {
@@ -54,27 +48,17 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
         )?;
     }
 
-    // From the file of the earlier tool, when that is what is wanted.
-    let legacy = legacy::read(&target.with_file_name(LEGACY_FILE))?;
-    let from_legacy = legacy.is_some()
-        && prompts.yes_no(
-            &format!("{LEGACY_FILE} is here, from ros2-systemd-manager; turn it into {FILE_NAME}?"),
-            true,
-        )?;
-    let content = match legacy {
-        Some(legacy) if from_legacy => legacy::to_toml(&legacy, &directory)?,
-        _ => template(
-            &identity,
-            Distro::pick(
-                &Distro::installed(Path::new(ROS_ROOT)),
-                None,
-                Distro::from_environment(Path::new(ROS_ROOT)),
-            )
-            .as_ref(),
-            std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
-            minimal,
-        ),
-    };
+    let content = template(
+        &identity,
+        Distro::pick(
+            &Distro::installed(Path::new(ROS_ROOT)),
+            None,
+            Distro::from_environment(Path::new(ROS_ROOT)),
+        )
+        .as_ref(),
+        std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
+        minimal,
+    );
     if let Err(error) = Workspace::parse(&directory, &target, &content) {
         // rbm wrote the file itself.
         return Err(CliError::failure(format!(
@@ -576,15 +560,6 @@ fn string(text: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-/// A list of strings as TOML writes it.
-fn list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|item| string(item))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]

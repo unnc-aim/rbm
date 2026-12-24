@@ -1,5 +1,5 @@
-//! `rbm init`: creating `rbm.toml` from what the machine has, from the file of
-//! the earlier tool, and inside a workspace already.
+//! `rbm init`: creating `rbm.toml` from what the machine has, and inside a
+//! workspace already.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -258,42 +258,6 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
         .output()
         .unwrap();
     assert_eq!("driver", stdout(&offered));
-}
-
-#[test]
-fn the_file_of_the_earlier_tool_is_turned_into_rbm_toml() {
-    let root = fresh();
-    std::fs::write(
-        root.path().join("ros2_services.yaml"),
-        "runtime:\n  user: ros\n  home: /home/ros\nworkspaces:\n  ws:\n    path: /home/ros/ws\n    setup_script: install/setup.bash\n    services:\n      - unit_name: talker.service\n        launch_command: ros2 run demo talker\n",
-    )
-    .unwrap();
-
-    // `--force` says yes to the question.
-    let output = rbm()
-        .args(["init", "--force"])
-        .current_dir(root.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", stderr(&output));
-    let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
-    assert!(
-        text.contains("name = \"talker.service\"\ncommand = \"ros2 run demo talker\""),
-        "{text}"
-    );
-    assert!(
-        text.contains("setup = [\"/home/ros/ws/install/setup.bash\"]"),
-        "{text}"
-    );
-    // The old file stays where it was.
-    assert!(root.path().join("ros2_services.yaml").is_file());
-
-    let listed = rbm()
-        .args(["list"])
-        .current_dir(root.path())
-        .output()
-        .unwrap();
-    assert_eq!("talker.service\n", stdout(&listed));
 }
 
 #[test]
