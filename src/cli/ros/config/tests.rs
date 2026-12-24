@@ -10,14 +10,11 @@ submodules = ["perception"]
 [systemd]
 unit_dir = "/etc/systemd/system"
 
-[runtime]
+[default]
 user = "ros"
 home = "/home/ros"
 setup = ["/opt/ros/jazzy/setup.bash"]
-
-[environment]
-ROS_DOMAIN_ID = 42
-RCUTILS_COLORIZED_OUTPUT = "0"
+environment = { ROS_DOMAIN_ID = 42, RCUTILS_COLORIZED_OUTPUT = "0" }
 
 [[service]]
 name = "talker"
@@ -136,7 +133,7 @@ fn a_file_is_refused_for_what_would_not_work() {
             "a.service is defined twice",
         ),
         (
-            "[environment]\nnot-a-name = \"1\"\n",
+            "[default]\nenvironment = { not-a-name = \"1\" }\n",
             "not-a-name is not a variable name",
         ),
         (
@@ -213,7 +210,7 @@ fn a_service_sets_its_own_restart_and_delay() {
     let path = root.path().join(FILE_NAME);
     write(
         &path,
-        "[runtime]\nrestart = \"always\"\nrestart_sec = 3\n\
+        "[default]\nrestart = \"always\"\nrestart_sec = 3\n\
          [[service]]\nname = \"a\"\ncommand = \"a\"\n\
          [[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
     );
@@ -236,6 +233,63 @@ fn a_service_sets_its_own_restart_and_delay() {
         ("on-failure", "3"),
         (units[0].restart.as_str(), units[0].restart_sec.as_str())
     );
+}
+
+#[test]
+fn a_service_sets_the_service_section_through_a_table() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[[service]]\nname = \"a\"\ncommand = \"a\"\n\
+         options = { CPUAffinity = \"1 2\", Nice = -5, PrivateTmp = true }\n",
+    );
+    let lines = vec![
+        ("CPUAffinity".to_string(), "1 2".to_string()),
+        ("Nice".to_string(), "-5".to_string()),
+        ("PrivateTmp".to_string(), "true".to_string()),
+    ];
+    let units = Workspace::open(&path).unwrap().units();
+    // Each setting a line, in the order written.
+    assert_eq!(lines, units[0].options);
+
+    // As tables of their own, which TOML reads the same: an `environment`
+    // too long for one line, and the settings under the service.
+    write(
+        &path,
+        "[default.environment]\nROS_DOMAIN_ID = 42\n\n\
+         [[service]]\nname = \"a\"\ncommand = \"a\"\n[service.options]\n\
+         CPUAffinity = \"1 2\"\nNice = -5\nPrivateTmp = true\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(
+        vec![("ROS_DOMAIN_ID".to_string(), "42".to_string())],
+        unit.environment
+    );
+
+    // A key has to be the name of a setting, and a value has to fit on a line.
+    for (options, expected) in [
+        (
+            "CPU-Affinity = \"1\"",
+            "CPU-Affinity is not the name of a setting",
+        ),
+        (
+            "CPUAffinity = \"1\\n2\"",
+            "a: the value of `CPUAffinity` must fit on one line",
+        ),
+    ] {
+        write(
+            &path,
+            &format!("[[service]]\nname = \"a\"\ncommand = \"a\"\noptions = {{ {options} }}\n"),
+        );
+        let error = Workspace::open(&path).unwrap_err();
+        assert!(
+            error.message().ends_with(&format!(": {expected}")),
+            "{}",
+            error.message()
+        );
+    }
 }
 
 #[test]

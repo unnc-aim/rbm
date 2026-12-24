@@ -125,7 +125,7 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let config = ws.join("rbm.toml");
     std::fs::write(
         &config,
-        "# The demo workspace\n\n[runtime]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n",
+        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n",
     )
     .unwrap();
     (temp, ws, log)
@@ -176,7 +176,7 @@ fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(
         ws.join("rbm.toml"),
         format!(
-            "# The robot\n\n[runtime]\nuser = \"ros\"\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            "# The robot\n\n[default]\nuser = \"ros\"\nsetup = [\"{}\", \"install/setup.bash\"]\n",
             ros.join("setup.bash").display()
         ),
     )
@@ -274,7 +274,7 @@ esac
     let config = ws.join("rbm.toml");
     std::fs::write(
         &config,
-        "# The ROS 1 workspace\n\n[runtime]\nuser = \"ros\"\nsetup = [\"devel/setup.sh\"]\n",
+        "# The ROS 1 workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"devel/setup.sh\"]\n",
     )
     .unwrap();
     (temp, ws, log)
@@ -353,7 +353,7 @@ fn the_wizard_adds_a_service_by_asking_how_to_run_it() {
     );
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
     assert_eq!(
-        "# The demo workspace\n\n[runtime]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n\
+        "# The demo workspace\n\n[default]\nuser = \"ros\"\nsetup = [\"install/setup.bash\"]\n\
          \n[[service]]\nname = \"demo\"\ncommand = \"ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=2\"\n\
          description = \"demo\"\n",
         std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
@@ -778,7 +778,7 @@ fn ros2_without_an_ament_index_is_said() {
         "export ROS_VERSION=2\n# and nothing else\n",
     )
     .unwrap();
-    std::fs::write(ws.join("rbm.toml"), "[runtime]\nsetup = [\"setup.bash\"]\n").unwrap();
+    std::fs::write(ws.join("rbm.toml"), "[default]\nsetup = [\"setup.bash\"]\n").unwrap();
     let output = support::rbm_run(&ws, &["add"]);
     assert_eq!(Some(101), output.status.code());
     assert!(

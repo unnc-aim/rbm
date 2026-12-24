@@ -113,12 +113,20 @@ fn scripts(workspace: &Workspace, service: &Service) -> Vec<String> {
         .collect()
 }
 
+/// A line the old tool wrote into the `[Service]` section of a unit: what
+/// comes before the first `=` names the setting, and the rest is its value.
+fn setting(line: &str) -> (&str, &str) {
+    line.trim().split_once('=').unwrap_or((line.trim(), ""))
+}
+
 /// The file as `rbm.toml`. Every service carries the directory, the setup
 /// scripts and the ROS domain of its workspace, so it runs the same as it did.
-pub fn to_toml(legacy: &Legacy, directory: &Path) -> String {
+/// A service that lists one setting twice cannot be a table, and is refused
+/// by name.
+pub fn to_toml(legacy: &Legacy, directory: &Path) -> CliResult<String> {
     let runtime = &legacy.runtime;
     let mut out =
-        String::from("# Services as systemd units, turned from ros2_services.yaml.\n\n[runtime]\n");
+        String::from("# Services as systemd units, turned from ros2_services.yaml.\n\n[default]\n");
     out.push_str(&format!("user = {}\n", string(&runtime.user)));
     out.push_str(&format!("group = {}\n", string(&runtime.group)));
     out.push_str(&format!(
@@ -149,7 +157,22 @@ pub fn to_toml(legacy: &Legacy, directory: &Path) -> String {
                 out.push_str(&format!("requires = [{}]\n", list(&service.depends_on)));
             }
             if !service.service_options.is_empty() {
-                out.push_str(&format!("options = [{}]\n", list(&service.service_options)));
+                let (mut keys, mut settings) = (Vec::new(), Vec::new());
+                for line in &service.service_options {
+                    let (key, value) = setting(line);
+                    if keys.contains(&key) {
+                        return Err(CliError::with_help(
+                            format!(
+                                "{} lists `{key}` twice under service_options",
+                                service.unit_name
+                            ),
+                            "a table holds each setting once: combine them, for example through `/bin/sh -c`".to_string(),
+                        ));
+                    }
+                    keys.push(key);
+                    settings.push(format!("{key} = {}", string(value)));
+                }
+                out.push_str(&format!("options = {{ {} }}\n", settings.join(", ")));
             }
             if workspace.path != directory {
                 out.push_str(&format!(
@@ -178,7 +201,7 @@ pub fn to_toml(legacy: &Legacy, directory: &Path) -> String {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -231,7 +254,7 @@ workspaces:
     #[test]
     fn the_file_of_the_old_tool_turns_into_rbm_toml() {
         let legacy: Legacy = serde_saphyr::from_str(LYNXC).unwrap();
-        let content = to_toml(&legacy, Path::new("/home/ros/lynxc-ecat-controller"));
+        let content = to_toml(&legacy, Path::new("/home/ros/lynxc-ecat-controller")).unwrap();
         let workspace =
             Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &content).unwrap();
         let units = workspace.units();
@@ -275,6 +298,12 @@ workspaces:
         assert_eq!(Policy::Manual, units[2].start);
         assert_eq!(Policy::Auto, units[1].start);
         assert!(!units[2].enable);
+        // The lines of the old tool come back as the settings of `options`.
+        let lines: Vec<String> = units[1]
+            .options
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
         assert_eq!(
             [
                 "CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN",
@@ -282,7 +311,48 @@ workspaces:
             ]
             .map(str::to_string)
             .to_vec(),
-            units[1].options
+            lines
+        );
+        assert!(
+            content.contains(
+                "options = { CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\", AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\" }\n"
+            ),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn a_service_that_lists_one_setting_twice_is_refused_by_name() {
+        let legacy: Legacy = serde_saphyr::from_str(
+            r#"
+runtime: {}
+workspaces:
+  ws:
+    path: /ws
+    services:
+      - unit_name: talker.service
+        launch_command: ros2 run demo talker
+        service_options:
+          - ExecStartPre=/bin/echo one
+          - ExecStartPre=/bin/echo two
+"#,
+        )
+        .unwrap();
+        let error = to_toml(&legacy, Path::new("/ws")).expect_err("refused");
+        assert!(
+            error
+                .message()
+                .contains("talker.service lists `ExecStartPre` twice"),
+            "{}",
+            error.message()
+        );
+        assert!(
+            error
+                .help_text()
+                .unwrap()
+                .contains("a table holds each setting once"),
+            "{:?}",
+            error.help_text()
         );
     }
 

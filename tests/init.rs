@@ -82,7 +82,7 @@ fn init_minimal_writes_a_short_file() {
     );
     assert!(!text.contains("# Notes:"), "{text}");
     assert!(text.contains("# name = \"bringup\""), "{text}");
-    assert!(text.contains("[runtime]\n"), "{text}");
+    assert!(text.contains("[default]\n"), "{text}");
     // It is one rbm works with right away.
     let status = rbm()
         .args(["status"])
@@ -145,7 +145,7 @@ fn an_existing_file_is_only_written_again_with_force() {
     assert!(
         std::fs::read_to_string(root.path().join("rbm.toml"))
             .unwrap()
-            .contains("[runtime]")
+            .contains("[default]")
     );
 }
 
@@ -155,7 +155,7 @@ fn a_file_inside_a_workspace_joins_it() {
     std::fs::create_dir_all(root.path().join("robot/perception/src")).unwrap();
     std::fs::write(
         root.path().join("robot/rbm.toml"),
-        "# The robot\n\n[runtime]\nuser = \"ros\"\n",
+        "# The robot\n\n[default]\nuser = \"ros\"\n",
     )
     .unwrap();
 
@@ -172,7 +172,7 @@ fn a_file_inside_a_workspace_joins_it() {
     assert!(root.path().join("robot/perception/src/rbm.toml").is_file());
     assert_eq!(
         "# The robot\n\n# Directories below this one that have an rbm.toml of their own, at any depth;\n\
-         # commands here cover them too.\nsubmodules = [\"perception/src\"]\n\n[runtime]\nuser = \"ros\"\n",
+         # commands here cover them too.\nsubmodules = [\"perception/src\"]\n\n[default]\nuser = \"ros\"\n",
         std::fs::read_to_string(root.path().join("robot/rbm.toml")).unwrap()
     );
     assert!(

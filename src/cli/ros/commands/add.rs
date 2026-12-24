@@ -370,7 +370,7 @@ fn targets(
 }
 
 /// The setup scripts a service is written with of its own, or `None` to leave
-/// it to `[runtime]`.
+/// it to `[default]`.
 fn own_setup(workspace: &Workspace, found: &Found, package: &Package) -> Option<Vec<String>> {
     // With a script of the file missing, as in a workspace that was never
     // built, the service gets the ones that are there: the package was found
@@ -677,7 +677,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[runtime]\nsetup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
+            "[default]\nsetup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
         )
         .unwrap();
         let workspace = Workspace::open(&path).unwrap();
@@ -700,7 +700,7 @@ mod tests {
 
         let of_ros = spelled(std::slice::from_ref(&jazzy));
 
-        // Built: a package of the workspace leaves it to [runtime]; one that
+        // Built: a package of the workspace leaves it to [default]; one that
         // came with ROS takes the scripts from outside the workspace, and
         // does not depend on the workspace.
         let built = found(vec![jazzy.clone(), own_script.clone()], Vec::new());
@@ -720,7 +720,7 @@ mod tests {
             );
         }
 
-        // Nothing from outside to give: [runtime] it is.
+        // Nothing from outside to give: [default] it is.
         let inside = found(vec![own_script], Vec::new());
         assert_eq!(None, own_setup(&workspace, &inside, &package(false)));
     }

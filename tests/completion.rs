@@ -12,7 +12,7 @@ mod support;
 
 use support::{program, stdout};
 
-const CONFIG: &str = r#"[runtime]
+const CONFIG: &str = r#"[default]
 setup = ["/opt/ros/jazzy/setup.bash"]
 
 [[service]]
@@ -366,7 +366,7 @@ fn beside_ros() -> (tempfile::TempDir, PathBuf) {
     fs::write(
         ws.join("rbm.toml"),
         format!(
-            "[runtime]\nsetup = [\"{}\", \"install/setup.bash\"]\n",
+            "[default]\nsetup = [\"{}\", \"install/setup.bash\"]\n",
             ros.join("setup.bash").display()
         ),
     )

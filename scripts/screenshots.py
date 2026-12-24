@@ -43,9 +43,9 @@ ROBOT_WS = """\
 unit_dir = "/etc/systemd/system"
 wanted_by = "multi-user.target"
 
-# Default runtime identity for the services, unless one sets `user` of its own.
+# What every service takes, unless one of them says otherwise.
 # Set `user = "root"` on a service to force that one to run as root.
-[runtime]
+[default]
 user = "ros"
 group = "ros"
 home = "/home/ros"
@@ -54,11 +54,8 @@ restart = "on-failure"
 restart_sec = 3
 # Sourced before a command runs; a relative path starts at the workspace.
 setup = ["/opt/ros/jazzy/setup.bash", "install/setup.bash"]
-
-# Variables for every service.
-[environment]
-ROS_DOMAIN_ID = 42
-ROS_LOCALHOST_ONLY = "1"
+# Variables for every service. A service adds its own with `environment = { KEY = "value" }`.
+environment = { ROS_DOMAIN_ID = 42, ROS_LOCALHOST_ONLY = "1" }
 
 # Example of a service that:
 #  - is kept running by `stop = "manual"`: apply, update and uninstall leave it alone
@@ -71,7 +68,7 @@ description = "ROS2 Foxglove Bridge"
 # Optional: default false. Left running by apply, update and uninstall, as a bridge
 # clients stay connected to. Stop or restart it on demand: `sudo rbm stop foxglove-bridge`.
 stop = "manual"
-# Optional: in place of the `setup` of [runtime], for a globally installed package.
+# Optional: in place of the `setup` of [default], for a globally installed package.
 setup = ["/opt/ros/jazzy/setup.bash"]
 
 # Example of a service that:
@@ -83,10 +80,7 @@ description = "ROS2 Simple Open EtherCAT Master Bringup"
 # Optional: default false. When "root", this service runs as root.
 user = "ros"
 # Example of granting specific capabilities to a service without running as root.
-options = [
-  "CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN",
-  "AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN",
-]
+options = { CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN", AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN" }
 
 # Example of a service that:
 #  - depends on another service (soem-bringup)
@@ -110,7 +104,7 @@ enable = false
 name = "sp-vision-autoaim"
 command = "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml"
 description = "TongjiSuperPower/sp_vision_25 Auto Aim"
-options = ["CPUAffinity=1 2 3"]  # Example of setting CPU affinity for a service
+options = { CPUAffinity = "1 2 3" }  # Example of setting CPU affinity for a service
 
 # The demo nodes of ROS 2: as simple as a service gets.
 [[service]]

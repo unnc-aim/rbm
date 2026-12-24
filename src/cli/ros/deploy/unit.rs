@@ -59,9 +59,8 @@ pub fn body(unit: &Unit) -> String {
         unit.shell.display(),
         shell_arguments(&unit.setup, &unit.command)
     ));
-    for line in &unit.options {
-        text.push_str(line);
-        text.push('\n');
+    for (key, value) in &unit.options {
+        text.push_str(&format!("{key}={value}\n"));
     }
     text.push_str(&format!(
         "Restart={}\nRestartSec={}\n",
@@ -294,24 +293,21 @@ mod tests {
     fn the_body_follows_the_layout_of_the_unit_files() {
         let unit = unit(
             r#"
-[runtime]
+[default]
 user = "ros"
 group = "ros"
 home = "/home/ros"
 restart = "always"
 restart_sec = 5
 setup = ["/opt/ros/jazzy/setup.bash"]
-
-[environment]
-ROS_DOMAIN_ID = 42
-RCUTILS_CONSOLE_OUTPUT_FORMAT = "message"
+environment = { ROS_DOMAIN_ID = 42, RCUTILS_CONSOLE_OUTPUT_FORMAT = "message" }
 
 [[service]]
 name = "chassis"
 command = "ros2 launch chassis bringup.launch.py"
 description = "Chassis controller"
 requires = ["power"]
-options = ["CPUAffinity=1 2"]
+options = { CPUAffinity = "1 2", Nice = -5 }
 environment = { ROS_DOMAIN_ID = 7, RUST_LOG = "a b" }
 start = "manual"
 
@@ -336,7 +332,7 @@ command = "ros2 run power on"
         assert!(text.starts_with(expected), "{text}");
         assert!(
             text.contains(&format!(
-                "WorkingDirectory={}\nEnvironment=HOME=/home/ros\nEnvironment=ROS_DOMAIN_ID=7\nEnvironment=RCUTILS_CONSOLE_OUTPUT_FORMAT=message\nEnvironment=\"RUST_LOG=a b\"\nExecStart=/bin/bash -lc 'source \"/opt/ros/jazzy/setup.bash\" && exec bash -c \"$1\"' rbm 'ros2 launch chassis bringup.launch.py'\nCPUAffinity=1 2\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
+                "WorkingDirectory={}\nEnvironment=HOME=/home/ros\nEnvironment=ROS_DOMAIN_ID=7\nEnvironment=RCUTILS_CONSOLE_OUTPUT_FORMAT=message\nEnvironment=\"RUST_LOG=a b\"\nExecStart=/bin/bash -lc 'source \"/opt/ros/jazzy/setup.bash\" && exec bash -c \"$1\"' rbm 'ros2 launch chassis bringup.launch.py'\nCPUAffinity=1 2\nNice=-5\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
                 unit.directory.display()
             )),
             "{text}"
@@ -345,9 +341,9 @@ command = "ros2 run power on"
     }
 
     #[test]
-    fn a_service_that_sets_its_own_restart_writes_it_over_the_runtime() {
+    fn a_service_that_sets_its_own_restart_writes_it_over_the_default() {
         let unit = unit(
-            "[runtime]\nrestart = \"always\"\nrestart_sec = 3\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
+            "[default]\nrestart = \"always\"\nrestart_sec = 3\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
         );
         let text = body(&unit);
         assert!(

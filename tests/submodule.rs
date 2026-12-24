@@ -293,7 +293,7 @@ fn add_gives_a_directory_without_a_file_one() {
         "{told}"
     );
     let written = std::fs::read_to_string(fixture.path("bare/rbm.toml")).unwrap();
-    assert!(written.contains("[runtime]"), "{written}");
+    assert!(written.contains("[default]"), "{written}");
     assert!(
         fixture.file().contains("\"broken\", \"bare\"]"),
         "{}",

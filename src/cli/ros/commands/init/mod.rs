@@ -62,7 +62,7 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
             true,
         )?;
     let content = match legacy {
-        Some(legacy) if from_legacy => legacy::to_toml(&legacy, &directory),
+        Some(legacy) if from_legacy => legacy::to_toml(&legacy, &directory)?,
         _ => template(
             &identity,
             Distro::pick(
@@ -229,13 +229,15 @@ struct Machine {
     /// The setup script of the ROS installation, Jazzy as the example on a
     /// machine without one.
     ros_setup: String,
-    /// The `setup` of `[runtime]` as a line, commented out without an
+    /// The `setup` of `[default]` as a line, commented out without an
     /// installation to source.
     setup: String,
-    /// An example of a variable, ending the comment above `[environment]`.
+    /// What the `environment` of `[default]` is for, ending the comment above
+    /// it.
     example: &'static str,
-    /// The domain of the shell as a line of `[environment]`; ROS 1 has none.
-    domain: String,
+    /// The `environment` of `[default]` as a line: the domain of the shell,
+    /// or an empty table, with the example in the comment above.
+    environment: String,
     /// A commented `roscore` for ROS 1, and nothing for ROS 2.
     master: &'static str,
 }
@@ -264,10 +266,10 @@ impl Machine {
         );
         // A domain is what ROS 2 networks are told apart by; ROS 1 is told
         // where to find a machine.
-        let (example, domain, master) = if ros1 {
+        let (example, environment, master) = if ros1 {
             (
                 " For example ROS_IP = 192.168.1.10, for other machines to find this one.",
-                String::new(),
+                "environment = {}\n".to_string(),
                 "# ROS 1 needs a master before anything else runs.\n\
                  # [[service]]\n\
                  # name = \"roscore\"\n\
@@ -275,21 +277,24 @@ impl Machine {
                  #\n",
             )
         } else {
-            (
-                " For example ROS_DOMAIN_ID = 0, to tell networks apart.",
-                match domain {
-                    Some(domain) => format!("ROS_DOMAIN_ID = {domain}\n"),
-                    None => String::new(),
-                },
-                "",
-            )
+            let (example, environment) = match domain {
+                Some(domain) => (
+                    " ROS_DOMAIN_ID tells networks apart.",
+                    format!("environment = {{ ROS_DOMAIN_ID = {domain} }}\n"),
+                ),
+                None => (
+                    " For example ROS_DOMAIN_ID = 0, to tell networks apart.",
+                    "environment = {}\n".to_string(),
+                ),
+            };
+            (example, environment, "")
         };
         Machine {
             ros1,
             ros_setup,
             setup,
             example,
-            domain,
+            environment,
             master,
         }
     }
@@ -303,7 +308,7 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
         ros_setup,
         setup,
         example,
-        domain,
+        environment,
         master,
     } = machine;
     // The commands of the example services, as the generation writes them.
@@ -325,14 +330,14 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
     // `rbm set` is ROS 2's; ROS 1 is told where to find a machine.
     let (notes, commands) = if *ros1 {
         (
-            "# 9) [environment] holds variables for every service, ROS_IP among them to\n\
-             #    tell other machines where to find this one.\n",
+            "# 9) `environment` in [default] holds variables for every service, ROS_IP among\n\
+             #    them to tell other machines where to find this one.\n",
             "and start, stop, restart, enable, disable, logs, list and prune.",
         )
     } else {
         (
-            "# 9) [environment] holds variables for every service; ROS_DOMAIN_ID there keeps\n\
-             #    the DDS traffic of this workspace apart.\n\
+            "# 9) `environment` in [default] holds variables for every service; ROS_DOMAIN_ID\n\
+             #    there keeps the DDS traffic of this workspace apart.\n\
              # 10) `rbm set` writes the ROS DDS variables into the startup files of the shells,\n\
              #    for the terminals where `ros2 topic list` and the like run.\n\
              #    Typical use: Foxglove shows the topics and a terminal shows none, as\n\
@@ -351,8 +356,8 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 #    `rbm add --external` offers a package from outside the workspace too.
 # 2) a service can list `requires`, the services of this file that must be up
 #    first. Example: if A requires B, unit A gets Requires=B and After=B.
-# 3) a service can list `options`, raw lines for the [Service] section, as
-#    systemd takes them. Example: CapabilityBoundingSet=… / CPUAffinity=…
+# 3) a service can set `options`, settings of the [Service] section, as systemd
+#    takes them. Example: options = {{ CPUAffinity = "1 2", Nice = -5 }}
 # 4) a service can set `enable = false` to start it with the others, but
 #    not on boot.
 # 5) a service can set `start = "manual"` to leave it out of apply, start,
@@ -361,7 +366,7 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 # 6) a service can set `stop = "manual"` to keep it running: stop, disable,
 #    update and uninstall leave it alone. Name it, or pass `--all`, to stop it.
 # 7) a service can set `user = "root"` to run as root, and `setup` of its own,
-#    in place of the `setup` of [runtime]: /opt/ros/<distro>/setup.bash alone
+#    in place of the `setup` of [default]: /opt/ros/<distro>/setup.bash alone
 #    for a package that came with ROS, or [] to source nothing.
 # 8) a service whose setup script is missing is skipped with a warning, and
 #    the others are still installed. For a package of the workspace, build
@@ -390,9 +395,10 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 unit_dir = "/etc/systemd/system"
 wanted_by = "multi-user.target"
 
-# Default runtime identity for the services, unless one sets `user` of its
-# own. Set `user = "root"` on a service to force that one to run as root.
-[runtime]
+# What every service takes, unless one of them says otherwise: the account,
+# the restart policy, the setup scripts and the variables.
+# Set `user = "root"` on a service to force that one to run as root.
+[default]
 user = {user}
 group = {group}
 home = {home}
@@ -405,8 +411,7 @@ restart_sec = 3
 
 # Variables for every service. A service adds its own with
 # environment = {{ KEY = "value" }}.{example}
-[environment]
-{domain}
+{environment}
 {master}# Example of a service that:
 #  - is kept running by `stop = "manual"`: apply, update and uninstall
 #    leave it alone
@@ -417,7 +422,7 @@ restart_sec = 3
 # name = "foxglove-bridge"
 # command = "{foxglove}"
 # description = "ROS2 Foxglove Bridge"
-# # In place of the `setup` of [runtime]; an empty list sources nothing at all.
+# # In place of the `setup` of [default]; an empty list sources nothing at all.
 # setup = [{ros_setup}]
 # # Stopped, disabled or removed only when named.
 # stop = "manual"
@@ -428,11 +433,8 @@ restart_sec = 3
 # name = "soem-bringup"
 # command = "{soem}"
 # description = "ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)"
-# # Lines for the [Service] section, as systemd takes them.
-# options = [
-#   "CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN",
-#   "AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN",
-# ]
+# # Settings of the [Service] section, as systemd takes them.
+# options = {{ CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN", AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN" }}
 # # Or `user = "root"`, to run it as root instead.
 #
 # Example of a service that:
@@ -457,13 +459,13 @@ restart_sec = 3
 # name = "sp-vision-autoaim"
 # command = "{autoaim}"
 # description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
-# options = ["CPUAffinity=1 2 3"]
-# # How systemd restarts this one, in place of [runtime].
+# options = {{ CPUAffinity = "1 2 3" }}
+# # How systemd restarts this one, in place of [default].
 # restart = "always"
 # restart_sec = 10
 # # Where it runs, and where a relative `setup` starts; this directory.
 # dir = "."
-# # Variables on top of [environment].
+# # Variables on top of the `environment` in [default].
 # environment = {{ RCUTILS_COLORIZED_OUTPUT = "0" }}
 "#,
         user = string(&identity.user),
@@ -474,7 +476,7 @@ restart_sec = 3
         notes = notes,
         commands = commands,
         example = example,
-        domain = domain,
+        environment = environment,
         master = master,
         foxglove = foxglove,
         soem = soem,
@@ -507,13 +509,13 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # description = "What it does, as systemd shows it"
 # # Units that must be up first; services of this file.
 # requires = ["power"]
-# # Lines for the [Service] section, as systemd takes them.
-# options = ["CPUAffinity=2 3"]
-# # Run as root, in place of the account of [runtime].
+# # Settings of the [Service] section, as systemd takes them.
+# options = {{ CPUAffinity = "2 3" }}
+# # Run as root, in place of the account of [default].
 # user = "root"
-# # In place of the `setup` of [runtime]; a relative path starts at `dir`.
+# # In place of the `setup` of [default]; a relative path starts at `dir`.
 # setup = [{ros_setup}]
-# # How systemd restarts this one, in place of [runtime].
+# # How systemd restarts this one, in place of [default].
 # restart = "always"
 # restart_sec = 10
 # # Where it runs, and where a relative `setup` starts; this directory.
@@ -524,7 +526,7 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # stop = "manual"
 # # Start on boot, which is the default.
 # enable = true
-# # Variables on top of [environment].
+# # Variables on top of the `environment` in [default].
 # environment = {{ KEY = "value" }}
 #
 # Directories below this one that have an rbm.toml of their own, at any depth:
@@ -532,8 +534,8 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # submodules = ["perception", "src/driver_ws"]
 
 # How the services run, unless one of them says otherwise. A service sets
-# user, group, home, setup, restart or restart_sec of its own.
-[runtime]
+# user, group, home, setup, restart, restart_sec or environment of its own.
+[default]
 user = {user}
 group = {group}
 home = {home}
@@ -546,15 +548,14 @@ restart_sec = 3
 
 # Variables for every service. A service adds its own with
 # environment = {{ KEY = "value" }}.{example}
-[environment]
-{domain}"#,
+{environment}"#,
         user = string(&identity.user),
         group = string(&identity.group),
         home = string(&identity.home.to_string_lossy()),
         ros_setup = string(&machine.ros_setup),
         setup = machine.setup,
         example = machine.example,
-        domain = machine.domain,
+        environment = machine.environment,
         master = machine.master,
         launch = launch,
     )

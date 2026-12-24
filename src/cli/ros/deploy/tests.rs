@@ -105,7 +105,7 @@ impl Fixture {
 
 fn config_text(root: &TempDir, services: &str) -> String {
     format!(
-        "[systemd]\nunit_dir = \"{}\"\n\n[runtime]\nuser = \"ros\"\nhome = \"/home/ros\"\nsetup = [\"install/setup.bash\"]\n\n{services}\n",
+        "[systemd]\nunit_dir = \"{}\"\n\n[default]\nuser = \"ros\"\nhome = \"/home/ros\"\nsetup = [\"install/setup.bash\"]\n\n{services}\n",
         root.path().join("units").display(),
     )
 }

@@ -26,21 +26,32 @@ fn nothing_running(content: &str) {
     assert!(content.lines().all(|line| !line.starts_with("[[service]]")));
 }
 
-/// After the last table, only comments follow: a `[[service]]` which
-/// `rbm add` appends goes in front of them, as a table of its own.
-fn comments_after_the_last_table(content: &str) {
-    let (_, after) = content
-        .split_once("[environment]\n")
-        .expect("an [environment] table");
-    let keys: Vec<&str> = after
+/// After the last setting of `[default]`, only comments follow: a
+/// `[[service]]` which `rbm add` appends goes in front of them, as a table of
+/// its own.
+fn comments_after_the_last_setting(content: &str) {
+    let trailing: Vec<&str> = content
         .lines()
-        .take_while(|line| !line.starts_with('#') && !line.is_empty())
+        .rev()
+        .take_while(|line| line.is_empty() || line.starts_with('#'))
         .collect();
-    assert!(keys.iter().all(|key| key.starts_with("ROS_")), "{after}");
-    let mut rest = after.lines().skip(keys.len());
+    let last = content
+        .lines()
+        .rev()
+        .nth(trailing.len())
+        .expect("a setting");
+    // The last setting is the `environment`, or `restart_sec` on a machine
+    // without a distribution, whose `setup` is an example in a comment.
     assert!(
-        rest.all(|line| line.is_empty() || line.starts_with('#')),
-        "{after}"
+        ["environment = ", "restart_sec = "]
+            .iter()
+            .any(|start| last.starts_with(start)),
+        "{last}"
+    );
+    // The comments of the examples, at least a line of them.
+    assert!(
+        trailing.iter().any(|line| line.starts_with('#')),
+        "{content}"
     );
 }
 
@@ -53,14 +64,14 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         false,
     );
     nothing_running(&content);
-    comments_after_the_last_table(&content);
+    comments_after_the_last_setting(&content);
     assert!(
         content.contains("user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\n"),
         "{content}"
     );
     // The domain the shell already has goes in as it is.
     assert!(
-        content.contains("[environment]\nROS_DOMAIN_ID = 42\n"),
+        content.contains("environment = { ROS_DOMAIN_ID = 42 }\n"),
         "{content}"
     );
     assert!(
@@ -72,11 +83,11 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
         "# setup = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
         "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
-        "#   \"AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN\",",
+        "# options = { CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\", AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\" }",
         "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
         "# requires = [\"soem-bringup\"]",
         "# command = \"ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml\"",
-        "# options = [\"CPUAffinity=1 2 3\"]",
+        "# options = { CPUAffinity = \"1 2 3\" }",
         "# Example of a service that:\n#  - is kept running by `stop = \"manual\"`",
     ] {
         assert!(content.contains(example), "{example}\n{content}");
@@ -94,7 +105,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
         false,
     );
     nothing_running(&content);
-    comments_after_the_last_table(&content);
+    comments_after_the_last_setting(&content);
     assert!(
         content.contains("setup = [\"/opt/ros/noetic/setup.bash\", \"devel/setup.bash\"]"),
         "{content}"
@@ -131,7 +142,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
 fn without_a_distribution_the_setup_line_is_left_as_an_example() {
     let content = template(&identity(), None, None, false);
     nothing_running(&content);
-    comments_after_the_last_table(&content);
+    comments_after_the_last_setting(&content);
     assert!(
         content.contains("# setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
         "{content}"
@@ -140,8 +151,9 @@ fn without_a_distribution_the_setup_line_is_left_as_an_example() {
         content.contains("For example ROS_DOMAIN_ID = 0"),
         "{content}"
     );
-    // An empty table is still a table, and the file ends on its examples.
-    assert!(content.contains("[environment]\n\n"), "{content}");
+    // Without a domain in the shell, the `environment` is an empty table
+    // under the example, and the file ends on the examples of the services.
+    assert!(content.contains("environment = {}\n"), "{content}");
     assert!(
         content.ends_with("# environment = { RCUTILS_COLORIZED_OUTPUT = \"0\" }\n"),
         "{content}"
@@ -168,14 +180,14 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "{content}"
     );
     assert!(
-        content.ends_with("[environment]\nROS_DOMAIN_ID = 42\n"),
+        content.ends_with("environment = { ROS_DOMAIN_ID = 42 }\n"),
         "{content}"
     );
     // One service with every key, as a comment.
     for key in [
         "# command = \"ros2 launch robot_bringup robot.launch.py\"",
         "# requires = [\"power\"]",
-        "# options = [\"CPUAffinity=2 3\"]",
+        "# options = { CPUAffinity = \"2 3\" }",
         "# user = \"root\"",
         "# setup = [\"/opt/ros/jazzy/setup.bash\"]",
         "# restart = \"always\"",
@@ -203,26 +215,35 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         content.lines().count()
     );
 
-    // What the settings say is read back like the full file's.
+    // What the settings say is read back like the full file's, and a service
+    // goes after them, with a domain in the shell and without.
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("rbm.toml");
-    std::fs::write(&path, &content).unwrap();
-    let talker = edit::Entry {
+    let talker = || edit::Entry {
         name: "talker".to_string(),
         command: "ros2 run demo_nodes_cpp talker".to_string(),
         description: None,
         setup: None,
     };
-    edit::write_services(&path, &[(talker, false)]).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with(&content), "{text}");
-    assert_eq!(
-        1,
-        Workspace::parse(root.path(), &path, &text)
-            .unwrap()
-            .services()
-            .len()
-    );
+    for domain in [Some("42"), None] {
+        let content = template(
+            &identity(),
+            Some(&distro("jazzy", Generation::Ros2)),
+            domain,
+            true,
+        );
+        std::fs::write(&path, &content).unwrap();
+        edit::write_services(&path, &[(talker(), false)]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(&content), "{text}");
+        assert_eq!(
+            1,
+            Workspace::parse(root.path(), &path, &text)
+                .unwrap()
+                .services()
+                .len()
+        );
+    }
     // The commented list of submodules is filled in its place here too.
     assert!(edit::register_submodule(&path, "driver").unwrap());
     let registered = std::fs::read_to_string(&path).unwrap();
@@ -241,7 +262,7 @@ fn a_minimal_file_for_ros1_starts_with_a_master() {
         true,
     );
     nothing_running(&content);
-    assert!(content.ends_with("[environment]\n"), "{content}");
+    assert!(content.ends_with("environment = {}\n"), "{content}");
     assert!(
         content.contains("For example ROS_IP = 192.168.1.10"),
         "{content}"
@@ -280,8 +301,8 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         content.replacen(
-            "ROS_DOMAIN_ID = 42\n",
-            "ROS_DOMAIN_ID = 42\n\n[[service]]\nname = \"talker\"\n\
+            "environment = { ROS_DOMAIN_ID = 42 }\n",
+            "environment = { ROS_DOMAIN_ID = 42 }\n\n[[service]]\nname = \"talker\"\n\
              command = \"ros2 run demo_nodes_cpp talker\"\n",
             1
         ),

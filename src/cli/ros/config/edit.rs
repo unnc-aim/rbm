@@ -251,7 +251,7 @@ pub struct Entry {
     pub command: String,
     pub description: Option<String>,
     /// Setup scripts of the service's own, absolute. `None` leaves it to
-    /// `[runtime]`, and to whatever the file already says of it.
+    /// `[default]`, and to whatever the file already says of it.
     pub setup: Option<Vec<String>>,
 }
 
@@ -355,7 +355,7 @@ mod tests {
     use super::*;
     use crate::cli::ros::config::Workspace;
 
-    const FILE: &str = "# The robot\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
+    const FILE: &str = "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
 
     #[test]
     fn registering_keeps_the_comments_and_the_layout() {
@@ -367,7 +367,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             format!(
-                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
+                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
             ),
             text
         );
@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// The file `rbm init` writes, around its settings.
-    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n# submodules = [\"perception\", \"src/driver_ws\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n";
+    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n# submodules = [\"perception\", \"src/driver_ws\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n";
 
     #[test]
     fn the_commented_example_of_a_fresh_file_is_filled_in_where_it_is() {
@@ -393,7 +393,7 @@ mod tests {
 
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
-            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
+            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n",
             std::fs::read_to_string(&path).unwrap()
         );
         // The next one joins the list that is there now.
@@ -413,35 +413,35 @@ mod tests {
         // The comment above the table stays with the table.
         std::fs::write(
             &path,
-            "# The robot\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\n# How the services run.\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
             format!(
-                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n"
+                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n"
             ),
             std::fs::read_to_string(&path).unwrap()
         );
 
         // Nothing but a table: a blank line opens the file.
-        std::fs::write(&path, "[runtime]\nuser = \"ros\"\n").unwrap();
+        std::fs::write(&path, "[default]\nuser = \"ros\"\n").unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
-            format!("{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[runtime]\nuser = \"ros\"\n"),
+            format!("{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[default]\nuser = \"ros\"\n"),
             std::fs::read_to_string(&path).unwrap()
         );
 
         // A plain key comes first: the list follows it, after a blank line.
         std::fs::write(
             &path,
-            "# The robot\nname = \"robot\"\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\nname = \"robot\"\n\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
             format!(
-                "# The robot\nname = \"robot\"\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[runtime]\nuser = \"ros\"\n"
+                "# The robot\nname = \"robot\"\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[default]\nuser = \"ros\"\n"
             ),
             std::fs::read_to_string(&path).unwrap()
         );
@@ -459,7 +459,7 @@ mod tests {
         let text = || std::fs::read_to_string(&path).unwrap();
         std::fs::write(
             &path,
-            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"src/driver_ws\",\n    \"planning\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"src/driver_ws\",\n    \"planning\",\n]\n\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
 
@@ -467,14 +467,14 @@ mod tests {
         // before stays.
         assert!(unregister_submodule(&path, "src/driver_ws").unwrap());
         assert_eq!(
-            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"planning\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"planning\",\n]\n\n[default]\nuser = \"ros\"\n",
             text()
         );
 
         // The last of several: back to the comma before it, and its own with it.
         assert!(unregister_submodule(&path, "planning").unwrap());
         assert_eq!(
-            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n]\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n]\n\n[default]\nuser = \"ros\"\n",
             text()
         );
 
@@ -519,11 +519,11 @@ mod tests {
 
         // The list rbm writes into a file that had no example: the example is
         // put where the list was, under the comment that came with it.
-        std::fs::write(&path, "# The robot\n\n[runtime]\nuser = \"ros\"\n").unwrap();
+        std::fs::write(&path, "# The robot\n\n[default]\nuser = \"ros\"\n").unwrap();
         register_submodule(&path, "driver").unwrap();
         unregister_submodule(&path, "driver").unwrap();
         assert_eq!(
-            format!("# The robot\n\n{SUBMODULES_NOTE}{EXAMPLE_LINE}\n[runtime]\nuser = \"ros\"\n"),
+            format!("# The robot\n\n{SUBMODULES_NOTE}{EXAMPLE_LINE}\n[default]\nuser = \"ros\"\n"),
             std::fs::read_to_string(&path).unwrap()
         );
     }
@@ -535,12 +535,12 @@ mod tests {
 
         std::fs::write(
             &path,
-            "# The robot\n\nsubmodules = [\n    \"perception\",\n]\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n]\n\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(unregister_submodule(&path, "perception").unwrap());
         assert_eq!(
-            "# The robot\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\n[default]\nuser = \"ros\"\n",
             std::fs::read_to_string(&path).unwrap()
         );
 
@@ -559,12 +559,12 @@ mod tests {
         // The first line of the file: nothing is left above what follows.
         std::fs::write(
             &path,
-            "submodules = [\"perception\"]\n\n[runtime]\nuser = \"ros\"\n",
+            "submodules = [\"perception\"]\n\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(unregister_submodule(&path, "perception").unwrap());
         assert_eq!(
-            "[runtime]\nuser = \"ros\"\n",
+            "[default]\nuser = \"ros\"\n",
             std::fs::read_to_string(&path).unwrap()
         );
 
@@ -668,7 +668,7 @@ mod tests {
         write_services(&path, &[(entry, true)]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            "# The robot\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
+            "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
             text
         );
     }

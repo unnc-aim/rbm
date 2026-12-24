@@ -49,12 +49,10 @@ pub struct File {
     pub submodules: Vec<PathBuf>,
     #[serde(default)]
     pub systemd: Systemd,
-    /// How the services of this file run, unless a service says otherwise.
+    /// What every service of the file takes, its variables included, unless
+    /// the service says otherwise.
     #[serde(default)]
-    pub runtime: Runtime,
-    /// Environment variables for the services of this file.
-    #[serde(default)]
-    pub environment: IndexMap<String, Variable>,
+    pub default: Defaults,
     #[serde(default, rename = "service")]
     pub services: Vec<Service>,
 }
@@ -67,10 +65,11 @@ pub struct Systemd {
     pub wanted_by: Option<String>,
 }
 
-/// Identity, restart policy and setup scripts shared by the services of a file.
+/// The identity, the restart policy, the setup scripts and the variables the
+/// services of a file share, until one of them says otherwise.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Runtime {
+pub struct Defaults {
     pub user: Option<String>,
     pub group: Option<String>,
     pub home: Option<PathBuf>,
@@ -79,6 +78,8 @@ pub struct Runtime {
     pub restart_sec: Option<Variable>,
     /// Scripts a shell sources before it runs the command.
     pub setup: Option<Vec<String>>,
+    /// Variables for every service, as `environment = { KEY = "value" }`.
+    pub environment: IndexMap<String, Variable>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,25 +97,27 @@ pub struct Service {
     /// Units that must be up first; services of the same file.
     #[serde(default)]
     pub requires: Vec<String>,
-    /// Lines for the `[Service]` section as systemd takes them.
+    /// Settings of the `[Service]` section of the unit, as systemd takes
+    /// them: a line each, in the order written.
     #[serde(default)]
-    pub options: Vec<String>,
+    pub options: IndexMap<String, Variable>,
     #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
     pub home: Option<PathBuf>,
-    /// Replaces the `setup` of `[runtime]` for this service.
+    /// Replaces the `setup` of `[default]` for this service.
     #[serde(default)]
     pub setup: Option<Vec<String>>,
-    /// Variables in addition to `[environment]`, or in place of its values.
+    /// Variables in addition to those of `[default]`, or in place of their
+    /// values.
     #[serde(default)]
     pub environment: IndexMap<String, Variable>,
-    /// `Restart=` of this unit, in place of what `[runtime]` says.
+    /// `Restart=` of this unit, in place of what `[default]` says.
     #[serde(default)]
     pub restart: Option<String>,
-    /// `RestartSec=` of this unit, in place of what `[runtime]` says.
+    /// `RestartSec=` of this unit, in place of what `[default]` says.
     #[serde(default)]
     pub restart_sec: Option<Variable>,
     /// `manual`: started only when named, and not on boot.
@@ -137,7 +140,7 @@ pub enum Policy {
     Manual,
 }
 
-/// An environment variable as written: a string, an integer or a boolean.
+/// A variable or a setting as written: a string, an integer or a boolean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable(pub String);
 
@@ -187,7 +190,8 @@ pub struct Unit {
     pub description: Option<String>,
     pub directory: PathBuf,
     pub requires: Vec<String>,
-    pub options: Vec<String>,
+    /// The settings of the `[Service]` section, each a `Key=value` line.
+    pub options: Vec<(String, String)>,
     pub user: String,
     pub group: Option<String>,
     pub home: Option<PathBuf>,
@@ -337,9 +341,23 @@ impl Workspace {
                     length: 0,
                 });
             }
-            if service.options.iter().any(|line| line.trim().is_empty()) {
+            if let Some(key) = service.options.keys().find(|key| !is_setting_name(key)) {
                 return Err(ConfigError {
-                    message: format!("{}: options must not contain empty lines", service.name),
+                    message: format!("{key} is not the name of a setting"),
+                    offset: None,
+                    length: 0,
+                });
+            }
+            if let Some((key, _)) = service
+                .options
+                .iter()
+                .find(|(_, value)| value.0.contains('\n'))
+            {
+                return Err(ConfigError {
+                    message: format!(
+                        "{}: the value of `{key}` must fit on one line",
+                        service.name
+                    ),
                     offset: None,
                     length: 0,
                 });
@@ -398,7 +416,7 @@ impl Workspace {
 impl File {
     /// What only shows when the file is read as a whole.
     fn check(&self, path: &Path) -> Result<(), ConfigError> {
-        for script in self.runtime.setup.iter().flatten() {
+        for script in self.default.setup.iter().flatten() {
             if script.trim().is_empty() {
                 return Err(ConfigError {
                     message: "setup scripts must not be empty".to_string(),
@@ -407,7 +425,12 @@ impl File {
                 });
             }
         }
-        if let Some(key) = self.environment.keys().find(|key| !is_variable_name(key)) {
+        if let Some(key) = self
+            .default
+            .environment
+            .keys()
+            .find(|key| !is_variable_name(key))
+        {
             return Err(ConfigError {
                 message: format!("{key} is not a variable name"),
                 offset: None,
@@ -487,7 +510,7 @@ impl Workspace {
     /// The scripts every service of the file sources by default, absolute.
     pub fn setup(&self) -> Vec<PathBuf> {
         self.file
-            .runtime
+            .default
             .setup
             .as_deref()
             .unwrap_or(&[])
@@ -515,11 +538,11 @@ impl Workspace {
 
     /// Fill a service in from the defaults of the file and the machine.
     pub fn resolve(&self, service: &Service) -> Unit {
-        let runtime = &self.file.runtime;
+        let defaults = &self.file.default;
         let user = service
             .user
             .as_deref()
-            .or(runtime.user.as_deref())
+            .or(defaults.user.as_deref())
             .unwrap_or("root")
             .to_string();
         let directory = service
@@ -530,13 +553,12 @@ impl Workspace {
         let setup = service
             .setup
             .as_deref()
-            .or(runtime.setup.as_deref())
+            .or(defaults.setup.as_deref())
             .unwrap_or(&[])
             .iter()
             .map(|script| directory.join(script))
             .collect();
-        let mut environment: IndexMap<String, String> = self
-            .file
+        let mut environment: IndexMap<String, String> = defaults
             .environment
             .iter()
             .map(|(key, value)| (key.clone(), value.0.clone()))
@@ -554,34 +576,38 @@ impl Workspace {
             description: service.description.clone(),
             directory,
             requires: service.requires.clone(),
-            options: service.options.clone(),
+            options: service
+                .options
+                .iter()
+                .map(|(key, value)| (key.clone(), value.0.clone()))
+                .collect(),
             group: service
                 .group
                 .as_deref()
-                .or(runtime.group.as_deref())
+                .or(defaults.group.as_deref())
                 .map(String::from),
             home: service
                 .home
                 .clone()
-                .or_else(|| runtime.home.clone())
+                .or_else(|| defaults.home.clone())
                 .or_else(|| {
                     uzers::get_user_by_name(&user).map(|user| PathBuf::from(user.home_dir()))
                 }),
-            shell: runtime
+            shell: defaults
                 .shell
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("/bin/bash")),
             setup,
             environment: environment.into_iter().collect(),
             restart: filled(
-                service.restart.as_deref().or(runtime.restart.as_deref()),
+                service.restart.as_deref().or(defaults.restart.as_deref()),
                 "on-failure",
             ),
             restart_sec: filled(
                 service
                     .restart_sec
                     .as_ref()
-                    .or(runtime.restart_sec.as_ref())
+                    .or(defaults.restart_sec.as_ref())
                     .map(|value| value.0.as_str()),
                 "3",
             ),
@@ -822,6 +848,16 @@ fn is_variable_name(key: &str) -> bool {
         .next()
         .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// Whether `key` can name a setting of a unit, as systemd names them:
+/// letters and digits, starting with a letter.
+fn is_setting_name(key: &str) -> bool {
+    let mut characters = key.chars();
+    characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && characters.all(|character| character.is_ascii_alphanumeric())
 }
 
 /// The directory above `directory`, unless it is on another filesystem: a
