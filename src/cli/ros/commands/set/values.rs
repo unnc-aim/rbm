@@ -114,7 +114,7 @@ pub fn localhost_only_completer() -> ArgValueCompleter {
 }
 
 /// A completer that offers its candidates whatever was typed.
-fn offered(
+pub(super) fn offered(
     candidates: impl Fn() -> Vec<CompletionCandidate> + Send + Sync + 'static,
 ) -> ArgValueCompleter {
     ArgValueCompleter::new(move |_: &OsStr| candidates())

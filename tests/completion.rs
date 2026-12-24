@@ -571,6 +571,89 @@ fn what_the_shell_has_is_offered_to_set() {
 }
 
 #[test]
+fn set_build_offers_on_and_off_and_what_colcon_takes() {
+    let temp = tempfile::tempdir().expect("create the fixture");
+    let ask = |shell: &str, words: &[&str]| answer(shell, temp.path(), &[], words);
+
+    // The options of `set build` after its name.
+    let options = ask("bash", &["rbm", "set", "build", ""]);
+    for option in [
+        "--symlink-install",
+        "--executor",
+        "--cmake-args",
+        "--global",
+        "--dry-run",
+    ] {
+        assert!(options.lines().any(|line| line == option), "{options}");
+    }
+    // A flag takes on, or off to be taken out of the file again.
+    assert_eq!(
+        "on\noff",
+        ask("bash", &["rbm", "set", "build", "--symlink-install", ""])
+    );
+    assert_eq!(
+        concat!(
+            "on\tmake it the default",
+            "\n",
+            "off\ttake it out of the file"
+        ),
+        ask("zsh", &["rbm", "set", "build", "--merge-install", ""])
+    );
+    // What colcon takes, and off.
+    assert_eq!(
+        "parallel\nsequential\noff",
+        ask("bash", &["rbm", "set", "build", "--executor", ""])
+    );
+    assert_eq!(
+        "sequential",
+        ask("bash", &["rbm", "set", "build", "--executor", "s"])
+    );
+    assert_eq!(
+        "off",
+        ask("bash", &["rbm", "set", "build", "--cmake-target", "o"])
+    );
+
+    // What the file has set is said to be: by on, and by the value there.
+    fs::create_dir_all(temp.path().join(".colcon")).expect("create the directory of colcon");
+    fs::write(
+        temp.path().join(".colcon/defaults.yaml"),
+        "build:\n  symlink-install: true\n  executor: sequential\n",
+    )
+    .expect("write the defaults of colcon");
+    let home = temp.path().to_str().expect("the path is UTF-8");
+    let in_file = |flag: &str| {
+        answer(
+            "zsh",
+            temp.path(),
+            &[
+                ("HOME", home),
+                ("COLCON_DEFAULTS_FILE", ""),
+                ("COLCON_HOME", ""),
+            ],
+            &["rbm", "set", "build", flag, ""],
+        )
+    };
+    assert_eq!(
+        concat!(
+            "on\tmake it the default, as in the file",
+            "\n",
+            "off\ttake it out of the file"
+        ),
+        in_file("--symlink-install")
+    );
+    assert_eq!(
+        concat!(
+            "parallel\tthe default of colcon: every package that can be built at once",
+            "\n",
+            "sequential\tone package at a time, as in the file",
+            "\n",
+            "off\ttake it out of the file"
+        ),
+        in_file("--executor")
+    );
+}
+
+#[test]
 fn only_directories_are_offered_to_root() {
     let fixture = fixture();
     assert_eq!(

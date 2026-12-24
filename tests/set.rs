@@ -230,3 +230,315 @@ fn the_completion_is_set_by_set_and_takes_no_option_of_it() {
     );
     assert_eq!("# my bashrc\n", read(&home.path().join(".bashrc")));
 }
+
+/// `rbm set build` with the home directory of the test as its home, and
+/// colcon set to read its defaults from where a user with nothing set has
+/// them.
+fn set_build(home: &Path, arguments: &[&str]) -> Output {
+    build(home, &[], arguments)
+}
+
+/// `set_build`, in a shell that has the given variables on top.
+fn build(home: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
+        .args(arguments)
+        .env("HOME", home)
+        .env_remove("COLCON_HOME")
+        .env_remove("COLCON_DEFAULTS_FILE")
+        .current_dir(home)
+        .stdin(std::process::Stdio::null());
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn build_defaults_go_into_the_one_file_colcon_reads() {
+    let home = home();
+    let file = home.path().join(".colcon/defaults.yaml");
+
+    // Nothing set is said so, and the file is not made by looking.
+    let shown = set_build(home.path(), &["set", "build"]);
+    assert!(shown.status.success(), "{}", text(&shown));
+    assert_eq!(
+        format!("no defaults for colcon build in {}\n", file.display()),
+        String::from_utf8_lossy(&shown.stdout)
+    );
+    assert!(!file.exists());
+
+    // The options are written as colcon reads them: under `build`, without
+    // their dashes.
+    let set = set_build(
+        home.path(),
+        &[
+            "set",
+            "build",
+            "--symlink-install",
+            "--executor",
+            "sequential",
+            "--parallel-workers",
+            "4",
+            "--cmake-args",
+            "-DA=1 -DB=2",
+            "--cmake-target",
+            "install",
+        ],
+    );
+    assert!(set.status.success(), "{}", text(&set));
+    assert_eq!(
+        "build:\n  symlink-install: true\n  executor: sequential\n  parallel-workers: 4\n  \
+         cmake-args: [-DA=1, -DB=2]\n  cmake-target: install\n",
+        read(&file)
+    );
+
+    // Shown again, as the options are on a command line.
+    let shown = set_build(home.path(), &["set", "build"]);
+    assert_eq!(
+        format!(
+            "{}\n  --symlink-install: true\n  --executor: sequential\n  \
+             --parallel-workers: 4\n  --cmake-args: [-DA=1, -DB=2]\n  \
+             --cmake-target: install\n",
+            file.display()
+        ),
+        String::from_utf8_lossy(&shown.stdout)
+    );
+
+    // Off takes an option out of the file; what is there already is said to be.
+    let off = set_build(
+        home.path(),
+        &[
+            "set",
+            "build",
+            "--symlink-install",
+            "off",
+            "--cmake-args",
+            "off",
+        ],
+    );
+    assert!(off.status.success(), "{}", text(&off));
+    assert_eq!(
+        "build:\n  executor: sequential\n  parallel-workers: 4\n  cmake-target: install\n",
+        read(&file)
+    );
+    let again = set_build(
+        home.path(),
+        &[
+            "set",
+            "build",
+            "--executor",
+            "sequential",
+            "--cmake-target",
+            "install",
+        ],
+    );
+    assert!(
+        text(&again).contains("already has these defaults"),
+        "{}",
+        text(&again)
+    );
+    // The last option taken out, the block goes with it.
+    set_build(
+        home.path(),
+        &[
+            "set",
+            "build",
+            "--executor",
+            "off",
+            "--parallel-workers",
+            "off",
+            "--cmake-target",
+            "off",
+        ],
+    );
+    assert!(!read(&file).contains("build"), "{}", read(&file));
+}
+
+#[test]
+fn a_defaults_file_of_colcon_keeps_what_is_its_own() {
+    let home = home();
+    let file = home.path().join(".colcon/defaults.yaml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "# my defaults\ntest:\n  packages-select: [a]  # only a\n\nbuild:\n  \
+         symlink-install: true   # changed by hand\n  cmake-args:\n    - -DX=1\n    - -DY=1\n\n\
+         # more to come\n",
+    )
+    .unwrap();
+
+    // Changed on their lines, new ones after the block; the rest stays.
+    let set = set_build(
+        home.path(),
+        &["set", "build", "--merge-install", "--cmake-args", "-DX=2"],
+    );
+    assert!(set.status.success(), "{}", text(&set));
+    assert_eq!(
+        "# my defaults\ntest:\n  packages-select: [a]  # only a\n\nbuild:\n  \
+         symlink-install: true   # changed by hand\n  cmake-args: [-DX=2]\n  \
+         merge-install: true\n\n# more to come\n",
+        read(&file)
+    );
+
+    // A dry run plans and leaves the file as it is.
+    let planned = set_build(
+        home.path(),
+        &["set", "build", "-d", "--symlink-install", "off"],
+    );
+    assert!(planned.status.success());
+    let shown = text(&planned);
+    assert!(shown.contains("Planned"), "{shown}");
+    assert!(shown.contains("unset: --symlink-install"), "{shown}");
+    assert!(read(&file).contains("symlink-install: true"), "{shown}");
+}
+
+#[test]
+fn the_file_colcon_reads_is_named_by_the_shell() {
+    let home = home();
+
+    // COLCON_HOME names the directory, as it does for colcon.
+    let other = home.path().join("elsewhere/defaults.yaml");
+    assert!(
+        build(
+            home.path(),
+            &[("COLCON_HOME", other.parent().unwrap().to_str().unwrap())],
+            &["set", "build", "--merge-install"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!("build:\n  merge-install: true\n", read(&other));
+
+    // COLCON_DEFAULTS_FILE names the file, and wins over the other.
+    let named = home.path().join("mine.yaml");
+    assert!(
+        build(
+            home.path(),
+            &[
+                ("COLCON_HOME", other.parent().unwrap().to_str().unwrap()),
+                ("COLCON_DEFAULTS_FILE", named.to_str().unwrap()),
+            ],
+            &["set", "build", "--symlink-install"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!("build:\n  symlink-install: true\n", read(&named));
+    // The one under COLCON_HOME is left alone, and so is the home directory.
+    assert_eq!("build:\n  merge-install: true\n", read(&other));
+    assert!(!home.path().join(".colcon").exists());
+}
+
+#[test]
+fn a_file_colcon_cannot_read_is_refused_before_anything_is_written() {
+    let home = home();
+    let file = home.path().join(".colcon/defaults.yaml");
+
+    // Not a mapping of verbs, which colcon skips.
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "- a\n- b\n").unwrap();
+    let refused = set_build(home.path(), &["set", "build", "--symlink-install"]);
+    assert_eq!(Some(101), refused.status.code());
+    assert!(
+        text(&refused)
+            .contains("cannot be read as the defaults of colcon: it is not a mapping of verbs"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!("- a\n- b\n", read(&file));
+
+    // Not YAML at all.
+    std::fs::write(&file, "build: [unclosed\n").unwrap();
+    let shown = set_build(home.path(), &["set", "build"]);
+    assert_eq!(Some(101), shown.status.code());
+    assert!(
+        text(&shown).contains("unclosed bracket"),
+        "{}",
+        text(&shown)
+    );
+    assert_eq!("build: [unclosed\n", read(&file));
+
+    // A value that makes no sense to colcon.
+    std::fs::remove_file(&file).unwrap();
+    for (arguments, told) in [
+        (
+            &["set", "build", "--parallel-workers", "many"][..],
+            "a whole number, or off",
+        ),
+        (
+            &["set", "build", "--cmake-args", "-DA=\"unclosed"][..],
+            "a quote is not closed",
+        ),
+    ] {
+        let refused = set_build(home.path(), arguments);
+        assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
+        assert!(text(&refused).contains(told), "{}", text(&refused));
+    }
+    assert!(!file.exists());
+}
+
+#[test]
+fn the_defaults_of_the_machine_are_root_s_to_write() {
+    let home = home();
+
+    // A shell that reads the file of the machine is told to write it as such.
+    let refused = build(
+        home.path(),
+        &[("COLCON_DEFAULTS_FILE", "/etc/colcon/defaults.yaml")],
+        &["set", "build", "--symlink-install"],
+    );
+    assert_eq!(Some(101), refused.status.code());
+    let shown = text(&refused);
+    assert!(
+        shown.contains(
+            "this shell reads the defaults of the machine from /etc/colcon/defaults.yaml"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("sudo rbm set build --global"), "{shown}");
+
+    // The options of the subcommand go after its own name.
+    let refused = set(
+        home.path(),
+        &["set", "--global", "build", "--symlink-install"],
+    );
+    assert_eq!(Some(101), refused.status.code());
+    assert!(
+        text(&refused).contains("`rbm set build` takes no option of `rbm set`"),
+        "{}",
+        text(&refused)
+    );
+
+    // A dry run plans the file under /etc, and the shells pointed at it.
+    let planned = set_build(
+        home.path(),
+        &["set", "build", "--global", "--symlink-install", "--dry-run"],
+    );
+    assert!(planned.status.success());
+    let shown = text(&planned);
+    assert!(
+        shown.contains("Planned /etc/colcon/defaults.yaml"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("add: export COLCON_DEFAULTS_FILE=/etc/colcon/defaults.yaml"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("add: COLCON_DEFAULTS_FILE=/etc/colcon/defaults.yaml"),
+        "{shown}"
+    );
+    if !is_root() {
+        let refused = set_build(
+            home.path(),
+            &["set", "build", "--global", "--symlink-install"],
+        );
+        assert_eq!(Some(101), refused.status.code());
+        assert!(
+            text(&refused).contains("rerun it with sudo"),
+            "{}",
+            text(&refused)
+        );
+    }
+}

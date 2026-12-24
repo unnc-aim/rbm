@@ -119,6 +119,7 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
         vec!["rbm", "--user", "set"],
         vec!["rbm", "-c", "x.toml", "set", "--global"],
         vec!["rbm", "--global", "set", "completion", "install"],
+        vec!["rbm", "--user", "set", "build"],
     ] {
         let cli = parse_from(arguments.clone()).unwrap();
         let error = Options::from(&cli).expect_err("a command without a file");
@@ -238,6 +239,65 @@ fn the_completion_is_a_subcommand_of_set() {
     let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
     let scoped = options(&["rbm", "set", "completion", "install", "--user"]);
     assert!(!scoped.user && !scoped.global);
+}
+
+#[test]
+fn set_build_takes_the_options_of_colcon_build() {
+    fn build(arguments: &[&str]) -> Result<(BuildSettings, bool, bool), clap::Error> {
+        let mut all = vec!["rbm", "set", "build"];
+        all.extend(arguments);
+        let Commands::Set {
+            command:
+                Some(SetCommand::Build {
+                    settings,
+                    global,
+                    plan,
+                }),
+            ..
+        } = parse_from(all)?.command
+        else {
+            panic!("expected `set build`")
+        };
+        Ok((settings, global, plan.dry_run))
+    }
+
+    // A flag stands alone for on, and takes off; its `--global` and `-d` are
+    // its own.
+    let (settings, global, dry_run) = build(&[
+        "--symlink-install",
+        "--merge-install",
+        "off",
+        "--continue-on-error=off",
+        "--global",
+        "-d",
+    ])
+    .unwrap();
+    assert_eq!(Some(Switch::On), settings.symlink_install);
+    assert_eq!(Some(Switch::Off), settings.merge_install);
+    assert_eq!(Some(Switch::Off), settings.continue_on_error);
+    assert!(global && dry_run);
+
+    // What takes a word takes off too, and what starts with a dash.
+    let (settings, global, _) = build(&[
+        "--executor",
+        "sequential",
+        "--parallel-workers",
+        "4",
+        "--cmake-args",
+        "-DA=1 --DB=2",
+    ])
+    .unwrap();
+    assert_eq!(Some(Executor::Sequential), settings.executor);
+    assert_eq!(Some("4".to_string()), settings.parallel_workers);
+    assert_eq!(
+        Some("-DA=1 --DB=2".to_string()),
+        settings.cmake_args,
+        "read up to the end"
+    );
+    assert_eq!(None, settings.cmake_target);
+    assert!(!global);
+    // An executor colcon does not have is refused.
+    assert!(build(&["--executor", "bogus"]).is_err());
 }
 
 #[test]

@@ -6,15 +6,17 @@
 //! rest goes into one block of rbm's at the end of the file. What a value may
 //! be, and what Tab offers for it, is in [`values`]. The shell completion is
 //! written for a user by `rbm set completion`, which lives in
-//! [`crate::cli::completions`].
+//! [`crate::cli::completions`]; the defaults of colcon by `rbm set build`,
+//! which is [`build`].
 
 // The completion engine attaches the completers to the flags of the command.
+pub(in crate::cli) mod build;
 pub(in crate::cli) mod values;
 
 use std::path::PathBuf;
 
 use crate::cli::args::{CompletionShell, Given, Options};
-use crate::cli::completions::{Environment, current_account};
+use crate::cli::completions::{Account, Environment, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::terminal::prompt::Prompts;
@@ -307,41 +309,13 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
             shell.verbose_status("Unchanged", format!("{} already has them", path.display()));
             continue;
         }
-        if options.dry_run {
-            shell.status("Planned", path.display());
-            for change in &changes {
-                let verb = if change.added { "add" } else { "set" };
-                shell.human(format!("      {verb}: {}", change.line));
-            }
-            changed += 1;
-            continue;
-        }
-        if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                anyhow::Error::new(error).context(format!("could not create {}", parent.display()))
-            })?;
-        }
-        std::fs::write(&path, &fresh).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                CliError::with_help(
-                    format!("cannot write {}", path.display()),
-                    "it needs root; rerun the command with sudo".to_string(),
-                )
-            } else {
-                anyhow::Error::new(error)
-                    .context(format!("could not write {}", path.display()))
-                    .into()
-            }
-        })?;
-        if let Some(owner) = account.as_ref().and_then(|account| account.owner.as_ref())
-            && is_root()
-            && !options.global
-        {
-            // Written by root for the user who asked: the file is theirs.
-            let _ = std::os::unix::fs::chown(&path, Some(owner.uid), Some(owner.gid));
-        }
-        shell.status("Updated", path.display());
-        changed += 1;
+        let changes = changes.iter().map(|change| {
+            (
+                if change.added { "add" } else { "set" },
+                change.line.clone(),
+            )
+        });
+        changed += rewrite(shell, options, account.as_ref(), &path, &fresh, changes)? as usize;
     }
     if changed == 0 {
         shell.note("every file already has these values");
@@ -349,6 +323,56 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
         shell.note("open a new terminal for the change to take effect");
     }
     Ok(())
+}
+
+/// A file with lines changed in it, when there are any: said to be planned
+/// with each change, or written, as root for the user who asked. Whether it
+/// was changed, or would be.
+fn rewrite(
+    shell: &Shell,
+    options: &Options,
+    account: Option<&Account>,
+    path: &std::path::Path,
+    fresh: &str,
+    changes: impl IntoIterator<Item = (&'static str, String)>,
+) -> CliResult<bool> {
+    let changes = changes.into_iter().collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    if options.dry_run {
+        shell.status("Planned", path.display());
+        for (verb, line) in &changes {
+            shell.human(format!("      {verb}: {line}"));
+        }
+        return Ok(true);
+    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            anyhow::Error::new(error).context(format!("could not create {}", parent.display()))
+        })?;
+    }
+    std::fs::write(path, fresh).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            CliError::with_help(
+                format!("cannot write {}", path.display()),
+                "it needs root; rerun the command with sudo".to_string(),
+            )
+        } else {
+            anyhow::Error::new(error)
+                .context(format!("could not write {}", path.display()))
+                .into()
+        }
+    })?;
+    if let Some(owner) = account.and_then(|account| account.owner.as_ref())
+        && is_root()
+        && !options.global
+    {
+        // Written by root for the user who asked: the file is theirs.
+        let _ = std::os::unix::fs::chown(path, Some(owner.uid), Some(owner.gid));
+    }
+    shell.status("Updated", path.display());
+    Ok(true)
 }
 
 #[cfg(test)]

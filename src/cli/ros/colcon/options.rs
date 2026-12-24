@@ -1,6 +1,7 @@
 //! The options of `colcon build` that rbm knows, each with what it does and
 //! what it takes. Tab offers them after the `--` of `rbm build`, where
-//! everything goes to colcon.
+//! everything goes to colcon; `rbm set build` writes some of them into the
+//! defaults of colcon.
 
 /// An option of `colcon build`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +266,7 @@ mod tests {
             assert!(!names.contains(&setting.name), "{}", setting.name);
             names.push(setting.name);
         }
-        // What `rbm build` builds with is among them.
+        // What `rbm build` builds with, and what `rbm set build` writes, is among them.
         for name in [
             "--packages-select",
             "--symlink-install",

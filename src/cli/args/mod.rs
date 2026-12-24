@@ -167,7 +167,8 @@ impl From<&Selection> for Switches {
     }
 }
 
-/// The switch of `build`: it runs colcon as it is, and asks nothing.
+/// The switch of `build`, and of `set build`: the first runs colcon as it is,
+/// the second writes a file, and neither asks anything.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Plan {
     /// List what would be done without changing anything
@@ -385,7 +386,7 @@ pub enum Commands {
         command: Option<SubmoduleCommand>,
     },
 
-    /// Write ROS DDS variables into shell startup files, and install the shell completion
+    /// Write ROS DDS variables into shell startup files, and set up the shell completion and colcon
     Set {
         /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
         #[arg(
@@ -609,7 +610,7 @@ pub enum SubmoduleCommand {
     },
 }
 
-/// What else `rbm set` writes into the shells of a user.
+/// What else `rbm set` writes.
 #[derive(Debug, Subcommand)]
 pub enum SetCommand {
     /// Generate, install, or remove the dynamic shell completion
@@ -617,6 +618,125 @@ pub enum SetCommand {
         #[command(subcommand)]
         command: CompletionCommand,
     },
+    /// Set defaults for `colcon build`: ~/.colcon/defaults.yaml, or the whole machine
+    Build {
+        #[command(flatten)]
+        settings: BuildSettings,
+        /// Write /etc/colcon/defaults.yaml, and point every shell of the machine at it
+        #[arg(long, display_order = OWN + 7)]
+        global: bool,
+        #[command(flatten)]
+        plan: Plan,
+    },
+}
+
+impl SetCommand {
+    /// What the subcommand is called on the command line.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            SetCommand::Completion { .. } => "completion",
+            SetCommand::Build { .. } => "build",
+        }
+    }
+}
+
+/// On or off, as the flags of `rbm set build` take them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    /// Write the option into the defaults
+    On,
+    /// Take the option out of them
+    Off,
+}
+
+/// What `colcon build --executor` takes, and `off`, which takes the option
+/// out of the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Executor {
+    /// The default of colcon: every package that can be built at once
+    Parallel,
+    /// One package at a time
+    Sequential,
+    /// Take the option out of the defaults
+    #[value(hide = true)]
+    Off,
+}
+
+/// The options of `colcon build` that `rbm set build` writes as defaults. A
+/// flag given without a value is on; each of them takes `off` to be taken out
+/// of the file again.
+#[derive(Debug, Clone, Default, Args)]
+pub struct BuildSettings {
+    /// `--symlink-install` of colcon build: link the sources instead of copying them
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("symlink-install"),
+        display_order = OWN
+    )]
+    pub symlink_install: Option<Switch>,
+
+    /// `--merge-install` of colcon build: one install prefix for every package
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("merge-install"),
+        display_order = OWN + 1
+    )]
+    pub merge_install: Option<Switch>,
+
+    /// `--continue-on-error` of colcon build: go on with the other packages when one fails
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("continue-on-error"),
+        display_order = OWN + 2
+    )]
+    pub continue_on_error: Option<Switch>,
+
+    /// `--executor` of colcon build: parallel, the default of colcon, or sequential
+    #[arg(
+        long,
+        value_name = "EXECUTOR|OFF",
+        value_enum,
+        add = super::ros::commands::set::build::values::executor_completer(),
+        display_order = OWN + 3
+    )]
+    pub executor: Option<Executor>,
+
+    /// `--parallel-workers` of colcon build: the most packages at once, 0 for no limit
+    #[arg(
+        long,
+        value_name = "N|OFF",
+        add = super::ros::commands::set::build::values::parallel_workers_completer(),
+        display_order = OWN + 4
+    )]
+    pub parallel_workers: Option<String>,
+
+    /// `--cmake-args` of colcon build, in one line; it takes what follows, so it goes last
+    #[arg(
+        long,
+        value_name = "ARGS|OFF",
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::build::values::off_completer(),
+        display_order = OWN + 5
+    )]
+    pub cmake_args: Option<String>,
+
+    /// `--cmake-target` of colcon build: this target instead of the default one
+    #[arg(
+        long,
+        value_name = "TARGET|OFF",
+        add = super::ros::commands::set::build::values::off_completer(),
+        display_order = OWN + 6
+    )]
+    pub cmake_target: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

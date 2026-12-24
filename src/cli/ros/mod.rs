@@ -23,7 +23,8 @@
 //! - [`inspect`] finds the ROS installations of the machine and looks into the
 //!   packages of a workspace.
 //! - [`colcon`] is the build tool of a workspace: the options of its `build`,
-//!   the packages in the sources, and the package a service's command runs.
+//!   the packages in the sources, the package a service's command runs, and
+//!   the defaults it reads.
 //! - [`terminal`] asks on the terminal, and shows what changed.
 
 pub(super) mod colcon;

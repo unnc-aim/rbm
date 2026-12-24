@@ -58,8 +58,9 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             confirm,
             command,
         } => {
-            // The completion has options of its own: those of `rbm set` would
-            // be lost on it, so they are refused rather than ignored.
+            // The completion and the defaults of colcon have options of their
+            // own: those of `rbm set` would be lost on them, so they are
+            // refused rather than ignored.
             if let Some(command) = command {
                 let own = domain_id.is_some()
                     || rmw.is_some()
@@ -69,12 +70,25 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                     || confirm.dry_run;
                 if own {
                     return Err(CliError::with_help(
-                        "`rbm set completion` takes no option of `rbm set`",
-                        "the options of the completion go after its own name".to_string(),
+                        format!("`rbm set {}` takes no option of `rbm set`", command.name()),
+                        "the options of the subcommand go after its own name".to_string(),
                     ));
                 }
                 return match command {
                     SetCommand::Completion { command } => completions::run(command, shell),
+                    SetCommand::Build {
+                        settings,
+                        global,
+                        plan,
+                    } => set::build::run(
+                        settings,
+                        &Options {
+                            global: *global,
+                            dry_run: plan.dry_run,
+                            ..options.clone()
+                        },
+                        shell,
+                    ),
                 };
             }
             // ROS_DOMAIN_ID, RMW_IMPLEMENTATION, ROS_LOCALHOST_ONLY.
