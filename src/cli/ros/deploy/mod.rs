@@ -106,21 +106,29 @@ fn their(units: &[String]) -> &'static str {
     if units.len() == 1 { "its" } else { "their" }
 }
 
+/// Whether a service runs where its file says: `dir` is a directory. One this
+/// process may not look into is taken as one, and root looks again.
+pub fn check_directory(unit: &Unit) -> CliResult<()> {
+    match std::fs::metadata(&unit.directory) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        _ => Err(CliError::with_help(
+            format!(
+                "the directory of {} is not a directory: {}",
+                unit.unit,
+                unit.directory.display()
+            ),
+            "fix `dir` in the config, or create the directory".to_string(),
+        )),
+    }
+}
+
 /// Write the unit files and reload systemd; nothing is started.
 pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
     let mut installed = Installed::default();
     let mut wrote = false;
     for unit in units {
-        if !unit.directory.is_dir() {
-            return Err(CliError::with_help(
-                format!(
-                    "the directory of {} is not a directory: {}",
-                    unit.unit,
-                    unit.directory.display()
-                ),
-                "fix `dir` in the config, or create the directory".to_string(),
-            ));
-        }
+        check_directory(unit)?;
         let missing: Vec<PathBuf> = unit
             .setup
             .iter()

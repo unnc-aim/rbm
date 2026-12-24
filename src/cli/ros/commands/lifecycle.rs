@@ -87,7 +87,8 @@ fn group(
     requested: &[String],
     act: impl Fn(&Systemd, &[String]) -> CliResult<()>,
 ) -> CliResult<()> {
-    require_root(shell, verb)?;
+    // What needs no root comes first: a wrong file or a wrong name is told
+    // without a password being asked for.
     let family = locate(options, shell)?;
     let units = if requested.is_empty() {
         deploy::units(&family.tree)
@@ -103,6 +104,7 @@ fn group(
         shell.note(format!("nothing to {verb}"));
         return Ok(());
     }
+    require_root(shell, verb)?;
     shell.status(doing, deploy::join(&units));
     act(&session(shell, options).systemd, &units)
 }

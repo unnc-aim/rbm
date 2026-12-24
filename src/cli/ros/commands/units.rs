@@ -16,88 +16,115 @@ use super::{changing, machine_directories, require_root, session};
 
 /// `install`: the unit files written, nothing started.
 pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(options, shell, "install", requested, |session, family| {
-        let units = selected(family, requested)?;
-        let installed = deploy::install(session, &units)?;
-        if session.systemd.is_dry_run() {
-            return Ok(());
-        }
-        let count = installed.units.len();
-        // What starts the same services again is `rbm apply` with their names,
-        // those in place.
-        let names: String = if requested.is_empty() {
-            String::new()
-        } else {
-            units
-                .iter()
-                .filter(|unit| installed.units.contains(&unit.unit))
-                .map(|unit| format!(" {}", unit.name))
-                .collect()
-        };
-        session.shell.status(
-            "Finished",
-            format!(
-                "{count} unit file{} in place, none started yet; `rbm apply{names}` starts {}",
-                if count == 1 { "" } else { "s" },
-                if count == 1 { "it" } else { "them" }
-            ),
-        );
-        Ok(())
-    })
+    changing(
+        options,
+        shell,
+        "install",
+        requested,
+        |family| ready(family, requested),
+        |session, _family, units| {
+            let installed = deploy::install(session, &units)?;
+            if session.systemd.is_dry_run() {
+                return Ok(());
+            }
+            let count = installed.units.len();
+            // What starts the same services again is `rbm apply` with their
+            // names, those in place.
+            let names: String = if requested.is_empty() {
+                String::new()
+            } else {
+                units
+                    .iter()
+                    .filter(|unit| installed.units.contains(&unit.unit))
+                    .map(|unit| format!(" {}", unit.name))
+                    .collect()
+            };
+            session.shell.status(
+                "Finished",
+                format!(
+                    "{count} unit file{} in place, none started yet; `rbm apply{names}` starts {}",
+                    if count == 1 { "" } else { "s" },
+                    if count == 1 { "it" } else { "them" }
+                ),
+            );
+            Ok(())
+        },
+    )
 }
 
 /// `apply`: the unit files written, then every service brought up the way the
 /// file says.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(options, shell, "apply", requested, |session, family| {
-        deploy::apply(session, &selected(family, requested)?)
-    })
+    changing(
+        options,
+        shell,
+        "apply",
+        requested,
+        |family| ready(family, requested),
+        |session, _family, units| deploy::apply(session, &units),
+    )
 }
 
 /// `update`: what was deployed before is stopped, what the file no longer has
 /// is removed, and the rest is applied. Of the services named, only they.
 pub(super) fn update(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(options, shell, "update", requested, |session, family| {
-        deploy::update(
-            session,
-            family,
-            &selected(family, requested)?,
-            requested.is_empty(),
-        )
-    })
+    changing(
+        options,
+        shell,
+        "update",
+        requested,
+        |family| ready(family, requested),
+        |session, family, units| deploy::update(session, family, &units, requested.is_empty()),
+    )
 }
 
 /// `uninstall`: the services stopped, disabled and removed.
 pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(options, shell, "uninstall", requested, |session, family| {
-        let units = selected(family, requested)?;
-        let own: usize = family
-            .tree
-            .first()
-            .map_or(0, |workspace| workspace.services().len());
-        // From the workspace that registers them, the submodules are asked
-        // about: from inside one, it is the only one on the command line. The
-        // services named are taken as they are.
-        let units = if requested.is_empty() && family.tree.len() > 1 && units.len() > own {
-            let (workspaces, services) = (family.tree.len() - 1, units.len() - own);
-            session.shell.note(format!(
-                "this workspace registers {workspaces} submodule{}, with {services} service{}",
-                if workspaces == 1 { "" } else { "s" },
-                if services == 1 { "" } else { "s" }
-            ));
-            if session
-                .prompts
-                .yes_no("Uninstall their services as well?", true)?
-            {
-                units
+    changing(
+        options,
+        shell,
+        "uninstall",
+        requested,
+        |family| selected(family, requested),
+        |session, family, units| {
+            let own: usize = family
+                .tree
+                .first()
+                .map_or(0, |workspace| workspace.services().len());
+            // From the workspace that registers them, the submodules are asked
+            // about: from inside one, it is the only one on the command line.
+            // The services named are taken as they are.
+            let units = if requested.is_empty() && family.tree.len() > 1 && units.len() > own {
+                let (workspaces, services) = (family.tree.len() - 1, units.len() - own);
+                session.shell.note(format!(
+                    "this workspace registers {workspaces} submodule{}, with {services} service{}",
+                    if workspaces == 1 { "" } else { "s" },
+                    if services == 1 { "" } else { "s" }
+                ));
+                if session
+                    .prompts
+                    .yes_no("Uninstall their services as well?", true)?
+                {
+                    units
+                } else {
+                    units[..own].to_vec()
+                }
             } else {
-                units[..own].to_vec()
-            }
-        } else {
-            units
-        };
-        deploy::uninstall(session, &units)
-    })
+                units
+            };
+            deploy::uninstall(session, &units)
+        },
+    )
+}
+
+/// What `install`, `apply` and `update` act on, as far as whoever runs can
+/// tell: each service runs in a directory that is there.
+fn ready(family: &Family, requested: &[String]) -> CliResult<Vec<Unit>> {
+    let units = selected(family, requested)?;
+    for unit in &units {
+        deploy::check_directory(unit)?;
+    }
+    Ok(units)
 }
 
 /// The units of the services named on the command line, each once and wherever

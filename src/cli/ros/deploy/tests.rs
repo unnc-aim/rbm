@@ -197,6 +197,49 @@ fn install_writes_every_ready_unit_and_reloads_systemd() {
 }
 
 #[test]
+fn a_service_runs_only_where_its_file_says_there_is_a_directory() {
+    let fixture = Fixture::new(&format!(
+        "{SERVICES}\n{}",
+        service("missing", "ros2 run demo lost", "dir = \"nowhere\"")
+    ));
+    let session = fixture.session(true, false, false);
+    let missing: Unit = fixture
+        .units()
+        .into_iter()
+        .find(|unit| unit.unit == "missing.service")
+        .unwrap();
+
+    // A directory that is not there is refused, with where to look.
+    let refused = check_directory(&missing).unwrap_err();
+    assert!(
+        refused.message().contains(&format!(
+            "the directory of missing.service is not a directory: {}",
+            missing.directory.display()
+        )),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(
+        Some("fix `dir` in the config, or create the directory"),
+        refused.help_text()
+    );
+
+    // `install` stops on it: nothing is written, and systemd is not asked.
+    assert!(install(&session, std::slice::from_ref(&missing)).is_err());
+    assert!(!fixture.unit_file("missing.service").exists());
+    assert!(fixture.calls().is_empty());
+
+    // One this process may not look into may be root's: taken as one.
+    let hidden = fixture.root.path().join("hidden");
+    fs::create_dir_all(hidden.join("inside")).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut secret = missing;
+    secret.directory = hidden.join("inside");
+    check_directory(&secret).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
 fn apply_enables_starts_and_leaves_the_ones_on_demand() {
     let fixture = Fixture::new(SERVICES);
     apply(&fixture.session(true, false, false), &fixture.units()).unwrap();

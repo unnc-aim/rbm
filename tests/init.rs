@@ -7,7 +7,11 @@ use std::process::{Command, Output};
 use uzers::os::unix::UserExt;
 
 fn rbm() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    // What the shell of this test may name to be asked a password with: a
+    // command that needs no root must not reach it.
+    command.env_remove("SUDO_ASKPASS");
+    command
 }
 
 fn stdout(output: &Output) -> String {

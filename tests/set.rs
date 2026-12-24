@@ -14,9 +14,13 @@ fn home() -> tempfile::TempDir {
 
 /// `rbm set` with the home directory of the test as its home.
 fn set(home: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
         .args(arguments)
         .env("HOME", home)
+        // What the shell of this test may name to be asked a password with:
+        // a command that needs no root must not reach it.
+        .env_remove("SUDO_ASKPASS")
         .current_dir(home)
         .stdin(std::process::Stdio::null())
         .output()

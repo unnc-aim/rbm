@@ -225,23 +225,27 @@ fn require_root(shell: &Shell, action: &str) -> CliResult<()> {
 }
 
 /// A command that changes what systemd runs: root, and files that may be
-/// run as root. With services named, the session is told so, and they are
+/// run as root. What needs no root comes first, so that a wrong file or a
+/// wrong name is told without a password being asked for; `plan` is made once
+/// more as root. With services named, the session is told so, and they are
 /// acted on whatever `start` and `stop` say.
-fn changing(
+fn changing<T>(
     options: &Options,
     shell: &Shell,
     action: &str,
     requested: &[String],
-    operation: impl Fn(&Session, &Family) -> CliResult<()>,
+    plan: impl Fn(&Family) -> CliResult<T>,
+    operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
 ) -> CliResult<()> {
-    require_root(shell, action)?;
     let family = locate(options, shell)?;
+    let plan = plan(&family)?;
+    require_root(shell, action)?;
     for workspace in &family.tree {
         config::trusted(&workspace.path)?;
     }
     let mut session = session(shell, options);
     session.chosen = !requested.is_empty();
-    operation(&session, &family)
+    operation(&session, &family, plan)
 }
 
 /// An exit code of a program that was run as it was, such as `systemctl

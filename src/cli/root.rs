@@ -1,6 +1,6 @@
 //! Running as root, and getting there. A command that changes the system is
-//! run again through `sudo` when it was started from a terminal, so that the
-//! password is asked for where the command was typed.
+//! run again through `sudo` when it was started from a terminal, so that
+//! `sudo` asks for the password where the command was typed.
 
 use std::ffi::OsStr;
 use std::io::IsTerminal;
@@ -20,20 +20,19 @@ pub fn is_root() -> bool {
 /// A command that needs root. As root it goes on. Otherwise, when rbm was
 /// started from a terminal and there is `sudo`, the command runs again
 /// through it with the same arguments, and this process does not come back:
-/// `sudo` asks for the password, and runs it as root. In any other case
-/// `refused` is the error.
+/// `sudo` asks for the password, and runs it as root. It asks on the
+/// controlling terminal, or on standard input when that is a terminal and
+/// there is no controlling one; with `SUDO_ASKPASS` set, that program asks
+/// instead, a terminal or not. In any other case `refused` is the error.
 pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
     if is_root() {
         return Ok(());
     }
     // `sudo` was used already and this is still not root, as `sudo -u` leaves
-    // it: asked again, it would only ask for another password. And without a
-    // terminal there is nobody to ask.
+    // it: asked again, it would only ask for another password.
     let asked = std::env::var_os("SUDO_USER").is_some_and(|user| !user.is_empty());
-    if asked || !std::io::stdin().is_terminal() {
-        return Err(refused);
-    }
-    let Some(sudo) = find("sudo") else {
+    let channel = if asked { None } else { Channel::here() };
+    let Some((sudo, channel)) = find("sudo").zip(channel) else {
         return Err(refused);
     };
     shell.note(format!(
@@ -41,6 +40,7 @@ pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
         refused.message()
     ));
     let error = Command::new(sudo)
+        .args(channel.options())
         .arg("--")
         .arg(executable()?)
         .args(std::env::args_os().skip(1))
@@ -48,6 +48,65 @@ pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
     Err(CliError::from(
         anyhow::Error::new(error).context("could not run sudo"),
     ))
+}
+
+/// Where `sudo` asks for the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Channel {
+    /// On the controlling terminal.
+    Terminal,
+    /// On standard input, a terminal that is not the controlling one: there
+    /// `sudo` reads the password only when told to.
+    StandardInput,
+    /// By the program `SUDO_ASKPASS` names, which `sudo` uses only when told to.
+    AskPass,
+}
+
+impl Channel {
+    /// Where the password can be asked for, given whether there is a
+    /// controlling terminal, whether standard input is a terminal, and
+    /// whether a program is named to ask with. Without any of them, `None`.
+    fn between(terminal: bool, input: bool, askpass: bool) -> Option<Self> {
+        if input {
+            Some(if terminal {
+                Self::Terminal
+            } else {
+                Self::StandardInput
+            })
+        } else if askpass {
+            Some(Self::AskPass)
+        } else {
+            None
+        }
+    }
+
+    /// In this process.
+    fn here() -> Option<Self> {
+        Self::between(
+            controlling_terminal(),
+            std::io::stdin().is_terminal(),
+            std::env::var_os("SUDO_ASKPASS").is_some_and(|program| !program.is_empty()),
+        )
+    }
+
+    /// What makes `sudo` ask there.
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::Terminal => &[],
+            Self::StandardInput => &["--stdin"],
+            Self::AskPass => &["--askpass"],
+        }
+    }
+}
+
+/// Whether the process has a controlling terminal: the one `sudo` opens as
+/// `/dev/tty` to ask on, and what there is to open fails without one.
+fn controlling_terminal() -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok()
 }
 
 /// Where a program is on the `PATH`, when it is there.
@@ -104,5 +163,26 @@ mod tests {
         assert_eq!(on(&path, "sudo"), None, "a file nobody may run");
         assert_eq!(on(&path, "systemd"), None);
         assert_eq!(on(OsStr::new(""), "systemctl"), None, "without a PATH");
+    }
+
+    #[test]
+    fn the_password_is_asked_where_there_is_one_to_ask_on() {
+        use Channel::{AskPass, StandardInput, Terminal};
+
+        // A terminal on standard input: the controlling one when there is
+        // one, standard input itself otherwise, as `sudo` reads it only when
+        // told to.
+        assert_eq!(Some(Terminal), Channel::between(true, true, false));
+        assert_eq!(Some(Terminal), Channel::between(true, true, true));
+        assert_eq!(Some(StandardInput), Channel::between(false, true, false));
+        // Without one, by the program that is named to ask, and by nothing.
+        assert_eq!(Some(AskPass), Channel::between(true, false, true));
+        assert_eq!(Some(AskPass), Channel::between(false, false, true));
+        assert_eq!(None, Channel::between(true, false, false));
+        assert_eq!(None, Channel::between(false, false, false));
+
+        assert!(Terminal.options().is_empty());
+        assert_eq!(["--stdin"], StandardInput.options());
+        assert_eq!(["--askpass"], AskPass.options());
     }
 }

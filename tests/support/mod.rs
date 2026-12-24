@@ -224,7 +224,93 @@ pub fn painted(codes: &[&str], text: &str) -> String {
 pub fn program() -> Command {
     let mut program = Command::new(env!("CARGO_BIN_EXE_rbm"));
     program.env("XDG_CACHE_HOME", cache());
+    // What the shell of this test may name to be asked a password with: a
+    // command that needs no root must not reach it.
+    program.env_remove("SUDO_ASKPASS");
     program
+}
+
+/// rbm under a pseudo-terminal that is not its controlling terminal: stdin,
+/// stdout and stderr are a terminal, as a tool that opens one for a command
+/// gives, but there is none for `sudo` to open as `/dev/tty`. Returns what
+/// the terminal showed, without its escape sequences. A process still running
+/// after a minute is stopped, and what it showed is returned.
+pub fn on_a_pty_without_a_terminal(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+) -> String {
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    // SAFETY: openpty writes the two descriptors; the rest are its defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(0, opened, "could not open a pseudo-terminal");
+
+    let mut command = program();
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .env("TERM", "xterm");
+    for (key, value) in variables {
+        command.env(key, value);
+    }
+    // SAFETY: called in the child between fork and exec, where only setsid
+    // and dup2 run, on the descriptors of this function.
+    unsafe {
+        command.pre_exec(move || {
+            // A session of its own, which no terminal controls; what the
+            // process reads and writes stays the pseudo-terminal.
+            libc::setsid();
+            for descriptor in 0..3 {
+                if libc::dup2(slave, descriptor) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    // SAFETY: the descriptor openpty gave, closed once, here.
+    unsafe { libc::close(slave) };
+
+    let (sent, received) = mpsc::channel();
+    // SAFETY: the descriptor openpty gave, closed by the file that takes it.
+    std::thread::spawn(move || {
+        let mut terminal = unsafe { std::fs::File::from_raw_fd(master) };
+        let mut bytes = Vec::new();
+        let _ = terminal.read_to_end(&mut bytes);
+        sent.send(bytes).ok();
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What is still on its way from a process that holds the terminal.
+    let bytes = received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    plain(&String::from_utf8_lossy(&bytes))
 }
 
 /// What a run printed on standard output.

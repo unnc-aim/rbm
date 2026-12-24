@@ -163,8 +163,8 @@ rbm [OPTIONS] <COMMAND>
 
 Commands that change what systemd runs need root: `sudo rbm apply`. Typed
 without `sudo` in a terminal, such a command asks for the password itself and
-goes on; from a script it stops and says to rerun it with `sudo`. The other
-commands run as anyone.
+goes on; from a script it stops and says to rerun it with `sudo`, unless
+`SUDO_ASKPASS` names a program to ask with. The other commands run as anyone.
 
 | Command                              | Short form  | What it does                                                                                                                   |
 | ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -821,6 +821,12 @@ Run `rbm init` in the workspace to create one, or select one with
 Its unit is not installed: it came into `rbm.toml` after the last
 `sudo rbm apply`, or was never applied. Run it again.
 
+### `install` says the directory of a service is not a directory
+
+`dir` in `rbm.toml` names a directory that is not there, often one of another
+machine. Fix `dir`, or create the directory: this is told before any password
+is asked for.
+
 ### Does `update` or `uninstall` touch my *other* projects?
 
 No. Every command works on the nearest `rbm.toml`, and a unit is only
@@ -852,11 +858,14 @@ line, and a checksum as its last, so there is no database to fall out of date.
 
 A command that changes system services, or the files of the machine, needs
 root. Typed without `sudo` in a terminal, it runs again through `sudo` with the
-same arguments, and `sudo` asks for the password right there. With `sudo` in
-front nothing changes, and from a script, where nobody could answer, the
-command stops and says to rerun it with `sudo`. Either way the files are
-checked as under `sudo`: only those of root, or of the user who typed the
-command, are run.
+same arguments, and `sudo` asks for the password right there: on the terminal,
+or on standard input where that is the only terminal, as under a tool that
+opens one for the command. With `SUDO_ASKPASS` set, that program asks instead,
+a terminal or not. With `sudo` in front nothing changes, and from a script,
+where nobody could answer, the command stops and says to rerun it with
+`sudo`. The password is asked for only once what needs no root is done, so a
+wrong name is told first. Either way the files are checked as under `sudo`:
+only those of root, or of the user who typed the command, are run.
 
 ### Can the services run on macOS?
 
