@@ -317,6 +317,67 @@ fn a_short_form_of_a_command_completes_on_its_own() {
     assert_eq!("--dry-run", options);
 }
 
+#[test]
+fn the_commands_over_the_units_offer_the_services_too() {
+    let fixture = fixture();
+
+    // One service can be put in place, updated or taken down alone: the names
+    // complete as they do after `start`, and after `i`, which is `install`.
+    for command in ["install", "apply", "update", "uninstall", "i"] {
+        assert_eq!(
+            "ros2-demo-talker",
+            offered("bash", &fixture.root, &["rbm", command, "ros2-demo-t"]),
+            "{command}"
+        );
+    }
+
+    // As many as named: after one service the others are still offered, and
+    // an option by its beginning.
+    let rest = offered(
+        "bash",
+        &fixture.root,
+        &["rbm", "uninstall", "ros2-demo-talker", ""],
+    );
+    for service in ["ros2-demo-listener", "ros2-soem-bringup", "sim-world"] {
+        assert!(rest.contains(service), "{service}: {rest}");
+    }
+    assert!(
+        rest.lines().all(|service| !service.starts_with('-')),
+        "{rest}"
+    );
+    assert_eq!(
+        "--dry-run",
+        offered(
+            "bash",
+            &fixture.root,
+            &["rbm", "uninstall", "sim-world", "--dr"]
+        )
+    );
+
+    // zsh and fish say what each one is.
+    let told = ["sim-world", "ros2 launch sim_bringup world.launch.xml"].join("\t");
+    for shell in ["zsh", "fish"] {
+        assert_eq!(
+            told,
+            offered(shell, &fixture.root, &["rbm", "apply", "sim-w"]),
+            "{shell}"
+        );
+    }
+
+    // From the file named on the line, as for any command: a service of the
+    // file of the user or of the machine is put in place by name too.
+    let config = fixture.root.join("rbm.toml");
+    let config = config.to_str().expect("the path is UTF-8");
+    assert_eq!(
+        "sim-world",
+        offered(
+            "bash",
+            &fixture.outside,
+            &["rbm", "--config", config, "install", "sim"]
+        )
+    );
+}
+
 /// A workspace as `rbm init` writes it beside a ROS installation: `demo` of
 /// its own under `install/`, once built, and `rclcpp` in the installation,
 /// both with something to run. `ament_index_cpp` is in the index with nothing.

@@ -99,8 +99,19 @@ impl Fixture {
                 .journalctl(PathBuf::from("journalctl")),
             prompts: Prompts::new(&self.shell, force, dry_run),
             include_manual,
+            chosen: false,
         }
     }
+}
+
+/// The units whose file is named, out of all of them: what a command is
+/// given when its services are named.
+fn named(units: &[Unit], names: &[&str]) -> Vec<Unit> {
+    units
+        .iter()
+        .filter(|unit| names.contains(&unit.unit.as_str()))
+        .cloned()
+        .collect()
 }
 
 fn config_text(root: &TempDir, services: &str) -> String {
@@ -333,7 +344,13 @@ fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
         service("u", "ros2 run demo gone", "setup = [\"gone.bash\"]"),
         service("c", "ros2 run demo chatter", "")
     ));
-    update(&fixture.session(true, false, false), &fixture.family()).unwrap();
+    update(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             "daemon-reload",
@@ -351,7 +368,13 @@ fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
         service("a", "ros2 run demo talker", "description = \"changed\""),
         service("c", "ros2 run demo chatter", "")
     ));
-    update(&fixture.session(true, false, false), &fixture.family()).unwrap();
+    update(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             "stop -- a.service c.service",
@@ -364,6 +387,74 @@ fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
         fixture.calls()[5..]
     );
     assert!(!fixture.unit_file("u.service").exists());
+}
+
+#[test]
+fn update_of_the_services_named_leaves_the_rest_as_it_is() {
+    let fixture = Fixture::new(&format!(
+        "{}{}",
+        service("a", "ros2 run demo talker", ""),
+        service("u", "ros2 run demo gone", "")
+    ));
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+
+    // `a` changes, and `u` is gone from the file.
+    fixture.rewrite(&service(
+        "a",
+        "ros2 run demo talker",
+        "description = \"changed\"",
+    ));
+    let mut session = fixture.session(true, false, false);
+    session.chosen = true;
+    update(
+        &session,
+        &fixture.family(),
+        &named(&fixture.units(), &["a.service"]),
+        false,
+    )
+    .unwrap();
+
+    // Only `a` is stopped and applied; the unit of `u` stays for an update of
+    // the whole workspace, names or not.
+    assert_eq!(
+        vec![
+            "stop -- a.service",
+            "daemon-reload",
+            "enable --now -- a.service"
+        ],
+        fixture.calls()[2..]
+    );
+    assert!(fixture.unit_file("u.service").is_file());
+
+    update(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
+    assert!(!fixture.unit_file("u.service").exists());
+}
+
+#[test]
+fn a_named_service_is_started_and_taken_down_whatever_its_settings_say() {
+    let fixture = Fixture::new(SERVICES);
+    let units = fixture.units();
+    let mut session = fixture.session(true, false, false);
+    session.chosen = true;
+
+    // `b` starts only on demand, and `d` is kept running: named, both are
+    // applied like any service, and without a question.
+    apply(&session, &named(&units, &["b.service", "d.service"])).unwrap();
+    assert_eq!(
+        vec!["daemon-reload", "enable --now -- b.service d.service"],
+        fixture.calls()
+    );
+
+    uninstall(&session, &named(&units, &["d.service"])).unwrap();
+    assert_eq!("disable --now -- d.service", fixture.calls()[2]);
+    assert!(!fixture.unit_file("d.service").exists());
+    assert!(fixture.unit_file("b.service").is_file());
 }
 
 #[test]

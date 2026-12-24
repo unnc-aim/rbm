@@ -6,7 +6,7 @@
   "explorer.fileNesting.patterns": {
     "mod.rs": "tests.rs"
   },
-  // `brige` and `vison` are misspelled on purpose in tests, as input.
+  // `brdge`, `brige` and `vison` are misspelled on purpose in tests, as input.
   "cSpell.words": [
     "adduser",
     "anstyle",
@@ -16,6 +16,7 @@
     "autoloads",
     "bagfile",
     "bindkey",
+    "brdge",
     "brige",
     "bringup",
     "bsdtar",

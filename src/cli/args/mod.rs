@@ -202,6 +202,9 @@ pub enum Commands {
     /// Write the unit files without starting them
     #[command(visible_alias = "i")]
     Install {
+        /// Services to install, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -210,6 +213,9 @@ pub enum Commands {
 
     /// Write the unit files, then start them and enable them on boot
     Apply {
+        /// Services to apply, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -218,6 +224,9 @@ pub enum Commands {
 
     /// Stop the services, drop what the file no longer has, start the rest
     Update {
+        /// Services to update, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -226,6 +235,9 @@ pub enum Commands {
 
     /// Stop, disable, and remove the services
     Uninstall {
+        /// Services to uninstall, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -434,10 +446,18 @@ impl Commands {
     fn options(&self) -> (Option<&Scope>, Switches) {
         match self {
             Commands::Init { scope, confirm, .. } => (Some(scope), Switches::from(confirm)),
-            Commands::Install { scope, switches }
-            | Commands::Apply { scope, switches }
-            | Commands::Update { scope, switches }
-            | Commands::Uninstall { scope, switches } => (Some(scope), switches.clone()),
+            Commands::Install {
+                scope, switches, ..
+            }
+            | Commands::Apply {
+                scope, switches, ..
+            }
+            | Commands::Update {
+                scope, switches, ..
+            }
+            | Commands::Uninstall {
+                scope, switches, ..
+            } => (Some(scope), switches.clone()),
             Commands::Start {
                 scope, selection, ..
             }

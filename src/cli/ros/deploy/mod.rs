@@ -3,7 +3,8 @@
 //!
 //! Two settings on a service keep it out of the commands that take no names:
 //! `start = "manual"` ("start this only on demand") and `stop = "manual"`
-//! ("keep this running"). Both give way to `--all`.
+//! ("keep this running"). Both give way to `--all`, and to the service being
+//! named on the command line.
 //!
 //! [`self::unit`] turns a service into a unit file, and reads back what rbm
 //! wrote into one; [`registry`] says which units on the machine are rbm's,
@@ -32,6 +33,12 @@ pub struct Session<'a> {
     pub prompts: Prompts<'a>,
     /// Include the services kept out of the group by `start` or `stop`.
     pub include_manual: bool,
+    /// The services were named on the command line, as `start` and `stop`
+    /// name theirs: what `start = "manual"` and `stop = "manual"` keep out of
+    /// a group does not keep a named service from being started or taken
+    /// down. A kept-running service is still asked about when its unit
+    /// changes.
+    pub chosen: bool,
 }
 
 /// What came out of writing the unit files.
@@ -178,7 +185,7 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         wrote = true;
 
         installed.units.push(unit.unit.clone());
-        if session.include_manual || unit.start == Policy::Auto {
+        if session.include_manual || session.chosen || unit.start == Policy::Auto {
             if unit.enable {
                 installed.enable_now.push(unit.unit.clone());
             } else {
@@ -297,23 +304,27 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
 }
 
 /// Bring systemd in line with the files: stop what it deployed before, remove
-/// what the files no longer define, then apply.
-pub fn update(session: &Session, family: &Family) -> CliResult<()> {
+/// what the files no longer define, then apply. Of the services named, only
+/// they are stopped and applied, and what the files no longer define is left
+/// for an update of the whole workspace.
+pub fn update(session: &Session, family: &Family, chosen: &[Unit], whole: bool) -> CliResult<()> {
     let registry = Registry::read(&family.unit_dirs());
-    let previous: Vec<String> = family
+    let mut previous: Vec<String> = family
         .tree
         .iter()
         .flat_map(|workspace| registry.from(&workspace.key()))
         .collect();
-    let units = units(&family.tree);
+    if !whole {
+        previous.retain(|unit| chosen.iter().any(|named| &named.unit == unit));
+    }
 
     // A service whose setup script is missing stays as it is, running or not.
-    let ready: Vec<String> = units
+    let ready: Vec<String> = chosen
         .iter()
         .filter(|unit| unit.setup.iter().all(|script| script.is_file()))
         .map(|unit| unit.unit.clone())
         .collect();
-    let guarded: Vec<String> = units
+    let guarded: Vec<String> = chosen
         .iter()
         .filter(|unit| unit.stop == Policy::Manual && !session.include_manual)
         .map(|unit| unit.unit.clone())
@@ -327,7 +338,11 @@ pub fn update(session: &Session, family: &Family) -> CliResult<()> {
     if !stop_before.is_empty() {
         session.shell.status(
             "Stopping",
-            format!("{} before updating them", join(&stop_before)),
+            format!(
+                "{} before updating {}",
+                join(&stop_before),
+                them(&stop_before)
+            ),
         );
         let mut arguments = vec!["stop", "--"];
         arguments.extend(stop_before.iter().map(String::as_str));
@@ -336,33 +351,35 @@ pub fn update(session: &Session, family: &Family) -> CliResult<()> {
             .run_leniently(&session.systemd.systemctl_path(), &arguments);
     }
 
-    let stale: Vec<String> = previous
-        .iter()
-        .filter(|previous| !units.iter().any(|unit| &unit.unit == *previous))
-        .cloned()
-        .collect();
-    if stale.is_empty() {
-        session
-            .shell
-            .verbose_status("Checked", "no stale units belong to these files");
-    } else {
-        remove(
-            session,
-            &family.unit_dirs(),
-            &stale,
-            "no longer in the config",
-        )?;
+    if whole {
+        let stale: Vec<String> = previous
+            .iter()
+            .filter(|previous| !chosen.iter().any(|unit| &unit.unit == *previous))
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            session
+                .shell
+                .verbose_status("Checked", "no stale units belong to these files");
+        } else {
+            remove(
+                session,
+                &family.unit_dirs(),
+                &stale,
+                "no longer in the config",
+            )?;
+        }
     }
 
-    apply(session, &units)
+    apply(session, chosen)
 }
 
 /// Stop, disable and remove the services. A service that is kept running
-/// stays unless `--all` was given.
+/// stays unless `--all` was given, or it is among the services named.
 pub fn uninstall(session: &Session, units: &[Unit]) -> CliResult<()> {
     let kept: Vec<String> = units
         .iter()
-        .filter(|unit| unit.stop == Policy::Manual && !session.include_manual)
+        .filter(|unit| unit.stop == Policy::Manual && !session.include_manual && !session.chosen)
         .map(|unit| unit.unit.clone())
         .collect();
     let removed: Vec<String> = units

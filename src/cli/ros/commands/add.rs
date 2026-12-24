@@ -304,7 +304,7 @@ pub fn run(
         format!("wrote {} service(s) to {}", planned.len(), path.display()),
     );
     if update {
-        return super::units::update(options, shell);
+        return super::units::update(options, shell, &[]);
     }
     shell.note("`sudo rbm update` brings the services online");
     Ok(())

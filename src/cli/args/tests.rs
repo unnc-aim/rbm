@@ -202,6 +202,37 @@ fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
 }
 
 #[test]
+fn the_commands_over_the_units_take_the_services_by_name() {
+    fn named(command: &str) -> (Vec<String>, bool) {
+        let cli = parse_from(["rbm", command, "chassis.service", "driver", "--dry-run"]).unwrap();
+        let (services, dry_run) = match cli.command {
+            Commands::Install {
+                services, switches, ..
+            }
+            | Commands::Apply {
+                services, switches, ..
+            }
+            | Commands::Update {
+                services, switches, ..
+            }
+            | Commands::Uninstall {
+                services, switches, ..
+            } => (services, switches.dry_run),
+            _ => panic!("a command over the units"),
+        };
+        (services, dry_run)
+    }
+
+    // By unit or without the suffix, as many as named, with the switches of
+    // the command beside them; `i` is `install`.
+    for command in ["install", "i", "apply", "update", "uninstall"] {
+        let (services, dry_run) = named(command);
+        assert_eq!(vec!["chassis.service", "driver"], services, "{command}");
+        assert!(dry_run, "{command}");
+    }
+}
+
+#[test]
 fn submodule_takes_its_file_before_or_after_its_subcommand() {
     let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
 

@@ -171,15 +171,15 @@ commands run as anyone.
 | `rbm init`                           |             | Writes `rbm.toml` for a workspace                                                                                              |
 | `rbm add [TARGET]`                   |             | Adds services by looking into the packages of the workspace                                                                    |
 | `rbm build [SERVICE…] [-- …]`        |             | Runs `colcon build` for the packages the services run, where they run                                                          |
-| `sudo rbm install`                   | `i`         | Writes the unit files; nothing is started                                                                                      |
-| `sudo rbm apply`                     |             | Writes the unit files, starts the services, enables them on boot                                                               |
-| `sudo rbm update`                    |             | Stops what it deployed before, removes what the file no longer has, applies                                                    |
+| `sudo rbm install [SERVICE…]`        | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                           |
+| `sudo rbm apply [SERVICE…]`          |             | Writes the unit files, starts the services named or of the workspace, enables them on boot                                     |
+| `sudo rbm update [SERVICE…]`         |             | Stops what it deployed before and applies; without a name, what the file no longer has is removed as well                      |
 | `sudo rbm start [SERVICE…]`          |             | Starts services                                                                                                                |
 | `sudo rbm stop [SERVICE…]`           |             | Stops services                                                                                                                 |
 | `sudo rbm restart [SERVICE…]`        |             | Restarts services                                                                                                              |
 | `sudo rbm enable [SERVICE…]`         |             | Enables services on boot                                                                                                       |
 | `sudo rbm disable [SERVICE…]`        |             | Disables services on boot                                                                                                      |
-| `sudo rbm uninstall`                 |             | Stops, disables and removes the services                                                                                       |
+| `sudo rbm uninstall [SERVICE…]`      |             | Stops, disables and removes the services named, or of the workspace                                                            |
 | `sudo rbm prune`                     |             | Removes the units whose `rbm.toml` is gone                                                                                     |
 | `rbm status [SERVICE…]`              | `st`        | Shows what the services are doing                                                                                              |
 | `rbm logs [SERVICE…]`                | `log`       | Follows the journal of the services                                                                                            |
@@ -198,6 +198,13 @@ workspace:
 - `stop` and `disable` take every service that is not `stop = "manual"`.
 - `restart` takes both.
 - `--all` includes the ones left out.
+
+`install`, `apply`, `update` and `uninstall` take the services named as well, as
+many as needed, to put one in place, bring it up or take it down on its own:
+`sudo rbm install driver` writes that unit file alone, and `sudo rbm apply
+driver` starts it, though `start = "manual"`. Named, a service is started and
+taken down whatever `start` and `stop` say, and `uninstall` asks nothing about
+the submodules.
 
 `--dry-run` lists what would be done without changing anything, and `--force`
 takes yes for every question. A question on a terminal is answered with the
@@ -224,10 +231,10 @@ status` only looks. What is left is each command's own: `--minimal` for
 ### Action reference
 
 - **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the account running the command, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
-- **`install`** — Writes the unit files and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service whose `setup` script is missing is skipped with a warning, and the others are still installed. **Requires root.**
-- **`apply`** — Writes the unit files, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started; one with `enable = false` is started but not enabled. **Requires root.**
-- **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Only the units this file owns are touched. **Requires root.**
-- **`uninstall`** — Stops, disables and removes the services. From the workspace that registers submodules, their services are asked about first; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given. **Requires root.**
+- **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service whose `setup` script is missing is skipped with a warning, and the others are still installed. **Requires root.**
+- **`apply`** — Writes the unit files of the services named, or of the workspace, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. **Requires root.**
+- **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Of the services named, only they are stopped and applied, and nothing is removed. Only the units this file owns are touched. **Requires root.**
+- **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. **Requires root.**
 - **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. **Require root.**
 - **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file.
@@ -262,6 +269,7 @@ asks `rbm` for the current candidates, which keeps it in sync with the binary.
 - Commands and options complete by their beginning, and options only where the command takes them and no value belongs.
 - An option that takes a value offers its values, not more options: `rbm set --rmw <Tab>` gives `cyclonedds` and `fastrtps`, `--domain-id` the default and the domain of this shell, `--localhost-only` `0` and `1`, with `--rmw=cy<Tab>` too.
 - A service completes by its beginning, by a word inside its name (`bri` for `soem-bringup`) or by scattered letters (`dlt` for `demo-nodes-py-listener`), from the nearest `rbm.toml` and its family.
+- `rbm install <Tab>` offers the services, as `start` does, and so do `apply`, `update` and `uninstall`: after a service the services again, as many as named, and the options of the command after `--`.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the setup scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.

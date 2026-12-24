@@ -98,10 +98,10 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             options.global = *global;
             set::run(&given, &options, shell)
         }
-        Commands::Install { .. } => units::install(options, shell),
-        Commands::Apply { .. } => units::apply(options, shell),
-        Commands::Update { .. } => units::update(options, shell),
-        Commands::Uninstall { .. } => units::uninstall(options, shell),
+        Commands::Install { services, .. } => units::install(options, shell, services),
+        Commands::Apply { services, .. } => units::apply(options, shell, services),
+        Commands::Update { services, .. } => units::update(options, shell, services),
+        Commands::Uninstall { services, .. } => units::uninstall(options, shell, services),
         Commands::Start { services, .. } => lifecycle::start(options, shell, services),
         Commands::Stop { services, .. } => lifecycle::stop(options, shell, services),
         Commands::Restart { services, .. } => lifecycle::restart(options, shell, services),
@@ -201,6 +201,7 @@ fn session<'a>(shell: &'a Shell, options: &Options) -> Session<'a> {
         systemd: Systemd::new(shell, options.verbose, options.dry_run),
         prompts: Prompts::new(shell, options.force, options.dry_run),
         include_manual: options.all,
+        chosen: false,
     }
 }
 
@@ -224,11 +225,13 @@ fn require_root(shell: &Shell, action: &str) -> CliResult<()> {
 }
 
 /// A command that changes what systemd runs: root, and files that may be
-/// run as root.
+/// run as root. With services named, the session is told so, and they are
+/// acted on whatever `start` and `stop` say.
 fn changing(
     options: &Options,
     shell: &Shell,
     action: &str,
+    requested: &[String],
     operation: impl Fn(&Session, &Family) -> CliResult<()>,
 ) -> CliResult<()> {
     require_root(shell, action)?;
@@ -236,7 +239,9 @@ fn changing(
     for workspace in &family.tree {
         config::trusted(&workspace.path)?;
     }
-    operation(&session(shell, options), &family)
+    let mut session = session(shell, options);
+    session.chosen = !requested.is_empty();
+    operation(&session, &family)
 }
 
 /// An exit code of a program that was run as it was, such as `systemctl
