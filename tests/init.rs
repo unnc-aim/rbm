@@ -1,10 +1,8 @@
 //! `rbm init`: creating `rbm.toml` from what the machine has, and inside a
 //! workspace already.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-
-use uzers::os::unix::UserExt;
 
 fn rbm() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
@@ -28,8 +26,20 @@ fn fresh() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// A file as `rbm init` writes it names no account and no shell: the
+/// commented examples may, and the services run as whoever deploys the file,
+/// in the shell of that user.
+fn names_no_account_nor_shell(text: &str) {
+    for key in ["user = ", "group = ", "home = ", "shell = "] {
+        assert!(
+            text.lines().all(|line| !line.starts_with(key)),
+            "{key}\n{text}"
+        );
+    }
+}
+
 #[test]
-fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
+fn init_writes_a_file_that_names_no_account_nor_shell() {
     let root = fresh();
     let output = rbm()
         .args(["init"])
@@ -40,15 +50,7 @@ fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
     assert!(stderr(&output).contains("Created"), "{:?}", stderr(&output));
 
     let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
-    let account = whoami();
-    assert!(
-        text.contains(&format!("user = \"{}\"", account.name)),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("home = \"{}\"", account.home.display())),
-        "{text}"
-    );
+    names_no_account_nor_shell(&text);
     // ROS 2 Jazzy as the packages install it, when it is there.
     if Path::new("/opt/ros/jazzy/setup.bash").is_file() {
         assert!(
@@ -81,11 +83,7 @@ fn init_minimal_writes_a_short_file() {
     // The sections filled in as the full file has them, around a few lines:
     // none of the notes, and one example of a service.
     let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
-    let account = whoami();
-    assert!(
-        text.contains(&format!("user = \"{}\"", account.name)),
-        "{text}"
-    );
+    names_no_account_nor_shell(&text);
     assert!(!text.contains("# Notes:"), "{text}");
     assert!(text.contains("# name = \"bringup\""), "{text}");
     assert!(text.contains("[default]\n"), "{text}");
@@ -97,89 +95,6 @@ fn init_minimal_writes_a_short_file() {
         .unwrap();
     assert!(status.status.success(), "{}", stderr(&status));
     assert_eq!("No services found\n", stdout(&status));
-}
-
-/// The shell `[default]` names after `rbm init` wrote the file of `directory`.
-#[cfg(target_os = "linux")]
-fn shell_of_the_file(directory: &Path) -> PathBuf {
-    let text = std::fs::read_to_string(directory.join("rbm.toml")).unwrap();
-    let written = text
-        .lines()
-        .find_map(|line| line.strip_prefix("shell = "))
-        .expect("a shell in [default]");
-    let path = written.trim_matches('"');
-    assert!(Path::new(path).is_absolute(), "{path}");
-    PathBuf::from(path)
-}
-
-/// `rbm init` in `directory`, called by the test itself, with `$SHELL` saying
-/// `login_shell`.
-#[cfg(target_os = "linux")]
-fn init_called_by_the_test(directory: &Path, login_shell: &str) {
-    std::fs::create_dir_all(directory).unwrap();
-    let output = rbm()
-        .args(["init"])
-        .current_dir(directory)
-        .env("SHELL", login_shell)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-}
-
-/// The shell `rbm init` was called from is the one the file names, whatever
-/// `$SHELL` says.
-#[cfg(target_os = "linux")]
-#[test]
-fn init_names_the_shell_it_was_called_from() {
-    let root = fresh();
-    // A login shell by name, which the file would name instead.
-    std::fs::create_dir_all(root.path().join("shells")).unwrap();
-    let zsh = root.path().join("shells/zsh");
-    std::fs::write(&zsh, "#!/bin/sh\n").unwrap();
-    let mut command = Command::new("/bin/bash");
-    command
-        // Last on the line, so that bash forks for rbm instead of taking
-        // its place: it is the shell rbm was called from.
-        .args(["-c", &format!("'{}' init; :", env!("CARGO_BIN_EXE_rbm"))])
-        .env_remove("SUDO_ASKPASS")
-        .env("SHELL", &zsh)
-        .current_dir(root.path());
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    // As `/proc` shows the caller, which is the shell however it was named.
-    assert_eq!(
-        std::fs::canonicalize("/bin/bash").unwrap(),
-        shell_of_the_file(root.path()).canonicalize().unwrap()
-    );
-}
-
-/// Where no shell called it, the login shell is named when a unit can run its
-/// line with it and it is there, and bash otherwise.
-#[cfg(target_os = "linux")]
-#[test]
-fn init_names_the_login_shell_where_no_shell_called_it() {
-    let root = fresh();
-    // A login shell by name only, and one whose name is not Bash or Zsh.
-    std::fs::create_dir_all(root.path().join("shells")).unwrap();
-    let zsh = root.path().join("shells/zsh");
-    std::fs::write(&zsh, "#!/bin/sh\n").unwrap();
-    for (at, login_shell, expected) in [
-        (
-            "there",
-            zsh.to_string_lossy().into_owned(),
-            Some(zsh.clone()),
-        ),
-        ("gone", "/nowhere/zsh".to_string(), None),
-        ("sh", "/bin/sh".to_string(), None),
-    ] {
-        let directory = root.path().join(at);
-        init_called_by_the_test(&directory, &login_shell);
-        assert_eq!(
-            expected.unwrap_or_else(|| PathBuf::from("/bin/bash")),
-            shell_of_the_file(&directory),
-            "{login_shell}"
-        );
-    }
 }
 
 #[test]
@@ -411,20 +326,6 @@ fn user_and_global_name_their_own_files() {
 
 fn is_root() -> bool {
     uzers::get_effective_uid() == 0
-}
-
-struct Account {
-    name: String,
-    home: PathBuf,
-}
-
-/// The user running the test, from the password database.
-fn whoami() -> Account {
-    let user = uzers::get_user_by_uid(uzers::get_effective_uid()).unwrap();
-    Account {
-        name: user.name().to_string_lossy().into_owned(),
-        home: PathBuf::from(user.home_dir()),
-    }
 }
 
 #[test]

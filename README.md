@@ -230,7 +230,7 @@ status` only looks. What is left is each command's own: `--minimal` for
 
 ### Action reference
 
-- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the account running the command, the shell it was called from, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
+- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
 - **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. **Requires root.**
 - **`apply`** — Writes the unit files of the services named, or of the workspace, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. **Requires root.**
 - **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Of the services named, only they are stopped and applied, and nothing is removed. Only the units this file owns are touched. **Requires root.**
@@ -550,7 +550,7 @@ rbm init
 
 Generates:
 
-- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the account running the command, the shell it was called from, the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has. A service is added by `rbm add`, or by filling in an example.
+- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has. The file names no account and no shell: the services run as whoever deploys them, in that user's group, home and login shell. A service is added by `rbm add`, or by filling in an example.
 
 For a workspace whose services `rbm add` will write, `rbm init --minimal` gives
 a short file instead: the commands, one commented service with every key, and
@@ -562,11 +562,6 @@ from either is its `setup.bash`; what follows it differs. A ROS 2 workspace is
 built by colcon into `install`, a ROS 1 one by catkin into `devel`, and ROS 1
 needs a master before anything else runs, so its examples start with a
 commented `roscore` service.
-
-The `shell` of `[default]` is the one `rbm init` was called from, as Linux
-shows it, when that is Bash or Zsh: the shells that read the line a unit
-runs. Otherwise it is the login shell of the account when that is one of
-them, and `/bin/bash`.
 
 An existing `rbm.toml` is only written again with `--force`. `--user` and
 `--global` write `~/rbm.toml` and `/etc/rbm/rbm.toml`, the latter as root. Inside

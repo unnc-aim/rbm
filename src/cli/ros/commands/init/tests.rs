@@ -1,12 +1,14 @@
 use super::*;
 
-fn identity() -> Identity {
-    Identity {
-        user: "ros".to_string(),
-        group: "robots".to_string(),
-        home: PathBuf::from("/home/ros"),
-        shell: PathBuf::from("/bin/bash"),
-        owner: None,
+/// The file names no account and no shell: the services run as whoever
+/// deploys it, in the shell of that user. The commented examples may
+/// still say `user = "root"`.
+fn no_account_nor_shell(content: &str) {
+    for key in ["user = ", "group = ", "home = ", "shell = "] {
+        assert!(
+            content.lines().all(|line| !line.starts_with(key)),
+            "{key}\n{content}"
+        );
     }
 }
 
@@ -62,18 +64,11 @@ fn comments_after_the_last_setting(content: &str) {
 
 #[test]
 fn a_new_file_reads_back_with_what_the_machine_has() {
-    let content = template(
-        &identity(),
-        Some(&distro("jazzy", Generation::Ros2)),
-        Some("42"),
-        false,
-    );
+    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
-        content.contains(
-            "user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\nshell = \"/bin/bash\"\n"
-        ),
+        content.contains("[default]\nrestart = \"on-failure\"\nrestart_sec = 3\n"),
         "{content}"
     );
     // The domain the shell already has goes in as it is.
@@ -106,12 +101,7 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
 
 #[test]
 fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
-    let content = template(
-        &identity(),
-        Some(&distro("noetic", Generation::Ros1)),
-        Some("42"),
-        false,
-    );
+    let content = template(Some(&distro("noetic", Generation::Ros1)), Some("42"), false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
@@ -148,7 +138,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
 
 #[test]
 fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
-    let content = template(&identity(), None, None, false);
+    let content = template(None, None, false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
@@ -170,21 +160,32 @@ fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
     );
 }
 
+/// The file names no account and no shell, so that it means the same for
+/// whoever deploys it, and says where both come from.
+#[test]
+fn a_new_file_names_no_account_nor_shell() {
+    for minimal in [false, true] {
+        let content = template(
+            Some(&distro("jazzy", Generation::Ros2)),
+            Some("42"),
+            minimal,
+        );
+        no_account_nor_shell(&content);
+        assert!(
+            content.contains("services run as whoever deploys this file"),
+            "{content}"
+        );
+    }
+}
+
 #[test]
 fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
-    let content = template(
-        &identity(),
-        Some(&distro("jazzy", Generation::Ros2)),
-        Some("42"),
-        true,
-    );
+    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), true);
     nothing_running(&content);
     // The sections as in the full file, and the file ends on the last of
     // them: a service of `rbm add` goes after it.
     assert!(
-        content.contains(
-            "user = \"ros\"\ngroup = \"robots\"\nhome = \"/home/ros\"\nshell = \"/bin/bash\"\n"
-        ),
+        content.contains("[default]\nrestart = \"on-failure\"\nrestart_sec = 3\n"),
         "{content}"
     );
     assert!(
@@ -239,12 +240,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         source_scripts: None,
     };
     for domain in [Some("42"), None] {
-        let content = template(
-            &identity(),
-            Some(&distro("jazzy", Generation::Ros2)),
-            domain,
-            true,
-        );
+        let content = template(Some(&distro("jazzy", Generation::Ros2)), domain, true);
         std::fs::write(&path, &content).unwrap();
         edit::write_services(&path, &[(talker(), false)]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -268,12 +264,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
 
 #[test]
 fn a_minimal_file_for_ros1_starts_with_a_master() {
-    let content = template(
-        &identity(),
-        Some(&distro("noetic", Generation::Ros1)),
-        None,
-        true,
-    );
+    let content = template(Some(&distro("noetic", Generation::Ros1)), None, true);
     nothing_running(&content);
     assert!(content.ends_with("environment = {}\n"), "{content}");
     assert!(
@@ -294,12 +285,7 @@ fn a_minimal_file_for_ros1_starts_with_a_master() {
 fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("rbm.toml");
-    let content = template(
-        &identity(),
-        Some(&distro("jazzy", Generation::Ros2)),
-        Some("42"),
-        false,
-    );
+    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     std::fs::write(&path, &content).unwrap();
 
     // A service of `rbm add` comes after the settings, before the examples,
@@ -338,81 +324,4 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     assert!(edit::unregister_submodule(&path, "driver").unwrap());
     let after = std::fs::read_to_string(&path).unwrap();
     assert_eq!(before, after, "the list came back as it was");
-}
-
-/// A bash with processes under it, as `script` says, ending in one that
-/// waits and whose pid the script prints. The shell waits for it too, so
-/// that it stays the one at the top.
-#[cfg(target_os = "linux")]
-fn under(script: &str) -> (std::process::Child, u32) {
-    let mut shell = std::process::Command::new("/bin/bash")
-        // Last on the line, so that bash forks for the script instead of
-        // taking its place.
-        .args(["-c", &format!("{script}; :; wait")])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut printed = String::new();
-    let stdout = shell.stdout.take().unwrap();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut printed).unwrap();
-    let pid: u32 = printed.trim().parse().unwrap();
-    (shell, pid)
-}
-
-#[cfg(target_os = "linux")]
-fn end(mut shell: std::process::Child, under: u32) {
-    shell.kill().unwrap();
-    shell.wait().unwrap();
-    std::process::Command::new("kill")
-        .arg(under.to_string())
-        .status()
-        .unwrap();
-}
-
-/// Who called a process is read off `/proc`: the program of the one above.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_caller_is_the_program_of_the_process_above() {
-    // A shell with a process under it, whose pid it prints.
-    let (shell, under) = under("sleep 30 & printf '%s\\n' \"$!\"");
-    assert_eq!(
-        std::fs::canonicalize("/bin/bash").ok(),
-        caller(under),
-        "bash called it"
-    );
-    end(shell, under);
-    // A process that is not there has none.
-    assert_eq!(None, caller(u32::MAX));
-}
-
-/// sudo runs a command through one or two of its processes: the shell that
-/// ran sudo is above them all.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_caller_is_what_ran_sudo() {
-    let root = tempfile::tempdir().unwrap();
-    // Two programs by the name of sudo, each running the next one, as the
-    // two of sudo in a terminal do.
-    let sudo = |at: &str| {
-        let path = root.path().join(at).join("sudo");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::copy("/bin/bash", &path).unwrap();
-        path
-    };
-    let inner = root.path().join("inner.sh");
-    std::fs::write(&inner, "sleep 30 & printf '%s\\n' \"$!\"\nwait\n").unwrap();
-    let outer = root.path().join("outer.sh");
-    std::fs::write(
-        &outer,
-        format!("{} {}; :\n", sudo("b").display(), inner.display()),
-    )
-    .unwrap();
-    let (shell, under) = under(&format!("{} {}", sudo("a").display(), outer.display()));
-
-    assert_eq!(
-        std::fs::canonicalize("/bin/bash").ok(),
-        caller(under),
-        "bash ran sudo, twice"
-    );
-    end(shell, under);
 }

@@ -10,7 +10,7 @@ use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::edit;
-use crate::cli::ros::config::{BASH, FILE_NAME, SYSTEM_FILE, Workspace, runs_a_unit};
+use crate::cli::ros::config::{FILE_NAME, SYSTEM_FILE, Workspace};
 use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
@@ -49,7 +49,6 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
     }
 
     let content = template(
-        &identity,
         Distro::pick(
             &Distro::installed(Path::new(ROS_ROOT)),
             None,
@@ -155,16 +154,11 @@ fn enclosing(directory: &Path) -> CliResult<Option<(PathBuf, String)>> {
     Ok(Some((above.path, relative)))
 }
 
-/// Who the services of a new file run as, and with which shell: whoever runs
-/// rbm, and the user who asked for root when root runs it.
+/// The home of whoever runs rbm. A new file names neither an account nor a
+/// shell: the services run as whoever deploys them, and an account or a shell
+/// read off one machine would be wrong on the next.
 struct Identity {
-    user: String,
-    group: String,
     home: PathBuf,
-    /// The shell the file names: the one `rbm init` was called from when a
-    /// unit can run its line with it, and otherwise the login shell of the
-    /// user when that is one and is there, and bash.
-    shell: PathBuf,
     /// The user who asked for root, when root is running.
     owner: Option<(u32, u32)>,
 }
@@ -172,73 +166,25 @@ struct Identity {
 impl Identity {
     fn current() -> CliResult<Self> {
         let account = current_account()?;
-        let owner = account.owner.map(|owner| (owner.uid, owner.gid));
-        let (uid, gid) = owner.unwrap_or((uzers::get_effective_uid(), uzers::get_effective_gid()));
-        let user = uzers::get_user_by_uid(uid)
-            .map(|user| user.name().to_string_lossy().into_owned())
-            .unwrap_or_else(|| uid.to_string());
-        let group = uzers::get_group_by_gid(gid)
-            .map(|group| group.name().to_string_lossy().into_owned())
-            .unwrap_or_else(|| gid.to_string());
         Ok(Identity {
-            user,
-            group,
-            shell: caller(std::process::id())
-                .into_iter()
-                .chain(std::iter::once(account.login_shell.clone()))
-                .find(|shell| runs_a_unit(shell) && shell.is_file())
-                .unwrap_or_else(|| PathBuf::from(BASH)),
             home: account.home,
-            owner,
+            owner: account.owner.map(|owner| (owner.uid, owner.gid)),
         })
     }
 }
 
-/// The program of the process that called `pid`, as Linux shows it, and
-/// `None` where it cannot be seen, as on macOS. A command of sudo comes out
-/// of one or two of its processes: in a terminal a monitor runs it, under
-/// the sudo that was typed. So every sudo in a row is passed over, and what
-/// ran sudo is the caller.
-fn caller(pid: u32) -> Option<PathBuf> {
-    let mut above = parent_process(pid)?;
-    loop {
-        let called = program(above);
-        if called.file_name().is_none_or(|name| name != "sudo") {
-            return Some(called);
-        }
-        above = parent_process(above)?;
-    }
-}
-
-/// The parent of a process, as `/proc` says.
-fn parent_process(pid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let line = status.lines().find(|line| line.starts_with("PPid:"))?;
-    line["PPid:".len()..].trim().parse().ok()
-}
-
-/// The program a process runs, as `/proc` shows it.
-fn program(pid: u32) -> PathBuf {
-    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default()
-}
-
-/// A new file for the workspace. With `minimal`, what there is to edit and
-/// nothing more: the commands, one commented service with every key, and the
-/// sections. Otherwise laid out like the one `ros2-systemd-manager`
-/// scaffolds: notes on what a service can say, the commands, the sections
-/// filled in from the machine, and a commented example of each kind of
-/// service. Nothing runs until a service is added.
-fn template(
-    identity: &Identity,
-    distro: Option<&Distro>,
-    domain: Option<&str>,
-    minimal: bool,
-) -> String {
+/// A new file for the workspace, naming no account and no shell. With
+/// `minimal`, what there is to edit and nothing more: the commands, one
+/// commented service with every key, and the sections. Otherwise laid out like
+/// the one `ros2-systemd-manager` scaffolds: notes on what a service can say,
+/// the commands, the sections filled in from the machine, and a commented
+/// example of each kind of service. Nothing runs until a service is added.
+fn template(distro: Option<&Distro>, domain: Option<&str>, minimal: bool) -> String {
     let machine = Machine::of(distro, domain);
     if minimal {
-        without_notes(identity, &machine)
+        without_notes(&machine)
     } else {
-        with_notes(identity, &machine)
+        with_notes(&machine)
     }
 }
 
@@ -327,7 +273,7 @@ impl Machine {
 
 /// The file with everything said, laid out like the one
 /// `ros2-systemd-manager` scaffolds.
-fn with_notes(identity: &Identity, machine: &Machine) -> String {
+fn with_notes(machine: &Machine) -> String {
     let Machine {
         ros1,
         ros_setup,
@@ -421,14 +367,12 @@ fn with_notes(identity: &Identity, machine: &Machine) -> String {
 unit_dir = "/etc/systemd/system"
 wanted_by = "multi-user.target"
 
-# What every service takes, unless one of them says otherwise: the account,
-# the shell, the restart policy, the source scripts and the variables.
-# Set `user = "root"` on a service to force that one to run as root.
+# What every service takes, unless one of them says otherwise: the restart
+# policy, the source scripts and the variables. Without `user`, the
+# services run as whoever deploys this file, with that user's group and home;
+# without `shell`, with the login shell of that user when it is Bash or Zsh,
+# and bash.
 [default]
-user = {user}
-group = {group}
-home = {home}
-shell = {shell}
 restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command, in order; a relative path
@@ -492,10 +436,6 @@ restart_sec = 3
 # # Variables on top of the `environment` in [default].
 # environment = {{ RCUTILS_COLORIZED_OUTPUT = "0" }}
 "#,
-        user = string(&identity.user),
-        group = string(&identity.group),
-        home = string(&identity.home.to_string_lossy()),
-        shell = string(&identity.shell.to_string_lossy()),
         ros_setup = string(ros_setup),
         source_scripts = source_scripts,
         notes = notes,
@@ -511,7 +451,7 @@ restart_sec = 3
 }
 
 /// The short file: what there is to edit, and one service saying every key.
-fn without_notes(identity: &Identity, machine: &Machine) -> String {
+fn without_notes(machine: &Machine) -> String {
     let launch = if machine.ros1 {
         "roslaunch robot_bringup robot.launch"
     } else {
@@ -536,7 +476,7 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # requires = ["power"]
 # # Settings of the [Service] section, as systemd takes them.
 # options = {{ CPUAffinity = "2 3" }}
-# # Run as root, in place of the account of [default].
+# # Run as root, in place of whoever deploys this file.
 # user = "root"
 # # In place of the `source_scripts` of [default]; a relative path starts at
 # # this directory.
@@ -557,14 +497,11 @@ fn without_notes(identity: &Identity, machine: &Machine) -> String {
 # the commands run here cover them too.
 # submodules = ["perception", "src/driver_ws"]
 
-# How the services run, unless one of them says otherwise. A service sets
-# user, group, home, shell, source_scripts, restart, restart_sec or
-# environment of its own.
+# How the services run, unless one of them says otherwise: without `user` and
+# `shell`, the services run as whoever deploys this file, in that user's group,
+# home and login shell (Bash or Zsh; bash otherwise). A service sets user,
+# group, home, source_scripts, restart, restart_sec or environment of its own.
 [default]
-user = {user}
-group = {group}
-home = {home}
-shell = {shell}
 restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command; a relative path
@@ -574,10 +511,6 @@ restart_sec = 3
 # Variables for every service. A service adds its own with
 # environment = {{ KEY = "value" }}.{example}
 {environment}"#,
-        user = string(&identity.user),
-        group = string(&identity.group),
-        home = string(&identity.home.to_string_lossy()),
-        shell = string(&identity.shell.to_string_lossy()),
         ros_setup = string(&machine.ros_setup),
         source_scripts = machine.source_scripts,
         example = machine.example,
