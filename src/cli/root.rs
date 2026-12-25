@@ -20,10 +20,11 @@ pub fn is_root() -> bool {
 /// A command that needs root. As root it goes on. Otherwise, when rbm was
 /// started from a terminal and there is `sudo`, the command runs again
 /// through it with the same arguments, and this process does not come back:
-/// `sudo` asks for the password, and runs it as root. It asks on the
-/// controlling terminal, or on standard input when that is a terminal and
-/// there is no controlling one; with `SUDO_ASKPASS` set, that program asks
-/// instead, a terminal or not. In any other case `refused` is the error.
+/// a note says that root is needed, then `sudo` asks for the password, and
+/// runs it as root. It asks on the controlling terminal, or on standard
+/// input when that is a terminal and there is no controlling one; with
+/// `SUDO_ASKPASS` set, that program asks instead, a terminal or not. In any
+/// other case `refused` is the error, which says what needs root.
 pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
     if is_root() {
         return Ok(());
@@ -35,10 +36,9 @@ pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
     let Some((sudo, channel)) = find("sudo").zip(channel) else {
         return Err(refused);
     };
-    shell.note(format!(
-        "{}: running it again through sudo",
-        refused.message()
-    ));
+    // The same few words for every command: what needs root, and why, is
+    // said by `refused`, where the password cannot be asked for.
+    shell.note("needs root, elevating");
     let error = Command::new(sudo)
         .args(channel.options())
         .arg("--")

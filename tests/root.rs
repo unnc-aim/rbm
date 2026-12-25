@@ -33,6 +33,10 @@ const JOURNALCTL: &str = "#!/bin/sh\necho from the journal\nexit 3\n";
 
 const NEEDS_ROOT: &str = "`rbm install` changes system services, which needs root";
 
+/// What comes before the password is asked for: the same few words whether it
+/// is a command, the journal or a file that needs root.
+const NOTE: &str = "note: needs root, elevating";
+
 fn is_root() -> bool {
     uzers::get_effective_uid() == 0
 }
@@ -266,12 +270,9 @@ fn from_a_terminal_the_command_runs_again_through_sudo() {
     }
     let machine = Machine::new();
     let shown = machine.on_a_terminal(&machine.workspace, &machine.command(), None, &[]);
-    assert!(
-        shown.contains(&format!(
-            "note: {NEEDS_ROOT}: running it again through sudo"
-        )),
-        "{shown}"
-    );
+    assert!(shown.contains(NOTE), "{shown}");
+    // What needs root, and why, is not said again: the password follows.
+    assert!(!shown.contains("changes system services"), "{shown}");
     // Run as root would have: the unit file is in place.
     assert!(
         shown.contains("Writing") && machine.unit().is_file(),
@@ -293,7 +294,7 @@ fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
     }
     let machine = Machine::new();
     let shown = machine.on_a_pty(&machine.command());
-    assert!(shown.contains("running it again through sudo"), "{shown}");
+    assert!(shown.contains(NOTE), "{shown}");
     assert!(machine.unit().is_file(), "{shown}");
     assert_eq!(
         ["--stdin"].map(String::from).to_vec(),
@@ -409,7 +410,7 @@ fn a_dry_run_needs_no_root() {
     // On a terminal, and from a script: the plan, and no password.
     let shown = machine.on_a_terminal(&machine.workspace, &plan, None, &[]);
     assert!(shown.contains("Planned write talker.service"), "{shown}");
-    assert!(!shown.contains("running it again through sudo"), "{shown}");
+    assert!(!shown.contains(NOTE), "{shown}");
     let output = machine.without_a_terminal(&machine.workspace, &[], &plan);
     assert_eq!(Some(0), output.status.code(), "{}", text(&output));
     assert!(text(&output).contains("Planned write talker.service"));
@@ -470,7 +471,7 @@ fn prune_asks_for_root_only_once_something_is_found_to_prune() {
         Some("Stop, disable and remove them?"),
         b"no\r",
     );
-    assert!(shown.contains("running it again through sudo"), "{shown}");
+    assert!(shown.contains(NOTE), "{shown}");
     assert!(shown.contains("ghost.service"), "{shown}");
     assert!(shown.contains("nothing was pruned"), "{shown}");
     assert!(machine.units.join("ghost.service").is_file(), "{shown}");
@@ -519,13 +520,7 @@ fn a_file_that_only_root_may_write_is_written_as_root() {
     std::fs::set_permissions(&locked, locked_mode()).unwrap();
     let shown = machine.on_a_terminal(&locked, &["init"], None, &[]);
     std::fs::set_permissions(&locked, open_mode()).unwrap();
-    assert!(
-        shown.contains(&format!(
-            "note: writing {} needs root: running it again through sudo",
-            file.display()
-        )),
-        "{shown}"
-    );
+    assert!(shown.contains(NOTE), "{shown}");
     assert_eq!(
         ["init"].map(String::from).to_vec(),
         machine.what_sudo_was_asked()
@@ -565,7 +560,7 @@ fn add_and_submodule_remove_on_a_file_only_root_may_write_ask_first() {
     std::fs::set_permissions(&machine.config, read_only()).unwrap();
     let shown = machine.on_a_terminal(&machine.workspace, &command, None, &[]);
     std::fs::set_permissions(&machine.config, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(shown.contains("running it again through sudo"), "{shown}");
+    assert!(shown.contains(NOTE), "{shown}");
     assert_eq!(
         command.map(String::from).to_vec(),
         machine.what_sudo_was_asked()
