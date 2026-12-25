@@ -46,10 +46,11 @@ chmod 0644 "$stage/README.md" "$stage/LICENSE"
 # A reproducible archive: a fixed entry order, everything owned by root, the
 # release commit as timestamp, and no timestamp in the gzip header.
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
-  # `touch -t` is the one timestamp format GNU and BSD both read; the epoch is
-  # converted by whichever `date` syntax this system understands.
-  stamp="$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null ||
-    date -u -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
+  # `touch -t` is the one timestamp format GNU and BSD both read, by the time
+  # of this machine; the epoch is converted to it by whichever `date` syntax
+  # this system understands.
+  stamp="$(date -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null ||
+    date -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
   find "$stage" -exec touch -t "$stamp" {} +
 fi
 (

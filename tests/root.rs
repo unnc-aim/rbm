@@ -8,7 +8,9 @@
 //! before. What needs no root comes first, so that a wrong name is told
 //! without a password being asked for; a dry run needs no root at all, and
 //! neither does `prune` with nothing to prune. A file only root may write is
-//! asked for the same way, before the first question.
+//! asked for the same way, before the first question. As root none of this is
+//! asked for, so the tests of the password wait under root, where the command
+//! would only run.
 
 mod support;
 
@@ -45,8 +47,9 @@ fn talker(units: &Path) -> String {
 }
 
 /// A machine for the tests: a workspace with one service, its directory of
-/// units, and beside it a directory with the stand-ins for `sudo` and
-/// `systemctl`.
+/// units, and beside it a directory with the stand-ins for `sudo`, `journalctl`
+/// and `systemctl`: where none is on the `PATH`, no password is asked for, so
+/// the tests bring their own whatever the machine has.
 struct Machine {
     /// Keeps the files of the machine in place.
     _temp: tempfile::TempDir,
@@ -56,7 +59,8 @@ struct Machine {
     /// Where the units of the workspace go.
     units: PathBuf,
     bin: PathBuf,
-    /// With `script` alone on it: the `PATH` of a machine without systemd.
+    /// With `script` and `sudo` alone on it: the `PATH` of a machine without
+    /// systemd.
     tools: PathBuf,
     /// The `systemctl` the run as root gets.
     systemctl: PathBuf,
@@ -83,7 +87,7 @@ impl Machine {
             std::fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        support::fake_systemctl(temp.path(), &temp.path().join("systemctl.log"));
+        support::fake_systemctl(&bin, &temp.path().join("systemctl.log"));
         let tools = temp.path().join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         std::os::unix::fs::symlink(
@@ -91,7 +95,8 @@ impl Machine {
             tools.join("script"),
         )
         .unwrap();
-        let systemctl = temp.path().join("systemctl");
+        std::os::unix::fs::symlink(bin.join("sudo"), tools.join("sudo")).unwrap();
+        let systemctl = bin.join("systemctl");
         let asked = temp.path().join("sudo.log");
         Self {
             _temp: temp,
@@ -255,6 +260,10 @@ fn orphans_on_this_machine() -> usize {
 
 #[test]
 fn from_a_terminal_the_command_runs_again_through_sudo() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let shown = machine.on_a_terminal(&machine.workspace, &machine.command(), None, &[]);
     assert!(
@@ -278,6 +287,10 @@ fn from_a_terminal_the_command_runs_again_through_sudo() {
 
 #[test]
 fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let shown = machine.on_a_pty(&machine.command());
     assert!(shown.contains("running it again through sudo"), "{shown}");
@@ -294,6 +307,10 @@ fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
 
 #[test]
 fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let output = machine.without_a_terminal(
         &machine.workspace,
@@ -314,6 +331,10 @@ fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
 
 #[test]
 fn without_a_terminal_it_is_refused() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let output = machine.without_a_terminal(&machine.workspace, &[], &machine.command());
     assert_eq!(Some(101), output.status.code());
@@ -328,6 +349,10 @@ fn without_a_terminal_it_is_refused() {
 
 #[test]
 fn where_sudo_was_used_already_it_is_refused() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let shown = support::on_a_terminal(
         &machine.workspace,
@@ -342,9 +367,13 @@ fn where_sudo_was_used_already_it_is_refused() {
 
 #[test]
 fn where_there_is_no_systemd_no_password_is_asked() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     // The `PATH` has `sudo`, and no `systemctl`.
-    let path = format!("{}:{}", machine.bin.display(), machine.tools.display());
+    let path = machine.tools.display().to_string();
     let shown = support::on_a_terminal(
         &machine.workspace,
         &machine.environment(&path, None),
@@ -398,7 +427,7 @@ fn a_dry_run_needs_no_root() {
         assert!(!machine.sudo_was_asked(), "{verb}");
     }
     // Where there is no systemd, a dry run still has its plan to show.
-    let path = format!("{}:{}", machine.bin.display(), machine.tools.display());
+    let path = machine.tools.display().to_string();
     let output = support::program()
         .envs(machine.environment(&path, None))
         .args(plan)
@@ -412,6 +441,10 @@ fn a_dry_run_needs_no_root() {
 
 #[test]
 fn prune_asks_for_root_only_once_something_is_found_to_prune() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     if orphans_on_this_machine() > 0 {
         // What is someone's on this machine would be in the plan as well.
         return;
@@ -577,6 +610,10 @@ fn logs_reads_the_journal_as_whoever_runs_it() {
 
 #[test]
 fn add_with_update_asks_for_root_before_the_wizard() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
     let machine = Machine::new();
     let output = support::rbm_run(&machine.workspace, &["add", "-u"]);
     assert_eq!(Some(101), output.status.code());
