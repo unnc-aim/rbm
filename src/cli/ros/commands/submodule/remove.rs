@@ -44,6 +44,8 @@ pub(super) fn run(
     } else {
         format!("Unregister {}?", named.join(", "))
     };
+    // Before the question: as root, it would be asked for again.
+    super::super::require_writable(options, shell, &workspace.path)?;
     if !Prompts::new(shell, options.force, options.dry_run).yes_no(&question, true)? {
         shell.note("nothing was removed");
         return Ok(());

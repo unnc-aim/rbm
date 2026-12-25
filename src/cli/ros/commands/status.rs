@@ -15,7 +15,7 @@ use crate::cli::ros::deploy::registry::Registry;
 use crate::cli::ros::deploy::systemd::{Systemd, UnitState};
 use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
-use super::{locate, machine_directories, pass_on};
+use super::{locate, machine_directories, pass_on, require_journal};
 
 pub(super) fn run(
     options: &Options,
@@ -42,6 +42,7 @@ pub(super) fn run(
     if long {
         // `systemctl status` exits non-zero for a unit that is not running;
         // that is passed on for scripts.
+        require_journal(shell, "status --long")?;
         return pass_on(systemd.status(&names, 100)?);
     }
     let states = systemd.show(&names)?;
@@ -162,6 +163,7 @@ fn machine_status(
         .map(|managed| managed.unit.clone())
         .collect();
     if long {
+        require_journal(shell, "status --long")?;
         return pass_on(systemd.status(&names, 100)?);
     }
     let states = systemd.show(&names)?;

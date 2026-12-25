@@ -968,17 +968,16 @@ fn excerpt(text: &str, offset: usize, length: usize) -> String {
 
 /// Whether root may run what the file at `path` says. Under sudo a file is
 /// only taken from root or from the user who asked for root: anyone else could
-/// put a service in a shared directory and wait for it to be started.
+/// put a service in a shared directory and wait for it to be started. Without
+/// root the user of the moment is the one about to ask, as before a dry run or
+/// a password: the file is judged by the same rule, and refused first.
 pub fn trusted(path: &Path) -> CliResult<()> {
-    let Some(user) = std::env::var_os("SUDO_USER").filter(|_| uzers::get_effective_uid() == 0)
-    else {
-        return Ok(());
-    };
-    let Some(user) = uzers::get_user_by_name(&user) else {
+    // Root on its own takes any file.
+    let Some((uid, name)) = asking_user(uzers::get_effective_uid()) else {
         return Ok(());
     };
     let owner = std::fs::metadata(path).ok().map(|metadata| metadata.uid());
-    if owner.is_none_or(|uid| uid == 0 || uid == user.uid()) {
+    if owner.is_none_or(|owner| owner == 0 || owner == uid) {
         return Ok(());
     }
     let owner = owner.and_then(|uid| {
@@ -990,11 +989,21 @@ pub fn trusted(path: &Path) -> CliResult<()> {
             path.display(),
             owner.as_deref().unwrap_or("another user")
         ),
-        format!(
-            "make the file root's or {}'s to use it",
-            user.name().to_string_lossy()
-        ),
+        format!("make the file root's or {name}'s to use it"),
     ))
+}
+
+/// The user a file has to belong to besides root: whoever ran `sudo` where
+/// root is acting for them, and anyone else themselves, as they are the one
+/// about to ask for root. `None` for root on its own, or where the password
+/// database has no name.
+fn asking_user(me: u32) -> Option<(u32, String)> {
+    let user = if me == 0 {
+        uzers::get_user_by_name(&std::env::var_os("SUDO_USER")?)
+    } else {
+        uzers::get_user_by_uid(me)
+    }?;
+    Some((user.uid(), user.name().to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]

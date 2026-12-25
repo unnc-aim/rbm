@@ -139,14 +139,23 @@ fn selected(family: &Family, requested: &[String]) -> CliResult<Vec<Unit>> {
 /// `prune`: taking down the units whose `rbm.toml` is gone, the way `git
 /// prune` forgets what nothing refers to any more.
 pub(super) fn prune(options: &Options, shell: &Shell) -> CliResult<()> {
-    require_root(shell, "prune")?;
+    // What needs no root comes first: a wrong file is told, and where there is
+    // nothing to prune that is said, without a password being asked for.
     let directories = machine_directories(options, shell)?;
-    let orphaned: Vec<(String, PathBuf)> = Registry::read(&directories)
+    let orphaned = orphaned(&directories);
+    if !orphaned.is_empty() {
+        require_root(options, shell, "prune")?;
+    }
+    deploy::prune(&session(shell, options), &directories, &orphaned)
+}
+
+/// The units whose `rbm.toml` is gone, each with the file it came from.
+fn orphaned(directories: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    Registry::read(directories)
         .orphaned()
         .into_iter()
         .map(|managed| (managed.unit.clone(), managed.origin.clone()))
-        .collect();
-    deploy::prune(&session(shell, options), &directories, &orphaned)
+        .collect()
 }
 
 #[cfg(test)]

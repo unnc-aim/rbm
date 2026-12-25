@@ -42,6 +42,8 @@ pub(super) fn run(
     workspace: Workspace,
     paths: &[String],
 ) -> CliResult<()> {
+    // Before the first question: as root, it would be asked for again.
+    super::super::require_writable(options, shell, &workspace.path)?;
     let directories = if paths.is_empty() {
         // Nothing left below that has a file: that is said, and nothing asked.
         let Some(picked) = choose(shell, &workspace)? else {
@@ -83,6 +85,9 @@ pub(super) fn run(
     // One without a file gets it, as `rbm init` writes it there with
     // everything said, when agreed; the others are registered all the same.
     let bare: Vec<&Planned> = plan.iter().filter(|planned| !planned.file).collect();
+    for planned in &bare {
+        super::super::require_writable(options, shell, &planned.directory.join(FILE_NAME))?;
+    }
     if !bare.is_empty()
         && !Prompts::new(shell, options.force, options.dry_run).yes_no(&question(&bare), true)?
     {

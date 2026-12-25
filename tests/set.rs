@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -182,6 +183,29 @@ fn global_names_the_files_of_the_machine() {
             text(&refused)
         );
     }
+}
+
+#[test]
+fn a_startup_file_only_root_may_write_is_written_as_root() {
+    if is_root() {
+        // Root may write anywhere, and asks nobody.
+        return;
+    }
+    let home = home();
+    let file = home.path().join(".bashrc");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let refused = set(home.path(), &["set", "--domain-id", "42"]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // From a script, where nobody could answer: said before anything is
+    // written, and the file is as it was.
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains(&format!("error: writing {} needs root", file.display()))
+            && text(&refused).contains("rerun it with sudo"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!("# my bashrc\n", read(&file));
 }
 
 #[test]

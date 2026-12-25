@@ -164,7 +164,10 @@ rbm [OPTIONS] <COMMAND>
 Commands that change what systemd runs need root: `sudo rbm apply`. Typed
 without `sudo` in a terminal, such a command asks for the password itself and
 goes on; from a script it stops and says to rerun it with `sudo`, unless
-`SUDO_ASKPASS` names a program to ask with. The other commands run as anyone.
+`SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and
+needs no root, and so does `prune` with nothing to prune. `logs` and
+`status --long` ask the same way where this user may not read the journal of
+the machine. The other commands run as anyone.
 
 | Command                              | Short form  | What it does                                                                                                                   |
 | ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -206,11 +209,11 @@ driver` starts it, though `start = "manual"`. Named, a service is started and
 taken down whatever `start` and `stop` say, and `uninstall` asks nothing about
 the submodules.
 
-`--dry-run` lists what would be done without changing anything, and `--force`
-takes yes for every question. A question on a terminal is answered with the
-arrow keys, or by typing, and cancelled with Esc or Ctrl+C: with it the
-command, and nothing is done. Each help page lists only what its command
-takes:
+`--dry-run` lists what would be done without changing anything, and needs no
+root; `--force` takes yes for every question. A question on a terminal is
+answered with the arrow keys, or by typing, and cancelled with Esc or Ctrl+C:
+with it the command, and nothing is done. Each help page lists only what its
+command takes:
 
 | Option                      | Commands                                                                                         | What it does                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
@@ -235,12 +238,12 @@ status` only looks. What is left is each command's own: `--minimal` for
 - **`apply`** — Writes the unit files of the services named, or of the workspace, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. **Requires root.**
 - **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Of the services named, only they are stopped and applied, and nothing is removed. Only the units this file owns are touched. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. **Requires root.**
-- **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them. **Requires root.**
+- **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them, and with nothing to prune no password is asked for. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. **Require root.**
-- **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file.
-- **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. Reading the journal of the machine needs root or a group such as `systemd-journal`.
+- **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines, and asks for root where this user may not read the journal, as `logs` does. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file.
+- **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
-- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `-u`. See [Adding services interactively](#adding-services-interactively-rbm-add).
+- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `-u`, or only root may write the `rbm.toml`. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — Writes the ROS DDS variables into the startup files of the shells, manages the shell completion, and with `build` sets the defaults of `colcon build` for the user or for the machine. See [ROS DDS environment](#ros-dds-environment-rbm-set).
@@ -376,7 +379,7 @@ The flow:
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
 1. **Conflicts** — a name that is in the file already: overwrite it, overwrite it and the ones that follow, skip it, or skip it and the ones that follow.
-1. **Preview and write** — the services are listed with their commands, and written to `rbm.toml` on a yes. With `-u`, `rbm update` runs afterwards, which needs root: typed without `sudo`, the password is asked for before the first question, so that the wizard does not have to start over.
+1. **Preview and write** — the services are listed with their commands, and written to `rbm.toml` on a yes. With `-u`, `rbm update` runs afterwards, which needs root: typed without `sudo`, the password is asked for before the first question, so that the wizard does not have to start over. So it is for an `rbm.toml` that only root may write.
 
 A question of the wizard is cancelled with Esc or Ctrl+C, and with it the
 wizard: nothing is written, and rbm exits with `130`. A yes/no question that
@@ -499,7 +502,8 @@ sudo rbm set --global                   # /etc/profile and /etc/environment
 `~/.bashrc`, `~/.bash_profile` (or `.profile`), `~/.zshrc` and
 `~/.config/fish/config.fish`: those of the shells that are installed, or whose
 file is there already. `--global` writes `/etc/profile` and `/etc/environment`
-instead, as root.
+instead, as root. A startup file that only root may write is written as root
+too: the password is asked for before the first question.
 
 - **Existing assignments change in place.** An assignment a file already has is changed where it is, never duplicated.
 - **The rest goes into one block of rbm's**, at the end of the file, which `rbm set` finds again next time.
@@ -796,7 +800,8 @@ somebody edited by hand. Such a file is shown as a diff before it is replaced.
 A unit is only written, started or removed on what its `rbm.toml` says. Under
 `sudo`, a file counts only when root or the user who ran `sudo` owns it, so
 that nobody can put a service in a shared directory and wait for root to run
-it.
+it. Typed without `sudo`, the file is judged by the same rule, before the
+password is asked for.
 
 ### General safety
 
@@ -876,6 +881,12 @@ where nobody could answer, the command stops and says to rerun it with
 `sudo`. The password is asked for only once what needs no root is done, so a
 wrong name is told first. Either way the files are checked as under `sudo`:
 only those of root, or of the user who typed the command, are run.
+
+The same is asked for a config file, or a shell startup file, that only root
+may write, and for `logs` and `status --long` where this user may not read the
+journal of the machine; joining the group `systemd-journal` spares that. A
+`--dry-run` changes nothing, so it needs no root, and neither does `prune`
+with nothing to prune.
 
 ### Can the services run on macOS?
 

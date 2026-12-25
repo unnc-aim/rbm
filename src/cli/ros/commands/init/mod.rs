@@ -47,6 +47,8 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
             ),
         )?;
     }
+    // The same goes for a directory, or a file, that only root may write.
+    super::require_writable(options, shell, &target)?;
 
     let content = template(
         Distro::pick(
@@ -356,7 +358,7 @@ fn with_notes(machine: &Machine) -> String {
 #   --dry-run           list what would be done without changing anything
 #   --force             take yes for every question
 # The commands with sudo need root. Typed without it in a terminal, they ask
-# for the password themselves and go on.
+# for the password themselves and go on; `--dry-run` needs no root.
 
 # Directories below this one that have an rbm.toml of their own, at any depth:
 # the commands run here cover them too.

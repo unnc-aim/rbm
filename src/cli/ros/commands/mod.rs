@@ -26,7 +26,7 @@ use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::{self, DEFAULT_UNIT_DIR, FILE_NAME, Family, SYSTEM_FILE, Workspace};
 use crate::cli::ros::deploy::Session;
-use crate::cli::ros::deploy::systemd::Systemd;
+use crate::cli::ros::deploy::systemd::{self, Systemd};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::{DIVIDER, Shell};
 
@@ -205,8 +205,12 @@ fn session<'a>(shell: &'a Shell, options: &Options) -> Session<'a> {
     }
 }
 
-/// Changing system services is root's business.
-fn require_root(shell: &Shell, action: &str) -> CliResult<()> {
+/// Changing system services is root's business. A dry run changes nothing,
+/// and is anyone's.
+fn require_root(options: &Options, shell: &Shell, action: &str) -> CliResult<()> {
+    if options.dry_run {
+        return Ok(());
+    }
     // A stand-in for systemctl means a test, which runs as whoever starts it.
     if is_root() || std::env::var_os("RBM_SYSTEMCTL").is_some_and(|value| !value.is_empty()) {
         shell.verbose_status("Running", format!("as root for `{action}`"));
@@ -224,6 +228,67 @@ fn require_root(shell: &Shell, action: &str) -> CliResult<()> {
     root::require(shell, refused)
 }
 
+/// The journal of the services is root's, or a group's. Where this user may
+/// not read it, root is asked for as by [`require_root`]; where there is no
+/// journal, there is nothing for root to read either.
+fn require_journal(shell: &Shell, action: &str) -> CliResult<()> {
+    // A stand-in for journalctl means a test, which runs as whoever starts it.
+    if is_root() || std::env::var_os("RBM_JOURNALCTL").is_some_and(|value| !value.is_empty()) {
+        return Ok(());
+    }
+    // Where there is no journalctl, that is said when it is run.
+    if systemd::system_journal_readable() != Some(false) || root::find("journalctl").is_none() {
+        return Ok(());
+    }
+    root::require(
+        shell,
+        CliError::with_help(
+            format!("`rbm {action}` reads the journal of the machine, which needs root"),
+            "rerun it with sudo, or join the group `systemd-journal`".to_string(),
+        ),
+    )
+}
+
+/// A file rbm writes is the business of whoever may write it. Where that is
+/// root alone, root is asked for as by [`require_root`], before the first
+/// question: the command starts over as root.
+fn require_writable(options: &Options, shell: &Shell, path: &Path) -> CliResult<()> {
+    if options.dry_run || is_root() || writable(path) {
+        return Ok(());
+    }
+    root::require(
+        shell,
+        CliError::with_help(
+            format!("writing {} needs root", path.display()),
+            "rerun it with sudo".to_string(),
+        ),
+    )
+}
+
+/// Whether this user may write `path`: the file itself, or the nearest
+/// directory there is while there is none.
+fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut target = path;
+    while !target.exists() {
+        match target.parent() {
+            Some(parent) => target = parent,
+            None => return false,
+        }
+    }
+    let Ok(path) = std::ffi::CString::new(target.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mode = if target.is_dir() {
+        libc::W_OK | libc::X_OK
+    } else {
+        libc::W_OK
+    };
+    // SAFETY: access reads the path up to its end, and changes nothing.
+    unsafe { libc::access(path.as_ptr(), mode) == 0 }
+}
+
 /// A command that changes what systemd runs: root, and files that may be
 /// run as root. What needs no root comes first, so that a wrong file or a
 /// wrong name is told without a password being asked for; `plan` is made once
@@ -239,10 +304,12 @@ fn changing<T>(
 ) -> CliResult<()> {
     let family = locate(options, shell)?;
     let plan = plan(&family)?;
-    require_root(shell, action)?;
+    // A file root would not run is told before the password, by the rule of
+    // root, which holds without it as well.
     for workspace in &family.tree {
         config::trusted(&workspace.path)?;
     }
+    require_root(options, shell, action)?;
     let mut session = session(shell, options);
     session.chosen = !requested.is_empty();
     operation(&session, &family, plan)

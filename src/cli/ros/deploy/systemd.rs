@@ -284,6 +284,60 @@ fn empty_output() -> Output {
     }
 }
 
+/// Where journald keeps the journal of the machine: under either, a directory
+/// per machine id with the files in it.
+const JOURNAL_ROOTS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
+
+/// Whether this user may read the journal of the machine, which is where the
+/// services write. `Some(false)` where there is one and this user may not, as
+/// journald lets the group `systemd-journal` read it and root; `None` where
+/// there is none, as in a container: nothing for root to read either.
+pub fn system_journal_readable() -> Option<bool> {
+    let roots = JOURNAL_ROOTS.map(Path::new);
+    journal_readable(&roots)
+}
+
+/// As [`system_journal_readable`], for the journals under `roots`: readable
+/// when a file of the system's can be opened, the way `journalctl` opens the
+/// files it may.
+fn journal_readable(roots: &[&Path]) -> Option<bool> {
+    let mut found = false;
+    for root in roots {
+        let Ok(machines) = std::fs::read_dir(root) else {
+            // A directory there that may not be looked into holds one.
+            found |= std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir());
+            continue;
+        };
+        for machine in machines.flatten() {
+            let Ok(files) = std::fs::read_dir(machine.path()) else {
+                found = true;
+                continue;
+            };
+            for file in files.flatten() {
+                if !is_system_journal(&file.path()) {
+                    continue;
+                }
+                found = true;
+                if std::fs::File::open(file.path()).is_ok() {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    found.then_some(false)
+}
+
+/// Whether `path` is a journal file of the system's, `system.journal` or one
+/// archived as `system@….journal`, and not a user's own.
+fn is_system_journal(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.starts_with("system")
+                && (name.ends_with(".journal") || name.ends_with(".journal~"))
+        })
+}
+
 /// A command with its arguments, quoted the way it could be typed again.
 pub fn command_line(program: &Path, arguments: &[&str]) -> String {
     let mut line = program.display().to_string();
@@ -362,5 +416,49 @@ mod tests {
             "journalctl --unit a --lines 200",
             command_line(Path::new("journalctl"), &["--unit", "a", "--lines", "200"])
         );
+    }
+
+    #[test]
+    fn the_journal_of_the_system_is_readable_when_one_of_its_files_can_be_opened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let roots = [temp.path(), elsewhere.as_path()];
+        let machine = temp.path().join("0123456789abcdef0123456789abcdef");
+
+        // No journal at all: nothing for root to read either.
+        assert_eq!(None, journal_readable(&roots));
+        std::fs::create_dir(&machine).unwrap();
+        assert_eq!(None, journal_readable(&roots), "a directory alone");
+
+        // A user's own journal is not the system's.
+        std::fs::write(machine.join("user-1000.journal"), "").unwrap();
+        assert_eq!(None, journal_readable(&roots));
+
+        let system = machine.join("system.journal");
+        std::fs::write(&system, "").unwrap();
+        assert_eq!(Some(true), journal_readable(&roots));
+
+        if uzers::get_effective_uid() != 0 {
+            std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(
+                Some(false),
+                journal_readable(&roots),
+                "there, and not to be read"
+            );
+
+            // An archived one counts, and a directory that may not be looked
+            // into holds one.
+            std::fs::remove_file(&system).unwrap();
+            let archived = machine.join("system@1-2.journal~");
+            std::fs::write(&archived, "").unwrap();
+            assert_eq!(Some(true), journal_readable(&roots));
+            std::fs::remove_file(&archived).unwrap();
+            std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(Some(false), journal_readable(&roots));
+            std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }

@@ -104,7 +104,7 @@ fn group(
         shell.note(format!("nothing to {verb}"));
         return Ok(());
     }
-    require_root(shell, verb)?;
+    require_root(options, shell, verb)?;
     shell.status(doing, deploy::join(&units));
     act(&session(shell, options).systemd, &units)
 }

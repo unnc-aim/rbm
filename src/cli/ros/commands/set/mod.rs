@@ -273,7 +273,8 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
             }
         }
     }
-    // Before the first question: the answer would be asked for again as root.
+    // Before the first question: the answer would be asked for again as root,
+    // whether for /etc or for a startup file that only root may write.
     if options.global && !options.dry_run {
         root::require(
             shell,
@@ -282,6 +283,10 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
                 "rerun it with sudo",
             ),
         )?;
+    }
+    let files = files(options)?;
+    for (path, _) in &files {
+        super::require_writable(options, shell, path)?;
     }
     if !confirmed.is_empty() {
         let header = if nothing {
@@ -302,7 +307,7 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
 
     let account = current_account().ok();
     let mut changed = 0;
-    for (path, syntax) in files(options)? {
+    for (path, syntax) in files {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let (fresh, changes) = updated(&text, &assignments, syntax);
         if changes.is_empty() {

@@ -107,13 +107,15 @@ pub fn run(
     shell: &Shell,
 ) -> CliResult<()> {
     // The wizard ends in `rbm update`, which is root's business: settled before
-    // the first question, since it would have to start over as root.
+    // the first question, since it would have to start over as root. So is a
+    // file that only root may write, as the services go into it.
     if update {
-        super::require_root(shell, "add -u")?;
+        super::require_root(options, shell, "add -u")?;
     }
     let family = super::locate(options, shell)?;
     let workspace = family.own;
     let path = workspace.path.clone();
+    super::require_writable(options, shell, &path)?;
     let original = std::fs::read_to_string(&path).map_err(|error| {
         anyhow::Error::new(error).context(format!("could not read {}", path.display()))
     })?;

@@ -6,7 +6,8 @@
   "explorer.fileNesting.patterns": {
     "mod.rs": "tests.rs"
   },
-  // `brdge`, `brige` and `vison` are misspelled on purpose in tests, as input.
+  // `brdge`, `brige` and `vison` are misspelled on purpose in tests, and
+  // `stopp` in the migration guide, as input.
   "cSpell.words": [
     "adduser",
     "anstyle",
@@ -88,6 +89,7 @@
     "rospack",
     "rosrun",
     "rsplit",
+    "ruamel",
     "runuser",
     "rustc",
     "RUSTDOCFLAGS",
@@ -99,6 +101,7 @@
     "shopt",
     "silverblue",
     "soem",
+    "stopp",
     "stty",
     "superproject",
     "swatinem",

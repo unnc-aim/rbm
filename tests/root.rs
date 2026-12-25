@@ -6,12 +6,14 @@
 //! `systemctl`, as root would have the real one. Without any of these, without
 //! systemd, or where `sudo` was used already, the command is refused as
 //! before. What needs no root comes first, so that a wrong name is told
-//! without a password being asked for.
+//! without a password being asked for; a dry run needs no root at all, and
+//! neither does `prune` with nothing to prune. A file only root may write is
+//! asked for the same way, before the first question.
 
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 /// What stands in for `sudo`: it writes down what it was asked, then runs the
@@ -23,19 +25,36 @@ shift
 SUDO_USER=ros RBM_SYSTEMCTL="$FAKE_SYSTEMCTL" exec "$@"
 "#;
 
-const TALKER: &str =
-    "[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo_nodes_cpp talker\"\n";
+/// What stands in for `journalctl`: what it prints, and the status it exits
+/// with, which `rbm logs` passes on.
+const JOURNALCTL: &str = "#!/bin/sh\necho from the journal\nexit 3\n";
 
 const NEEDS_ROOT: &str = "`rbm install` changes system services, which needs root";
 
-/// A machine for the tests: a workspace with one service, and beside it a
-/// directory with the stand-ins for `sudo` and `systemctl`.
+fn is_root() -> bool {
+    uzers::get_effective_uid() == 0
+}
+
+/// The config of a workspace with the service `talker`, whose units go to
+/// `units`: a run as root writes them there.
+fn talker(units: &Path) -> String {
+    format!(
+        "[systemd]\nunit_dir = \"{}\"\n\n[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo_nodes_cpp talker\"\n",
+        units.display()
+    )
+}
+
+/// A machine for the tests: a workspace with one service, its directory of
+/// units, and beside it a directory with the stand-ins for `sudo` and
+/// `systemctl`.
 struct Machine {
     /// Keeps the files of the machine in place.
     _temp: tempfile::TempDir,
     workspace: PathBuf,
     /// The config of the workspace.
     config: PathBuf,
+    /// Where the units of the workspace go.
+    units: PathBuf,
     bin: PathBuf,
     /// With `script` alone on it: the `PATH` of a machine without systemd.
     tools: PathBuf,
@@ -46,17 +65,24 @@ struct Machine {
 }
 
 impl Machine {
-    /// A machine with the service `talker`.
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
         let config = workspace.join("rbm.toml");
-        std::fs::write(&config, TALKER).unwrap();
+        let units = temp.path().join("units");
+        std::fs::create_dir_all(&units).unwrap();
+        std::fs::write(&config, talker(&units)).unwrap();
         let bin = temp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("sudo"), SUDO).unwrap();
         std::fs::set_permissions(bin.join("sudo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("journalctl"), JOURNALCTL).unwrap();
+        std::fs::set_permissions(
+            bin.join("journalctl"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         support::fake_systemctl(temp.path(), &temp.path().join("systemctl.log"));
         let tools = temp.path().join("tools");
         std::fs::create_dir_all(&tools).unwrap();
@@ -71,6 +97,7 @@ impl Machine {
             _temp: temp,
             workspace,
             config,
+            units,
             bin,
             tools,
             systemctl,
@@ -83,9 +110,14 @@ impl Machine {
         self.config.to_str().unwrap()
     }
 
-    /// A dry run of `install` on the workspace, each word as it was typed.
-    fn command(&self) -> [&str; 4] {
-        ["--config", self.config(), "install", "--dry-run"]
+    /// `install` on the workspace, each word as it was typed.
+    fn command(&self) -> [&str; 3] {
+        ["--config", self.config(), "install"]
+    }
+
+    /// The unit file of `talker`, once written.
+    fn unit(&self) -> PathBuf {
+        self.units.join("talker.service")
     }
 
     /// The `PATH` of this test with the stand-ins in front of it.
@@ -110,41 +142,48 @@ impl Machine {
     }
 
     /// What the terminal showed when `arguments` ran there: a terminal that
-    /// controls the command, where `sudo` asks for the password itself.
-    fn on_a_terminal(&self, path: &str, sudo_user: Option<&str>, arguments: &[&str]) -> String {
+    /// controls the command, where `sudo` asks for the password itself. Once
+    /// `wait_for` has come up, `keys` are pressed.
+    fn on_a_terminal(
+        &self,
+        directory: &Path,
+        arguments: &[&str],
+        wait_for: Option<&str>,
+        keys: &[u8],
+    ) -> String {
         support::on_a_terminal(
-            &self.workspace,
-            &self.environment(path, sudo_user),
+            directory,
+            &self.environment(&self.path(), None),
             arguments,
-            None,
-            &[],
+            wait_for,
+            keys,
         )
     }
 
     /// What the terminal showed when `arguments` ran under a pseudo-terminal
     /// that controls nothing, as a tool gives a command: there `sudo` has no
     /// `/dev/tty` to ask on.
-    fn on_a_pty(&self, path: &str, arguments: &[&str]) -> String {
+    fn on_a_pty(&self, arguments: &[&str]) -> String {
         support::on_a_pty_without_a_terminal(
             &self.workspace,
-            &self.environment(path, None),
+            &self.environment(&self.path(), None),
             arguments,
         )
     }
 
-    /// What a run from a script printed, with no terminal at all, with
-    /// `variables` added to its environment.
+    /// What a run from a script printed, with no terminal at all, from
+    /// `directory`, with `variables` added to its environment.
     fn without_a_terminal(
         &self,
-        path: &str,
+        directory: &Path,
         variables: &[(&str, &str)],
         arguments: &[&str],
     ) -> Output {
         support::program()
-            .envs(self.environment(path, None))
+            .envs(self.environment(&self.path(), None))
             .envs(variables.iter().copied())
             .args(arguments)
-            .current_dir(&self.workspace)
+            .current_dir(directory)
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -194,18 +233,39 @@ fn text(output: &Output) -> String {
     format!("{}{}", support::stdout(output), support::stderr(output))
 }
 
+/// The unit files of rbm's under `/etc/systemd/system` whose `rbm.toml` is
+/// gone: what a `prune` of the test would take down as well, as whoever runs
+/// it.
+fn orphans_on_this_machine() -> usize {
+    let Ok(entries) = std::fs::read_dir("/etc/systemd/system") else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| {
+            text.lines()
+                .next()
+                .and_then(|line| line.strip_prefix("# Managed by rbm from "))
+                .map(str::to_string)
+        })
+        .filter(|origin| !Path::new(origin).is_file())
+        .count()
+}
+
 #[test]
 fn from_a_terminal_the_command_runs_again_through_sudo() {
     let machine = Machine::new();
-    let shown = machine.on_a_terminal(&machine.path(), None, &machine.command());
+    let shown = machine.on_a_terminal(&machine.workspace, &machine.command(), None, &[]);
     assert!(
         shown.contains(&format!(
             "note: {NEEDS_ROOT}: running it again through sudo"
         )),
         "{shown}"
     );
+    // Run as root would have: the unit file is in place.
     assert!(
-        shown.contains("Planned") && shown.contains("talker.service"),
+        shown.contains("Writing") && machine.unit().is_file(),
         "{shown}"
     );
     // `sudo` asks on the terminal by itself.
@@ -219,12 +279,9 @@ fn from_a_terminal_the_command_runs_again_through_sudo() {
 #[test]
 fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
     let machine = Machine::new();
-    let shown = machine.on_a_pty(&machine.path(), &machine.command());
+    let shown = machine.on_a_pty(&machine.command());
     assert!(shown.contains("running it again through sudo"), "{shown}");
-    assert!(
-        shown.contains("Planned") && shown.contains("talker.service"),
-        "{shown}"
-    );
+    assert!(machine.unit().is_file(), "{shown}");
     assert_eq!(
         ["--stdin"].map(String::from).to_vec(),
         machine.sudo_options()
@@ -239,17 +296,12 @@ fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
 fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
     let machine = Machine::new();
     let output = machine.without_a_terminal(
-        &machine.path(),
+        &machine.workspace,
         &[("SUDO_ASKPASS", "/bin/true")],
         &machine.command(),
     );
     assert_eq!(Some(0), output.status.code(), "{}", text(&output));
-    let text = text(&output);
-    assert!(text.contains("running it again through sudo"), "{text}");
-    assert!(
-        text.contains("Planned") && text.contains("talker.service"),
-        "{text}"
-    );
+    assert!(machine.unit().is_file(), "{}", text(&output));
     assert_eq!(
         ["--askpass"].map(String::from).to_vec(),
         machine.sudo_options()
@@ -263,7 +315,7 @@ fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
 #[test]
 fn without_a_terminal_it_is_refused() {
     let machine = Machine::new();
-    let output = machine.without_a_terminal(&machine.path(), &[], &machine.command());
+    let output = machine.without_a_terminal(&machine.workspace, &[], &machine.command());
     assert_eq!(Some(101), output.status.code());
     let stderr = support::stderr(&output);
     assert!(
@@ -271,12 +323,19 @@ fn without_a_terminal_it_is_refused() {
         "{stderr}"
     );
     assert!(!machine.sudo_was_asked());
+    assert!(!machine.unit().exists());
 }
 
 #[test]
 fn where_sudo_was_used_already_it_is_refused() {
     let machine = Machine::new();
-    let shown = machine.on_a_terminal(&machine.path(), Some("ros"), &machine.command());
+    let shown = support::on_a_terminal(
+        &machine.workspace,
+        &machine.environment(&machine.path(), Some("ros")),
+        &machine.command(),
+        None,
+        &[],
+    );
     assert!(shown.contains(&format!("error: {NEEDS_ROOT}")), "{shown}");
     assert!(!machine.sudo_was_asked());
 }
@@ -286,7 +345,13 @@ fn where_there_is_no_systemd_no_password_is_asked() {
     let machine = Machine::new();
     // The `PATH` has `sudo`, and no `systemctl`.
     let path = format!("{}:{}", machine.bin.display(), machine.tools.display());
-    let shown = machine.on_a_terminal(&path, None, &machine.command());
+    let shown = support::on_a_terminal(
+        &machine.workspace,
+        &machine.environment(&path, None),
+        &machine.command(),
+        None,
+        &[],
+    );
     assert!(shown.contains(&format!("error: {NEEDS_ROOT}")), "{shown}");
     assert!(!machine.sudo_was_asked());
 }
@@ -294,13 +359,9 @@ fn where_there_is_no_systemd_no_password_is_asked() {
 #[test]
 fn a_wrong_name_is_told_without_a_password_being_asked_for() {
     let machine = Machine::new();
-    for (verb, flags) in [
-        ("install", ["--dry-run"].as_slice()),
-        ("stop", [].as_slice()),
-    ] {
-        let mut words = vec!["--config", machine.config(), verb, "drivr"];
-        words.extend(flags);
-        let shown = machine.on_a_terminal(&machine.path(), None, &words);
+    for verb in ["install", "stop"] {
+        let words = ["--config", machine.config(), verb, "drivr"];
+        let shown = machine.on_a_terminal(&machine.workspace, &words, None, &[]);
         assert!(
             shown.contains("error: there is no service 'drivr'"),
             "{shown}"
@@ -309,6 +370,209 @@ fn a_wrong_name_is_told_without_a_password_being_asked_for() {
         assert!(!shown.contains("needs root"), "{shown}");
         assert!(!machine.sudo_was_asked());
     }
+}
+
+#[test]
+fn a_dry_run_needs_no_root() {
+    let machine = Machine::new();
+    let plan = ["--config", machine.config(), "install", "--dry-run"];
+
+    // On a terminal, and from a script: the plan, and no password.
+    let shown = machine.on_a_terminal(&machine.workspace, &plan, None, &[]);
+    assert!(shown.contains("Planned write talker.service"), "{shown}");
+    assert!(!shown.contains("running it again through sudo"), "{shown}");
+    let output = machine.without_a_terminal(&machine.workspace, &[], &plan);
+    assert_eq!(Some(0), output.status.code(), "{}", text(&output));
+    assert!(text(&output).contains("Planned write talker.service"));
+    assert!(!machine.sudo_was_asked());
+    assert!(!machine.unit().exists());
+
+    // The same for the commands on running services.
+    for verb in ["start", "stop", "restart", "enable", "disable", "prune"] {
+        let output = machine.without_a_terminal(
+            &machine.workspace,
+            &[],
+            &["--config", machine.config(), verb, "--dry-run"],
+        );
+        assert_eq!(Some(0), output.status.code(), "{verb}: {}", text(&output));
+        assert!(!machine.sudo_was_asked(), "{verb}");
+    }
+    // Where there is no systemd, a dry run still has its plan to show.
+    let path = format!("{}:{}", machine.bin.display(), machine.tools.display());
+    let output = support::program()
+        .envs(machine.environment(&path, None))
+        .args(plan)
+        .current_dir(&machine.workspace)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(Some(0), output.status.code(), "{}", text(&output));
+    assert!(text(&output).contains("Planned write talker.service"));
+}
+
+#[test]
+fn prune_asks_for_root_only_once_something_is_found_to_prune() {
+    if orphans_on_this_machine() > 0 {
+        // What is someone's on this machine would be in the plan as well.
+        return;
+    }
+    let machine = Machine::new();
+    let plan = ["--config", machine.config(), "prune"];
+
+    // Nothing to prune: said, and no password.
+    let shown = machine.on_a_terminal(&machine.workspace, &plan, None, &[]);
+    assert!(shown.contains("nothing to prune"), "{shown}");
+    assert!(!machine.sudo_was_asked(), "{shown}");
+
+    // A unit whose `rbm.toml` is gone: the password comes first, then the
+    // list and the question, which is answered with no.
+    std::fs::write(
+        machine.units.join("ghost.service"),
+        "# Managed by rbm from /gone/robot/rbm.toml\n[Unit]\nDescription=g\n",
+    )
+    .unwrap();
+    let shown = machine.on_a_terminal(
+        &machine.workspace,
+        &plan,
+        Some("Stop, disable and remove them?"),
+        b"no\r",
+    );
+    assert!(shown.contains("running it again through sudo"), "{shown}");
+    assert!(shown.contains("ghost.service"), "{shown}");
+    assert!(shown.contains("nothing was pruned"), "{shown}");
+    assert!(machine.units.join("ghost.service").is_file(), "{shown}");
+    assert_eq!(
+        plan.map(String::from).to_vec(),
+        machine.what_sudo_was_asked()
+    );
+}
+
+#[test]
+fn a_file_that_only_root_may_write_is_written_as_root() {
+    if is_root() {
+        // Root may write anywhere, and asks nobody.
+        return;
+    }
+    let machine = Machine::new();
+    let locked = machine._temp.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let file = locked.join("rbm.toml");
+    let locked_mode = || std::fs::Permissions::from_mode(0o555);
+    let open_mode = || std::fs::Permissions::from_mode(0o755);
+
+    // A dry run plans it as anyone.
+    let planned = machine.without_a_terminal(&locked, &[], &["init", "--dry-run"]);
+    // From a script, where nobody could answer, it is refused.
+    let refused = machine.without_a_terminal(&locked, &[], &["init"]);
+    std::fs::set_permissions(&locked, open_mode()).unwrap();
+    assert_eq!(Some(0), planned.status.code(), "{}", text(&planned));
+    assert!(
+        text(&planned).contains("Planned write"),
+        "{}",
+        text(&planned)
+    );
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains(&format!("error: writing {} needs root", file.display()))
+            && text(&refused).contains("rerun it with sudo"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!machine.sudo_was_asked());
+
+    // On a terminal, before the first question: the stand-in for `sudo` runs
+    // the command again as whoever runs the test, which is refused in turn.
+    std::fs::set_permissions(&locked, locked_mode()).unwrap();
+    let shown = machine.on_a_terminal(&locked, &["init"], None, &[]);
+    std::fs::set_permissions(&locked, open_mode()).unwrap();
+    assert!(
+        shown.contains(&format!(
+            "note: writing {} needs root: running it again through sudo",
+            file.display()
+        )),
+        "{shown}"
+    );
+    assert_eq!(
+        ["init"].map(String::from).to_vec(),
+        machine.what_sudo_was_asked()
+    );
+}
+
+#[test]
+fn add_and_submodule_remove_on_a_file_only_root_may_write_ask_first() {
+    if is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    std::fs::write(
+        &machine.config,
+        format!("submodules = [\"sub\"]\n{}", talker(&machine.units)),
+    )
+    .unwrap();
+    let read_only = || std::fs::Permissions::from_mode(0o444);
+    let command = ["--config", machine.config(), "submodule", "remove", "sub"];
+
+    // From a script: refused, before the question about it.
+    std::fs::set_permissions(&machine.config, read_only()).unwrap();
+    let refused = machine.without_a_terminal(&machine.workspace, &[], &command);
+    std::fs::set_permissions(&machine.config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    let shown = text(&refused);
+    assert!(
+        shown.contains(&format!(
+            "error: writing {} needs root",
+            machine.config.display()
+        )) && !shown.contains("Unregister sub?"),
+        "{shown}"
+    );
+    assert!(!machine.sudo_was_asked());
+
+    // On a terminal, `sudo` is asked with the same words.
+    std::fs::set_permissions(&machine.config, read_only()).unwrap();
+    let shown = machine.on_a_terminal(&machine.workspace, &command, None, &[]);
+    std::fs::set_permissions(&machine.config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(shown.contains("running it again through sudo"), "{shown}");
+    assert_eq!(
+        command.map(String::from).to_vec(),
+        machine.what_sudo_was_asked()
+    );
+
+    // The wizard of `add` as well, before anything is discovered.
+    let _ = std::fs::remove_file(&machine.asked);
+    std::fs::set_permissions(&machine.config, read_only()).unwrap();
+    let refused = machine.without_a_terminal(
+        &machine.workspace,
+        &[],
+        &["--config", machine.config(), "add", "--all-packages"],
+    );
+    std::fs::set_permissions(&machine.config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("needs root") && !text(&refused).contains("Discovering"),
+        "{}",
+        text(&refused)
+    );
+    assert!(!machine.sudo_was_asked());
+}
+
+#[test]
+fn logs_reads_the_journal_as_whoever_runs_it() {
+    let machine = Machine::new();
+    // With a stand-in for `journalctl` the call is made as whoever runs it,
+    // whatever the journal of this machine allows, and its status is passed
+    // on: no root is asked for.
+    let read = machine.without_a_terminal(
+        &machine.workspace,
+        &[(
+            "RBM_JOURNALCTL",
+            machine.bin.join("journalctl").to_str().unwrap(),
+        )],
+        &["--config", machine.config(), "logs", "--recent"],
+    );
+    assert_eq!(Some(3), read.status.code(), "{}", text(&read));
+    assert!(support::stdout(&read).contains("from the journal"));
+    assert!(!machine.sudo_was_asked());
 }
 
 #[test]
