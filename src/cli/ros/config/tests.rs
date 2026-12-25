@@ -193,7 +193,8 @@ fn a_broken_file_says_where_it_is_broken() {
         "unknown variant `hand`, expected `auto` or `manual`",
         error.message
     );
-    assert_eq!(text.find("hand"), error.offset);
+    assert_eq!(text.find("\"hand\""), error.offset);
+    assert_eq!("\"hand\"".len(), error.length);
 
     // Read through `Workspace::open`, the error points at the line.
     let root = TempDir::new().unwrap();
@@ -203,15 +204,44 @@ fn a_broken_file_says_where_it_is_broken() {
     assert!(
         error
             .message()
-            .ends_with(":4:10: unknown variant `hand`, expected `auto` or `manual`"),
+            .ends_with(":4:9: unknown variant `hand`, expected `auto` or `manual`"),
         "{}",
         error.message()
     );
     assert!(
-        error.detail_text().unwrap().contains("^"),
+        error.detail_text().unwrap().contains("^^^^^^"),
         "{:?}",
         error.detail_text()
     );
+}
+
+#[test]
+fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
+    // A file of the earlier tool, whose first line names the key in a comment.
+    let text = "# Services as systemd units, turned from ros2_services.yaml.\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "unknown field `service`, expected one of `submodules`, `systemd`, `default`, `services`",
+        error.message
+    );
+    assert_eq!(text.rfind("service"), error.offset);
+    assert_eq!("service".len(), error.length);
+
+    // The same for a key of a service, named in the comments above it.
+    let text =
+        "# setup: scripts to source\n[[services]]\nname = \"a\"\ncommand = \"a\"\nsetup = []\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert!(error.message.starts_with("unknown field `setup`"));
+    assert_eq!(text.rfind("setup"), error.offset);
+}
+
+#[test]
+fn a_service_that_lacks_a_field_is_pointed_at_by_its_header() {
+    let text = "# name and command are needed\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[services]]\ncommand = \"b\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!("missing field `name`", error.message);
+    assert_eq!(text.rfind("[[services]]"), error.offset);
+    assert_eq!("[[services]]".len(), error.length);
 }
 
 #[test]

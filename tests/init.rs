@@ -344,9 +344,34 @@ fn a_config_that_is_broken_says_where() {
     assert_eq!(Some(101), output.status.code());
     let text = stderr(&output);
     assert!(
-        text.contains("rbm.toml:4:10: unknown variant `hand`, expected `auto` or `manual`",),
+        text.contains("rbm.toml:4:9: unknown variant `hand`, expected `auto` or `manual`",),
         "{text}"
     );
     assert!(text.contains("4 | start = \"hand\""), "{text}");
-    assert!(text.contains("^"), "{text}");
+    assert!(text.contains("^^^^^^"), "{text}");
+}
+
+#[test]
+fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
+    let root = fresh();
+    std::fs::write(
+        root.path().join("rbm.toml"),
+        "# Services as systemd units, turned from ros2_services.yaml.\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n\n\
+         [[service]]\nname = \"b\"\ncommand = \"b\"\n",
+    )
+    .unwrap();
+    let output = rbm()
+        .args(["list"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("rbm.toml:7:3: unknown field `service`"),
+        "{text}"
+    );
+    assert!(text.contains("7 | [[service]]"), "{text}");
+    assert!(text.contains("  |   ^^^^^^^"), "{text}");
 }

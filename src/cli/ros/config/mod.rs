@@ -273,11 +273,12 @@ impl Workspace {
     }
 
     pub fn parse(directory: &Path, path: &Path, text: &str) -> Result<Workspace, ConfigError> {
-        let document: toml_edit::DocumentMut = text
-            .parse()
-            .map_err(|error: toml_edit::TomlError| refused(text, error.message(), error.span()))?;
+        // With the place of every key and value, so that an error of the reader
+        // points at the one it stops at.
+        let document = toml_edit::Document::parse(text.to_owned())
+            .map_err(|error: toml_edit::TomlError| refused(error.message(), error.span()))?;
         let file: File = toml_edit::de::from_document::<File>(document)
-            .map_err(|error: toml_edit::de::Error| refused(text, error.message(), error.span()))?;
+            .map_err(|error: toml_edit::de::Error| refused(error.message(), error.span()))?;
         let mut workspace = Workspace {
             directory: directory.to_path_buf(),
             path: path.to_path_buf(),
@@ -913,30 +914,15 @@ fn parent_on_the_same_filesystem(directory: &Path) -> Option<&Path> {
     (device(directory).is_none_or(|current| device(parent) == Some(current))).then_some(parent)
 }
 
-/// An error of the parser, with the place in `text` it is about. An error
-/// about a value says which one even when it does not say where, so the first
-/// word in quotes is looked for.
-fn refused(text: &str, message: &str, span: Option<std::ops::Range<usize>>) -> ConfigError {
-    let message = first_line(message);
-    let offset = span
-        .as_ref()
-        .map(|span| span.start)
-        .or_else(|| message.split('`').nth(1).and_then(|word| text.find(word)));
+/// An error of the parser or of the reader, with the place in the file it is
+/// about: the key or the value it stops at, the header of a service that lacks
+/// a field.
+fn refused(message: &str, span: Option<std::ops::Range<usize>>) -> ConfigError {
     ConfigError {
-        message,
-        length: offset.map_or(0, |offset| {
-            span.map_or_else(|| word_length(text, offset), |span| span.end - span.start)
-        }),
-        offset,
+        message: first_line(message),
+        offset: span.as_ref().map(|span| span.start),
+        length: span.as_ref().map_or(0, |span| span.end - span.start),
     }
-}
-
-/// The length of the quoted word found at `offset`.
-fn word_length(text: &str, offset: usize) -> usize {
-    text[offset..]
-        .chars()
-        .take_while(|character| !matches!(character, '"' | '\'' | ' ' | '=' | '\n'))
-        .count()
 }
 
 fn first_line(message: &str) -> String {
