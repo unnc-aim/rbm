@@ -8,7 +8,8 @@
 //! ROS above all. A source script that is not there, as in a workspace that was
 //! never built, is looked past. Offered are the packages with something to
 //! run, a launch file or an executable. For each package the person at the
-//! terminal says how to run it, with what arguments, and under what name; the
+//! terminal says how to run it, with what arguments, and under what name, or
+//! lets the service take every default, from that one on if they say so; the
 //! result is appended to the file, around whatever comments and services are
 //! already there.
 
@@ -133,139 +134,179 @@ pub fn run(
     let scripts = &found.present;
 
     let targets = targets(shell, &workspace, &found, target, all_packages, external)?;
-    let mut planned = Vec::new();
+    let mut planned: Vec<Planned> = Vec::new();
     // What to do about a name that is taken: the first answer holds.
     let mut taken: Option<bool> = None;
-    for package in &targets {
-        let Some(way) = how_to_run(shell, scripts, package)? else {
-            continue;
-        };
-        let (command, default_name, default_description) = match &way {
-            Way::Launch(file) => {
-                let arguments = match introspect::launch_arguments(scripts, package, file) {
-                    Ok(arguments) => arguments,
-                    Err(error) => {
-                        shell.warning(format!(
-                            "could not read the arguments of {file}, skipping {}: {}",
-                            package.name, error.message
-                        ));
-                        continue;
-                    }
-                };
-                let mut tokens = launch_command(package, file);
-                for argument in &arguments {
-                    let value = prompt::or_cancel(prompt::text(
-                        shell,
-                        &argument.label(),
-                        argument.default.as_deref(),
-                        argument.required(),
-                    ))?;
-                    // One with an empty default is passed when left empty: it
-                    // is how a launch file is told to leave something out.
-                    if !value.is_empty() || argument.default.as_deref() == Some("") {
-                        tokens.push(format!("{}:={value}", argument.name));
-                    }
-                }
-                (
-                    join(&tokens),
-                    hyphenate(&package.name),
-                    package.name.clone(),
-                )
-            }
-            Way::Run(executable) => {
-                let mut tokens = match package.generation {
-                    // ROS 1 takes no parameters on the command line of a node.
-                    Generation::Ros1 => vec![
-                        "rosrun".to_string(),
-                        package.name.clone(),
-                        executable.clone(),
-                    ],
-                    Generation::Ros2 => vec![
-                        "ros2".to_string(),
-                        "run".to_string(),
-                        package.name.clone(),
-                        executable.clone(),
-                    ],
-                };
-                if package.generation == Generation::Ros2 {
-                    let parameters = parameters(shell)?;
-                    let config = config_file(shell, package)?;
-                    if !parameters.is_empty() || config.is_some() {
-                        tokens.push("--ros-args".to_string());
-                        for parameter in &parameters {
-                            tokens.push("-p".to_string());
-                            tokens.push(parameter.clone());
-                        }
-                        if let Some(config) = config {
-                            tokens.push("--params-file".to_string());
-                            tokens.push(config);
-                        }
-                    }
-                }
-                (
-                    join(&tokens),
-                    hyphenate(&format!("{}-{executable}", package.name)),
-                    format!("{} ({executable})", package.name),
-                )
-            }
-        };
-        let name = unit_name(shell, &default_name)?;
-        let description = prompt::or_cancel(prompt::text(
-            shell,
-            "description",
-            Some(&default_description),
-            false,
-        ))?;
-
-        let exists = workspace
-            .services()
-            .iter()
-            .any(|service| same_unit(&service.name, &name));
-        let replace = if exists {
-            match taken {
-                Some(replace) => replace,
-                None => {
-                    let answer = prompt::or_cancel(prompt::select(
-                        shell,
-                        &format!("'{name}' is in the file already. What now?"),
-                        &[
-                            "Overwrite it",
-                            "Overwrite, and the ones that follow",
-                            "Skip it",
-                            "Skip it, and the ones that follow",
-                        ],
-                        0,
-                    ))?;
-                    match answer {
-                        0 => true,
-                        1 => {
-                            taken = Some(true);
-                            true
-                        }
-                        2 => false,
-                        _ => {
-                            taken = Some(false);
-                            false
-                        }
-                    }
-                }
-            }
+    // Whether every package from here on takes its defaults.
+    let mut rest = false;
+    for (position, package) in targets.iter().enumerate() {
+        let (defaults, from_here_on) = if rest {
+            (true, true)
         } else {
-            false
+            takes_defaults(shell, package, position + 1 == targets.len())?
         };
-        if exists && !replace {
-            shell.note(format!("skipping {name}, which is in the file already"));
-            continue;
+        rest = from_here_on;
+        // One service for every way of it that was chosen.
+        let ways = how_to_run(shell, scripts, package, !defaults)?;
+        // A package with several launch files tells their services apart by
+        // them.
+        let several = package.launch_files().len() > 1;
+        for way in ways {
+            let (command, default_name, default_description) = match &way {
+                Way::Launch(file) => {
+                    let arguments = match introspect::launch_arguments(scripts, package, file) {
+                        Ok(arguments) => arguments,
+                        Err(error) => {
+                            shell.warning(format!(
+                                "could not read the arguments of {file}, skipping {}: {}",
+                                package.name, error.message
+                            ));
+                            continue;
+                        }
+                    };
+                    let mut tokens = launch_command(package, file);
+                    for argument in &arguments {
+                        // Left to the launch file, with the defaults: an argument
+                        // that has one.
+                        if defaults && !argument.required() {
+                            continue;
+                        }
+                        let value = prompt::or_cancel(prompt::text(
+                            shell,
+                            &argument.label(),
+                            argument.default.as_deref(),
+                            argument.required(),
+                        ))?;
+                        // One with an empty default is passed when left empty: it
+                        // is how a launch file is told to leave something out.
+                        if !value.is_empty() || argument.default.as_deref() == Some("") {
+                            tokens.push(format!("{}:={value}", argument.name));
+                        }
+                    }
+                    let (default_name, default_description) =
+                        launch_defaults(package, file, several);
+                    (join(&tokens), default_name, default_description)
+                }
+                Way::Run(executable) => {
+                    let mut tokens = match package.generation {
+                        // ROS 1 takes no parameters on the command line of a node.
+                        Generation::Ros1 => vec![
+                            "rosrun".to_string(),
+                            package.name.clone(),
+                            executable.clone(),
+                        ],
+                        Generation::Ros2 => vec![
+                            "ros2".to_string(),
+                            "run".to_string(),
+                            package.name.clone(),
+                            executable.clone(),
+                        ],
+                    };
+                    if package.generation == Generation::Ros2 {
+                        let parameters = if defaults {
+                            Vec::new()
+                        } else {
+                            parameters(shell)?
+                        };
+                        let config = if defaults {
+                            None
+                        } else {
+                            config_file(shell, package)?
+                        };
+                        if !parameters.is_empty() || config.is_some() {
+                            tokens.push("--ros-args".to_string());
+                            for parameter in &parameters {
+                                tokens.push("-p".to_string());
+                                tokens.push(parameter.clone());
+                            }
+                            if let Some(config) = config {
+                                tokens.push("--params-file".to_string());
+                                tokens.push(config);
+                            }
+                        }
+                    }
+                    (
+                        join(&tokens),
+                        hyphenate(&format!("{}-{executable}", package.name)),
+                        format!("{} ({executable})", package.name),
+                    )
+                }
+            };
+            let mut name = if defaults {
+                default_name.clone()
+            } else {
+                unit_name(shell, &default_name)?
+            };
+            // Two services of one name would be a file nobody could read: a
+            // name that another service of this run has is asked for again.
+            while planned
+                .iter()
+                .any(|service| same_unit(&service.entry.name, &name))
+            {
+                shell.warning(format!("{name} is a service of this run already"));
+                name = unit_name(shell, &default_name)?;
+            }
+            let description = if defaults {
+                default_description.clone()
+            } else {
+                prompt::or_cancel(prompt::text(
+                    shell,
+                    "description",
+                    Some(&default_description),
+                    false,
+                ))?
+            };
+
+            let exists = workspace
+                .services()
+                .iter()
+                .any(|service| same_unit(&service.name, &name));
+            let replace = if exists {
+                match taken {
+                    Some(replace) => replace,
+                    None => {
+                        let answer = prompt::or_cancel(prompt::select(
+                            shell,
+                            &format!("'{name}' is in the file already. What now?"),
+                            &[
+                                "Overwrite it",
+                                "Overwrite, and the ones that follow",
+                                "Skip it",
+                                "Skip it, and the ones that follow",
+                            ],
+                            0,
+                        ))?;
+                        match answer {
+                            0 => true,
+                            1 => {
+                                taken = Some(true);
+                                true
+                            }
+                            2 => false,
+                            _ => {
+                                taken = Some(false);
+                                false
+                            }
+                        }
+                    }
+                }
+            } else {
+                false
+            };
+            if exists && !replace {
+                shell.note(format!("skipping {name}, which is in the file already"));
+                continue;
+            }
+            planned.push(Planned {
+                entry: Entry {
+                    name,
+                    command,
+                    description: (!description.is_empty()).then_some(description),
+                    source_scripts: own_scripts(&workspace, &found, package),
+                },
+                exists,
+            });
         }
-        planned.push(Planned {
-            entry: Entry {
-                name,
-                command,
-                description: (!description.is_empty()).then_some(description),
-                source_scripts: own_scripts(&workspace, &found, package),
-            },
-            exists,
-        });
     }
 
     if planned.is_empty() {
@@ -368,7 +409,7 @@ fn targets(
         .map(|package| package.name.as_str())
         .collect();
     Ok(
-        prompt::or_cancel(prompt::select_many(shell, "Packages to add", &names))?
+        prompt::or_cancel(prompt::select_many(shell, "Packages to add", &names, &[]))?
             .into_iter()
             .filter_map(|index| packages.get(index).cloned())
             .collect(),
@@ -458,8 +499,43 @@ fn expand(target: &str) -> PathBuf {
     PathBuf::from(target)
 }
 
-/// What the person at the terminal says about a package, or `None` to skip.
-fn how_to_run(shell: &Shell, scripts: &[PathBuf], package: &Package) -> CliResult<Option<Way>> {
+/// Whether a package takes its defaults in place of answers, and whether the
+/// packages that follow do as well, which the last one is not offered. The
+/// defaults are the first way to run it, every argument left to the launch
+/// file, no parameter, and the name and the description its service would be
+/// given anyway; an argument that has no default is asked for all the same.
+fn takes_defaults(shell: &Shell, package: &Package, last: bool) -> CliResult<(bool, bool)> {
+    let mut choices = vec!["answer its questions", "all defaults of this package"];
+    if !last {
+        choices.push("all defaults, this package and all that follow");
+    }
+    Ok(
+        match prompt::or_cancel(prompt::select(
+            shell,
+            &format!(
+                "[{}] answer its questions, or take the defaults?",
+                package.name
+            ),
+            &choices,
+            0,
+        ))? {
+            1 => (true, false),
+            2 => (true, true),
+            _ => (false, false),
+        },
+    )
+}
+
+/// The ways a package is chosen to be run, a service for each of them;
+/// nothing, to skip the package. Asked only with `ask`: otherwise the first
+/// way there is to run it. The first way is ticked from the start, so that
+/// Enter alone runs the package as it always did.
+fn how_to_run(
+    shell: &Shell,
+    scripts: &[PathBuf],
+    package: &Package,
+    ask: bool,
+) -> CliResult<Vec<Way>> {
     let launch = package.launch_files();
     let executables = match introspect::executables(scripts, package) {
         Ok(executables) => executables,
@@ -487,16 +563,44 @@ fn how_to_run(shell: &Shell, scripts: &[PathBuf], package: &Package) -> CliResul
             "package {} has no launch files or executables; skipping it",
             package.name
         ));
-        return Ok(None);
+        return Ok(Vec::new());
+    }
+    if !ask {
+        return Ok(ways.first().cloned().into_iter().collect());
     }
     let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-    let index = prompt::or_cancel(prompt::select(
+    let ticked = prompt::or_cancel(prompt::select_many(
         shell,
         &format!("[{}] choose how to run it", package.name),
         &choices,
-        0,
+        &[0],
     ))?;
-    Ok(Some(ways[index].clone()))
+    if ticked.is_empty() {
+        shell.note(format!(
+            "skipping {}: nothing was chosen to run it",
+            package.name
+        ));
+    }
+    Ok(ticked
+        .into_iter()
+        .filter_map(|index| ways.get(index).cloned())
+        .collect())
+}
+
+/// What a service is named and described by when it runs a launch file: after
+/// the package, or after the file too when the package has `several`, which
+/// would all be named the same.
+fn launch_defaults(package: &Package, file: &str, several: bool) -> (String, String) {
+    if !several {
+        return (hyphenate(&package.name), package.name.clone());
+    }
+    // The name the file is run by, without its directory and its extensions.
+    let file = file.rsplit('/').next().unwrap_or(file);
+    let file = file.split('.').next().unwrap_or(file);
+    (
+        hyphenate(&format!("{}-{file}", package.name)),
+        format!("{} ({file})", package.name),
+    )
 }
 
 /// The command line that runs a launch file: by package and name, or by
@@ -722,6 +826,28 @@ mod tests {
         // Nothing from outside to give: [default] it is.
         let inside = found(vec![own_script], Vec::new());
         assert_eq!(None, own_scripts(&workspace, &inside, &package(false)));
+    }
+
+    #[test]
+    fn a_launch_file_is_named_after_its_package_or_after_itself_when_there_are_several() {
+        let package = Package {
+            name: "demo_nodes_cpp".to_string(),
+            share: PathBuf::from("/opt/ros/jazzy/share/demo_nodes_cpp"),
+            generation: Generation::Ros2,
+        };
+        assert_eq!(
+            ("demo-nodes-cpp".to_string(), "demo_nodes_cpp".to_string()),
+            launch_defaults(&package, "talker.launch.py", false)
+        );
+        // With several launch files, by the file: its name as it is run by,
+        // without its directory and its extensions.
+        assert_eq!(
+            (
+                "demo-nodes-cpp-talk".to_string(),
+                "demo_nodes_cpp (talk)".to_string()
+            ),
+            launch_defaults(&package, "sub/talk.launch.xml", true)
+        );
     }
 
     #[test]

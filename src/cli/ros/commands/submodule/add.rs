@@ -234,6 +234,7 @@ fn choose(shell: &Shell, workspace: &Workspace) -> CliResult<Option<Vec<PathBuf>
             shell,
             "Directories to register",
             &shown,
+            &[],
         ))?
         .into_iter()
         .filter_map(|index| found.get(index).cloned())

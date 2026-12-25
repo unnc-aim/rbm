@@ -70,19 +70,25 @@ impl<'a> Prompts<'a> {
 pub fn select(shell: &Shell, question: &str, choices: &[&str], default: usize) -> Option<usize> {
     match Terminal::open() {
         Some(mut terminal) => terminal
-            .list(shell, question, choices, false, default)
+            .list(shell, question, choices, false, default, &[])
             .and_then(|outcome| outcome.picked),
         None => numbered(shell, question, choices, default),
     }
 }
 
-/// Any number of `choices`, as their positions; `None` when cancelled.
-pub fn select_many(shell: &Shell, question: &str, choices: &[&str]) -> Option<Vec<usize>> {
+/// Any number of `choices`, as their positions, those of `ticked` among them
+/// from the start, so that Enter alone keeps them; `None` when cancelled.
+pub fn select_many(
+    shell: &Shell,
+    question: &str,
+    choices: &[&str],
+    ticked: &[usize],
+) -> Option<Vec<usize>> {
     match Terminal::open() {
         Some(mut terminal) => terminal
-            .list(shell, question, choices, true, 0)
+            .list(shell, question, choices, true, 0, ticked)
             .map(|outcome| outcome.ticked),
-        None => Some(numbered_many(shell, question, choices)),
+        None => Some(numbered_many(shell, question, choices, ticked)),
     }
 }
 
@@ -111,7 +117,9 @@ struct Outcome {
 /// The controlling terminal, on which a question is drawn and answered.
 struct Terminal {
     file: std::fs::File,
-    drawn: usize,
+    /// The row of what was drawn last that the cursor is on, counted from
+    /// its first: the row after the last one when it was left to move on.
+    row: usize,
 }
 
 impl Terminal {
@@ -122,11 +130,11 @@ impl Terminal {
             .write(true)
             .open("/dev/tty")
             .ok()?;
-        Some(Terminal { file, drawn: 0 })
+        Some(Terminal { file, row: 0 })
     }
 
-    /// A list to choose one of, or with `many` to tick any number of. The
-    /// cursor starts on `default`.
+    /// A list to choose one of, or with `many` to tick any number of, those of
+    /// `ticked` among them from the start. The cursor starts on `default`.
     fn list(
         &mut self,
         shell: &Shell,
@@ -134,16 +142,20 @@ impl Terminal {
         choices: &[&str],
         many: bool,
         default: usize,
+        ticked: &[usize],
     ) -> Option<Outcome> {
+        // Held to the end of the match, `_raw` keeps the terminal raw while
+        // the list is on.
         let outcome = match RawMode::on() {
-            Ok(raw) => match self.choose(shell, question, choices, many, default, &raw) {
+            Ok(_raw) => match self.choose(shell, question, choices, many, default, ticked) {
                 Ok(Some(outcome)) => Some(outcome),
                 // Esc or Ctrl+C: the question is cancelled, not asked another way.
                 Ok(None) => None,
                 // The terminal could not be asked on: the list is numbered.
-                Err(_) => Some(numbered_outcome(shell, question, choices, many)),
+                Err(_) => Some(numbered_outcome(shell, question, choices, many, ticked)),
             },
-            Err(_) => Some(numbered_outcome(shell, question, choices, many)),
+            // No terminal to ask on: the list is numbered.
+            Err(_) => Some(numbered_outcome(shell, question, choices, many, ticked)),
         };
         let answer = match &outcome {
             None => "cancelled".to_string(),
@@ -165,8 +177,8 @@ impl Terminal {
         outcome
     }
 
-    /// The keys of one question, while `raw` keeps the terminal raw: `None`
-    /// when it was cancelled.
+    /// The keys of one question, while the terminal is kept raw by the
+    /// caller: `None` when it was cancelled.
     fn choose(
         &mut self,
         shell: &Shell,
@@ -174,16 +186,17 @@ impl Terminal {
         choices: &[&str],
         many: bool,
         default: usize,
-        raw: &RawMode,
+        ticked: &[usize],
     ) -> std::io::Result<Option<Outcome>> {
-        let _ = raw;
         let _cursor = self.without_cursor();
         let mut filter = String::new();
         let mut cursor = default;
         // The first choice on the terminal; it follows the cursor when the
         // list is longer than the terminal.
         let mut top = 0;
-        let mut ticked = vec![false; choices.len()];
+        let mut ticked: Vec<bool> = (0..choices.len())
+            .map(|index| many && ticked.contains(&index))
+            .collect();
         loop {
             let (width, height) = terminal_size();
             let rows = rows(height);
@@ -286,18 +299,27 @@ impl Terminal {
         loop {
             let (width, _) = terminal_size();
             let color = shell.human_color();
+            // What is typed longer than its row shows its end, as a shell
+            // shows a long line, with the cursor still after it. No line of
+            // the frame wraps, so the frame is two rows wherever it is
+            // drawn again.
+            let room = width.saturating_sub(3);
+            let own = tail(&entered, room);
             let shown = if !entered.is_empty() {
-                entered.clone()
+                own.to_string()
             } else if let Some(default) = default {
-                color.dim(default)
+                color.dim(tail(default, room))
             } else if required {
-                color.dim("required")
+                color.dim(tail("required", room))
             } else {
                 String::new()
             };
-            let lines = vec![color.green_bold(label), format!("> {shown}")];
+            let lines = vec![
+                fitted(&color.green_bold(label), width),
+                format!("> {shown}"),
+            ];
             // The cursor after what was typed, where the person expects it.
-            let after = (2 + entered.width()).min(width.saturating_sub(1));
+            let after = (2 + own.width()).min(width.saturating_sub(1));
             self.frame(&lines, width, Some((1, after)), "\r\n")?;
             let Some(key) = key() else {
                 return Ok(None);
@@ -328,8 +350,8 @@ impl Terminal {
     /// A frame on the terminal, from the first column, in place of what was
     /// drawn, every line ending with `end`: `\r\n` in raw mode, where the
     /// terminal adds no carriage return of its own, and `\n` otherwise. The
-    /// cursor is left at `at`, the row and column of the frame, when there is
-    /// one.
+    /// cursor is left on the row after the frame, or at `at`, a row and a
+    /// column of it.
     fn frame(
         &mut self,
         lines: &[String],
@@ -337,24 +359,8 @@ impl Terminal {
         at: Option<(usize, usize)>,
         end: &str,
     ) -> std::io::Result<()> {
-        // One write, so that the terminal never shows half of a frame.
-        let mut frame = String::new();
-        if self.drawn > 0 {
-            frame.push_str(&spelled(MoveUp(self.drawn as u16)));
-        }
-        frame.push_str(&spelled(MoveToColumn(0)));
-        frame.push_str(&spelled(Clear(ClearType::FromCursorDown)));
-        for line in lines {
-            frame.push_str(line);
-            frame.push_str(end);
-        }
-        if let Some((row, column)) = at {
-            frame.push_str(&spelled(MoveUp((lines.len() - row - 1) as u16)));
-            frame.push_str(&spelled(MoveToColumn(
-                column.min(width.saturating_sub(1)) as u16
-            )));
-        }
-        self.drawn = lines.len();
+        let frame = frame_text(self.row, lines, width, at, end);
+        self.row = at.map_or(lines.len(), |(row, _)| row);
         self.file.write_all(frame.as_bytes())?;
         self.file.flush()
     }
@@ -367,7 +373,7 @@ impl Terminal {
             .frame(std::slice::from_ref(&line), usize::MAX, None, "\n")
             .is_ok()
         {
-            self.drawn = 0;
+            self.row = 0;
         }
     }
 
@@ -395,6 +401,39 @@ impl Drop for Away {
     fn drop(&mut self) {
         self.set(Show);
     }
+}
+
+/// What a frame writes: from the row the cursor is on, `from` rows below the
+/// first row of what was drawn, back up to that row, a clear of everything
+/// from there down, the lines, and the cursor where it belongs.
+fn frame_text(
+    from: usize,
+    lines: &[String],
+    width: usize,
+    at: Option<(usize, usize)>,
+    end: &str,
+) -> String {
+    // One write, so that the terminal never shows half of a frame.
+    let mut frame = String::new();
+    if from > 0 {
+        frame.push_str(&spelled(MoveUp(from as u16)));
+    }
+    frame.push_str(&spelled(MoveToColumn(0)));
+    frame.push_str(&spelled(Clear(ClearType::FromCursorDown)));
+    for line in lines {
+        frame.push_str(line);
+        frame.push_str(end);
+    }
+    if let Some((row, column)) = at {
+        // The cursor is on the row after the last one, and a line of the
+        // frame is never that row: the way up is at least one.
+        let up = (lines.len() - row.min(lines.len().saturating_sub(1))).max(1);
+        frame.push_str(&spelled(MoveUp(up as u16)));
+        frame.push_str(&spelled(MoveToColumn(
+            column.min(width.saturating_sub(1)) as u16
+        )));
+    }
+    frame
 }
 
 /// What a command says to the terminal, as crossterm spells it.
@@ -558,6 +597,22 @@ fn fitted(line: &str, width: usize) -> String {
     fitted
 }
 
+/// The end of `text`, as much as fits `room` columns: what a terminal shows
+/// of a line too long to take whole when its end is what matters.
+fn tail(text: &str, room: usize) -> &str {
+    let mut start = text.len();
+    let mut used = 0;
+    for (index, character) in text.char_indices().rev() {
+        let span = character.width().unwrap_or(0);
+        if used + span > room {
+            break;
+        }
+        used += span;
+        start = index;
+    }
+    &text[start..]
+}
+
 /// Raw mode, for as long as a question is on the terminal.
 struct RawMode;
 
@@ -634,11 +689,17 @@ fn next(shown: &[usize], cursor: usize) -> usize {
     }
 }
 
-fn numbered_outcome(shell: &Shell, question: &str, choices: &[&str], many: bool) -> Outcome {
+fn numbered_outcome(
+    shell: &Shell,
+    question: &str,
+    choices: &[&str],
+    many: bool,
+    ticked: &[usize],
+) -> Outcome {
     if many {
         Outcome {
             picked: None,
-            ticked: numbered_many(shell, question, choices),
+            ticked: numbered_many(shell, question, choices, ticked),
         }
     } else {
         Outcome {
@@ -675,15 +736,22 @@ fn numbered(shell: &Shell, question: &str, choices: &[&str], default: usize) -> 
     Some(default)
 }
 
-fn numbered_many(shell: &Shell, question: &str, choices: &[&str]) -> Vec<usize> {
+/// The numbered list of any number of `choices`, for a process without a
+/// terminal: the positions typed, and those of `ticked` when there is none.
+fn numbered_many(shell: &Shell, question: &str, choices: &[&str], ticked: &[usize]) -> Vec<usize> {
     shell.human(question);
     for (index, choice) in choices.iter().enumerate() {
         shell.human(format!("  [{index}] {choice}"));
     }
     let Some(answer) = read_line(shell, "") else {
-        return Vec::new();
+        return ticked.to_vec();
     };
-    numbers(&answer, choices.len())
+    let answer = answer.trim();
+    if answer.is_empty() {
+        ticked.to_vec()
+    } else {
+        numbers(answer, choices.len())
+    }
 }
 
 /// The positions a typed line names, as digits apart from anything else.
@@ -871,6 +939,43 @@ mod tests {
         assert_eq!("日语...", fitted("日语文化", 8));
         // Too narrow to say anything.
         assert_eq!("", fitted("abc", 3));
+    }
+
+    #[test]
+    fn a_line_too_long_shows_its_end() {
+        assert_eq!("talker", tail("talker", 80));
+        assert_eq!("bc", tail("abc", 2));
+        assert_eq!("", tail("abc", 0));
+        // A wide character takes two, and is never cut in half.
+        assert_eq!("制器", tail("底盘控制器", 4));
+        assert_eq!("", tail("底盘", 1));
+    }
+
+    #[test]
+    fn a_frame_is_drawn_again_from_the_row_its_cursor_is_on() {
+        let lines = ["unit_name".to_string(), "> talker".to_string()];
+        // The first frame: nothing to go back to, and the cursor where it
+        // was put, one row up from after the frame.
+        let first = frame_text(0, &lines, 80, Some((1, 8)), "\r\n");
+        assert_eq!(
+            "\x1b[1G\x1b[Junit_name\r\n> talker\r\n\x1b[1A\x1b[9G",
+            first
+        );
+
+        // Drawn again with the cursor on the second row: one row up is the
+        // first row of the frame. Two would be the line above it, eaten.
+        let again = frame_text(1, &lines, 80, Some((1, 9)), "\r\n");
+        assert!(again.starts_with("\x1b[1A\x1b[1G\x1b[J"), "{again:?}");
+
+        // After the last row of a list, as many rows up as the frame has.
+        let list = ["Which?".to_string(), "yes".to_string(), "no".to_string()];
+        let again = frame_text(3, &list, 80, None, "\r\n");
+        assert!(again.starts_with("\x1b[3A\x1b[1G\x1b[J"), "{again:?}");
+
+        // Never by zero rows: terminals take that as one.
+        for text in [first, again] {
+            assert!(!text.contains("\x1b[0A"), "{text:?}");
+        }
     }
 
     #[test]
