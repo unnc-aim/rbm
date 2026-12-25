@@ -2,7 +2,7 @@
 //! has it for a repository. `status` shows the tree; `add` registers a
 //! directory that has an `rbm.toml` of its own, giving it one when it has
 //! none; `remove` takes one out again. Nothing here touches systemd: what
-//! changes is the file above, and `sudo rbm apply` brings the machine in line
+//! changes is the file above, and `rbm apply` brings the machine in line
 //! with it.
 
 mod add;

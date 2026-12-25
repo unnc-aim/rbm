@@ -122,9 +122,9 @@ pub(super) fn run(
         );
     }
     if fresh {
-        shell.note("`rbm add` in a new one gives it services, which `sudo rbm apply` here starts");
+        shell.note("`rbm add` in a new one gives it services, which `rbm apply` here starts");
     } else {
-        shell.note("`sudo rbm apply` here brings their services online");
+        shell.note("`rbm apply` here brings their services online");
     }
     Ok(())
 }

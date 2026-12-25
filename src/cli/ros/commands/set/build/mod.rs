@@ -39,9 +39,7 @@ pub fn run(settings: &BuildSettings, options: &Options, shell: &Shell) -> CliRes
                     "this shell reads the defaults of the machine from {}",
                     path.display()
                 ),
-                format!(
-                    "run `sudo rbm set build --global`, or point {VARIABLE} at a file of your own"
-                ),
+                format!("run `rbm set build --global`, or point {VARIABLE} at a file of your own"),
             ));
         }
         if !write(&path, &wanted, options, account.as_ref(), shell)? && !options.dry_run {

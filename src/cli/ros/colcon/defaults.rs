@@ -7,7 +7,7 @@
 //! `defaults.yaml` in `$COLCON_HOME`, which is `~/.colcon` unless said
 //! otherwise. It has no file for the whole machine; the nearest thing is a
 //! file under `/etc` that the shells of the machine are pointed at through
-//! the variable, which is what `sudo rbm set build --global` arranges.
+//! the variable, which is what `rbm set build --global` arranges.
 
 use std::path::{Path, PathBuf};
 

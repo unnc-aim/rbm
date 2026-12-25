@@ -176,7 +176,7 @@ fn add_registers_a_directory_that_has_a_file() {
         "{told}"
     );
     assert!(
-        told.contains("note: `sudo rbm apply` here brings their services online"),
+        told.contains("note: `rbm apply` here brings their services online"),
         "{told}"
     );
     assert!(
@@ -395,7 +395,9 @@ fn remove_takes_one_out_again() {
         "{told}"
     );
     assert!(
-        told.contains("note: Their units stay installed: `sudo rbm uninstall` in their directories removes them"),
+        told.contains(
+            "note: Their units stay installed: `rbm uninstall` in their directories removes them"
+        ),
         "{told}"
     );
     assert_eq!(

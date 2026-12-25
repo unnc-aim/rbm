@@ -97,6 +97,37 @@ fn init_minimal_writes_a_short_file() {
     assert_eq!("No services found\n", stdout(&status));
 }
 
+/// The hints name a command without `sudo`: one that needs root asks for the
+/// password itself.
+#[test]
+fn the_hints_need_no_sudo_in_front() {
+    let root = fresh();
+    let output = rbm()
+        .args(["init"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("add services with `rbm add`, then start them with `rbm apply`"),
+        "{}",
+        stderr(&output)
+    );
+
+    let other = fresh();
+    let output = rbm()
+        .args(["init", "--minimal"])
+        .current_dir(other.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    for file in [root.path().join("rbm.toml"), other.path().join("rbm.toml")] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("#   rbm apply"), "{text}");
+        assert!(!text.contains("sudo rbm"), "{text}");
+    }
+}
+
 #[test]
 fn an_existing_file_is_only_written_again_with_force() {
     let root = fresh();

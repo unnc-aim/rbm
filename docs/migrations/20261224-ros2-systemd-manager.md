@@ -50,7 +50,7 @@ first. Moving a workspace over is four things:
 
 1. Take the old services down, with the old tool while it is still installed.
 2. Write an `rbm.toml` for the workspace, with `rbm init`, `rbm add`, and what the old file says.
-3. Deploy it with `sudo rbm apply`.
+3. Deploy it with `rbm apply`.
 4. Remove what the old tool left behind.
 
 The commands are in [Migrating, step by step](#migrating-step-by-step). What
@@ -91,8 +91,8 @@ the unit directory is all the bookkeeping there is:
 ```
 
 - `update` finds what it deployed before by reading the unit directory.
-- `sudo rbm prune` stops, disables and removes the units whose `rbm.toml` is
-  gone, after a directory was moved or deleted; `--dry-run` lists them first.
+- `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone,
+  after a directory was moved or deleted; `--dry-run` lists them first.
 - `rbm status --machine` and `rbm list --machine` show every unit `rbm`
   manages on the machine, grouped by the file it came from.
 - A unit that was edited by hand since `rbm` wrote it, that another
@@ -115,9 +115,9 @@ take service names:
 
 ```bash
 rbm update --dry-run              # lists the steps; a dry run needs no root
-sudo rbm update chassis           # that service alone: stopped, written, started
-sudo rbm apply foxglove-bridge    # started, though `start = "manual"`
-sudo rbm uninstall vision
+rbm update chassis                # that service alone: stopped, written, started
+rbm apply foxglove-bridge         # started, though `start = "manual"`
+rbm uninstall vision
 ```
 
 The names complete on Tab, with or without `.service`. A whole-workspace
@@ -133,10 +133,10 @@ whatever the YAML in the current directory said, whoever owned the file.
 
 In `rbm`:
 
-- Typed without `sudo` in a terminal, a command that deploys asks for the
-  password itself and goes on. From a script, where nobody could answer, it
-  stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a
-  program to ask with.
+- No `sudo` goes in front. Typed in a terminal, a command that deploys asks
+  for the password itself and goes on. From a script, where nobody could
+  answer, it stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS`
+  names a program to ask with.
 - The password is asked for only once what needs no root is done, so a wrong
   file or a wrong name is told first. A `--dry-run` changes nothing and needs
   no root at all, and neither does `prune` with nothing to prune.
@@ -146,10 +146,9 @@ In `rbm`:
   no lines.
 - A config file, or a shell startup file, that only root may write is written
   as root too: the password is asked for before the first question.
-- Under `sudo`, a file counts only when root, or the user who ran `sudo`,
-  owns it: nobody can put a service in a shared directory and wait for root to
-  run it. Typed without `sudo`, the file is judged by the same rule before
-  the password is asked for.
+- A file counts only when root, or the user who typed the command, owns it:
+  nobody can put a service in a shared directory and wait for root to run it,
+  as the old tool let them.
 - Each command ends with a code a script can read: `2` for a wrong command
   line, `101` when `rbm` could not do it, `130` when a question was cancelled.
 
@@ -166,10 +165,10 @@ shell was.
 
 In `rbm` a file names no account. Without `user`, `group` and `home` the
 services run as whoever deploys the file, in that account's group and home, so
-one `rbm.toml` works for whoever runs `sudo rbm apply`. The shell is the
-login shell of the account, and the line of a unit is written in its dialect:
-`source` for Bash, Zsh and Fish, `.` for a POSIX shell such as `sh`; whatever
-the shell, the command itself runs in Bash.
+one `rbm.toml` works for whoever deploys it. The shell is the login shell of
+the account, and the line of a unit is written in its dialect: `source` for
+Bash, Zsh and Fish, `.` for a POSIX shell such as `sh`; whatever the shell, the
+command itself runs in Bash.
 
 A service runs where its `rbm.toml` is: `WorkingDirectory=` is its directory,
 and a relative path in `source_scripts` starts there. The file sits at the
@@ -407,7 +406,7 @@ lists the units `rbm` would write and start, and names any unit in place that
 ### 3. Deploy and check
 
 ```bash
-sudo rbm apply
+rbm apply
 rbm status
 ```
 
@@ -430,7 +429,7 @@ command line.
   user it was installed for, or delete
   `~/.local/share/bash-completion/completions/ros2-systemd-manager.bash`.
 - The lines its `set` wrote: `rbm set --domain-id 42` rewrites them where they
-  are, for the user, and `sudo rbm set --global` those in `/etc/profile` and
+  are, for the user, and `rbm set --global` those in `/etc/profile` and
   `/etc/environment`, without their note of who changed them. The comment
   `# ROS DDS environment (managed by ros2-systemd-manager)` above such lines
   stays in the file; delete it by hand.
@@ -490,12 +489,12 @@ named.
 | ROS2 Systemd Manager                                  | `rbm`                                                                                                          |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `ros2-systemd-manager init`                           | `rbm init`: writes `rbm.toml` only, and no Makefile                                                            |
-| `sudo ros2-systemd-manager install`, `make install`   | `sudo rbm install [SERVICE…]`                                                                                  |
-| `apply`                                               | `sudo rbm apply [SERVICE…]`                                                                                    |
-| `update`                                              | `sudo rbm update [SERVICE…]`                                                                                   |
-| `uninstall`                                           | `sudo rbm uninstall [SERVICE…]`                                                                                |
-| `make start`, `stop`, `restart`, `enable`, `disable`  | `sudo rbm start`, `stop`, `restart`, `enable`, `disable`, each with `[SERVICE…]`                               |
-| `make start-<unit>` and the rest                      | `sudo rbm start <name>`: a service is named, not a make target                                                 |
+| `sudo ros2-systemd-manager install`, `make install`   | `rbm install [SERVICE…]`                                                                                       |
+| `apply`                                               | `rbm apply [SERVICE…]`                                                                                         |
+| `update`                                              | `rbm update [SERVICE…]`                                                                                        |
+| `uninstall`                                           | `rbm uninstall [SERVICE…]`                                                                                     |
+| `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`, each with `[SERVICE…]`                                    |
+| `make start-<unit>` and the rest                      | `rbm start <name>`: a service is named, not a make target                                                      |
 | `make status`, `status-<unit>`, `status-long`         | `rbm status`, `rbm status <name>`, `--long`                                                                    |
 | `make logs`, `logs-recent`                            | `rbm logs`, `rbm logs --recent`, `--lines N`                                                                   |
 | `list`, `list --global`                               | `rbm list`, `rbm list --machine`                                                                               |

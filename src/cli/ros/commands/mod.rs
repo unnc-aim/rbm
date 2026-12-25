@@ -131,15 +131,10 @@ pub(super) fn selected(options: &Options, shell: &Shell) -> CliResult<Workspace>
     let workspace = if let Some(path) = &options.config {
         Workspace::open(path)?
     } else if options.global {
-        open_or_hint(Path::new(SYSTEM_FILE), "sudo rbm init --global")?
+        open_or_hint(Path::new(SYSTEM_FILE), "rbm init --global")?
     } else if options.user {
         let Account { home, .. } = current_account()?;
-        let hint = if is_root() {
-            "sudo rbm init --user"
-        } else {
-            "rbm init --user"
-        };
-        open_or_hint(&home.join(FILE_NAME), hint)?
+        open_or_hint(&home.join(FILE_NAME), "rbm init --user")?
     } else {
         Workspace::nearest(&current_directory()?)?
     };

@@ -66,7 +66,7 @@ name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
 description = "ROS2 Foxglove Bridge"
 # Optional: default false. Left running by apply, update and uninstall, as a bridge
-# clients stay connected to. Stop or restart it on demand: `sudo rbm stop foxglove-bridge`.
+# clients stay connected to. Stop or restart it on demand: `rbm stop foxglove-bridge`.
 stop = "manual"
 # Optional: in place of the `source_scripts` of [default], for a globally installed package.
 source_scripts = ["/opt/ros/jazzy/setup.bash"]
@@ -93,7 +93,7 @@ command = "ros2 launch infantry_controller infantry_chassis.launch.py"
 description = "ROS2 Infantry Chassis Controller"
 requires = ["soem-bringup"]
 # Optional: default false. Not started by apply, start, enable or restart: on demand
-# with `sudo rbm start infantry-chassis`, or included with `--all`.
+# with `rbm start infantry-chassis`, or included with `--all`.
 start = "manual"
 # Optional: default true. Start on demand, do not start on boot.
 enable = false
@@ -196,7 +196,9 @@ class Shot:
     image: str
     directory: str
     arguments: str
-    sudo: bool = False
+    # Whether root runs it, as after the password a command that deploys asks
+    # for: the unit files go into /etc.
+    root: bool = False
     # The files of the directory: those of robot_ws, those of the example
     # configuration without its demo nodes, those of a workspace with
     # submodules, or none.
@@ -210,7 +212,7 @@ class Shot:
     @property
     def prompt(self):
         """The line the command was typed on, colored as bash shows it."""
-        command = ("sudo " if self.sudo else "") + "rbm " + self.arguments
+        command = "rbm " + self.arguments
         user, path, reset = "\x1b[01;32m", "\x1b[01;34m", "\x1b[00m"
         return f"{user}ros@robot{reset}:{path}{self.path}{reset}$ {command}\n"
 
@@ -221,7 +223,7 @@ class Shot:
 
 SHOTS = [
     Shot("status", UBUNTU, "robot_ws", "status"),
-    Shot("apply", JAZZY, "robot_ws", "apply", sudo=True, workspace="example"),
+    Shot("apply", JAZZY, "robot_ws", "apply", root=True, workspace="example"),
     Shot("init", JAZZY, "robot_ws", "init", workspace="none"),
     Shot("no-config", UBUNTU, "", "list", workspace="none"),
     Shot("submodule", UBUNTU, "modules_ws", "submodule", workspace="modules"),
@@ -293,7 +295,7 @@ def capture(shot, place):
 
     The terminal of the container carries stderr into stdout, in order.
     """
-    account = (["-u", "0", "-e", "HOME=/root"] if shot.sudo else
+    account = (["-u", "0", "-e", "HOME=/root"] if shot.root else
                ["-u", "1000:1000", "-e", "HOME=/home/ros"])
     return subprocess.run(
         ["docker", "run", "--rm", "-t", "--hostname", "robot",

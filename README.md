@@ -20,7 +20,7 @@ regenerating any file.
 - **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `build` builds the package a service runs, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services and sets the defaults of `colcon build`.
 - **Reconcile, don't replace** — `update` stops what it deployed before, removes what the file no longer has and starts the rest; a unit edited by hand is shown as a diff before it is replaced.
 - **Multi-project friendly** — one `rbm.toml` per workspace, and `submodules` let one command cover a workspace and those below it.
-- **Safe by default** — a checksum in every unit, `--dry-run` on the commands that deploy, and under `sudo` only a file of root, or of the user who ran `sudo`, is run.
+- **Safe by default** — a checksum in every unit, `--dry-run` on the commands that deploy, and as root only a file of root, or of the user who asked for root, is run.
 - **Zero magic** — ordinary systemd unit files, which `systemctl status` explains like any other service.
 
 ## Table of contents
@@ -61,7 +61,7 @@ rbm init
 rbm add
 
 # 4. deploy: write the unit files, start the services, enable them on boot
-sudo rbm apply
+rbm apply
 
 # 5. live happily ever after
 rbm status            # how is everything doing?
@@ -161,29 +161,29 @@ sudo apt remove rbm
 rbm [OPTIONS] <COMMAND>
 ```
 
-Commands that change what systemd runs need root: `sudo rbm apply`. Typed
-without `sudo` in a terminal, such a command asks for the password itself and
-goes on; from a script it stops and says to rerun it with `sudo`, unless
-`SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and
-needs no root, and so does `prune` with nothing to prune. `logs` and
-`status --long` ask the same way where this user may not read the journal of
-the machine. The other commands run as anyone.
+Commands that change what systemd runs need root, and ask for the password
+themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is
+not needed. From a script, where nobody could answer, such a command stops and
+says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask
+with. A `--dry-run` changes nothing and needs no root, and so does `prune` with
+nothing to prune. `logs` and `status --long` ask the same way where this user
+may not read the journal of the machine. The other commands run as anyone.
 
 | Command                              | Short form  | What it does                                                                                                                   |
 | ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `rbm init`                           |             | Writes `rbm.toml` for a workspace                                                                                              |
 | `rbm add [TARGET]`                   |             | Adds services by looking into the packages of the workspace                                                                    |
 | `rbm build [SERVICE…] [-- …]`        |             | Runs `colcon build` for the packages the services run, where they run                                                          |
-| `sudo rbm install [SERVICE…]`        | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                           |
-| `sudo rbm apply [SERVICE…]`          |             | Writes the unit files, starts the services named or of the workspace, enables them on boot                                     |
-| `sudo rbm update [SERVICE…]`         |             | Stops what it deployed before and applies; without a name, what the file no longer has is removed as well                      |
-| `sudo rbm start [SERVICE…]`          |             | Starts services                                                                                                                |
-| `sudo rbm stop [SERVICE…]`           |             | Stops services                                                                                                                 |
-| `sudo rbm restart [SERVICE…]`        |             | Restarts services                                                                                                              |
-| `sudo rbm enable [SERVICE…]`         |             | Enables services on boot                                                                                                       |
-| `sudo rbm disable [SERVICE…]`        |             | Disables services on boot                                                                                                      |
-| `sudo rbm uninstall [SERVICE…]`      |             | Stops, disables and removes the services named, or of the workspace                                                            |
-| `sudo rbm prune`                     |             | Removes the units whose `rbm.toml` is gone                                                                                     |
+| `rbm install [SERVICE…]`             | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                           |
+| `rbm apply [SERVICE…]`               |             | Writes the unit files, starts the services named or of the workspace, enables them on boot                                     |
+| `rbm update [SERVICE…]`              |             | Stops what it deployed before and applies; without a name, what the file no longer has is removed as well                      |
+| `rbm start [SERVICE…]`               |             | Starts services                                                                                                                |
+| `rbm stop [SERVICE…]`                |             | Stops services                                                                                                                 |
+| `rbm restart [SERVICE…]`             |             | Restarts services                                                                                                              |
+| `rbm enable [SERVICE…]`              |             | Enables services on boot                                                                                                       |
+| `rbm disable [SERVICE…]`             |             | Disables services on boot                                                                                                      |
+| `rbm uninstall [SERVICE…]`           |             | Stops, disables and removes the services named, or of the workspace                                                            |
+| `rbm prune`                          |             | Removes the units whose `rbm.toml` is gone                                                                                     |
 | `rbm status [SERVICE…]`              | `st`        | Shows what the services are doing                                                                                              |
 | `rbm logs [SERVICE…]`                | `log`       | Follows the journal of the services                                                                                            |
 | `rbm list`                           | `ls`        | Prints the unit names, one per line                                                                                            |
@@ -204,10 +204,10 @@ workspace:
 
 `install`, `apply`, `update` and `uninstall` take the services named as well, as
 many as needed, to put one in place, bring it up or take it down on its own:
-`sudo rbm install driver` writes that unit file alone, and `sudo rbm apply
-driver` starts it, though `start = "manual"`. Named, a service is started and
-taken down whatever `start` and `stop` say, and `uninstall` asks nothing about
-the submodules.
+`rbm install driver` writes that unit file alone, and `rbm apply driver` starts
+it, though `start = "manual"`. Named, a service is started and taken down
+whatever `start` and `stop` say, and `uninstall` asks nothing about the
+submodules.
 
 `--dry-run` lists what would be done without changing anything, and needs no
 root; `--force` takes yes for every question. A question on a terminal is
@@ -356,7 +356,7 @@ names, with the way down to it.
 
 - A space marks a workspace, `-` a directory without an `rbm.toml`, and `!` one whose file cannot be read; in brackets are the services of its own file.
 - `add PATH…` registers a directory below the workspace that has an `rbm.toml`, named by its path from here. The entry goes into the file above, comments and all. One without a file gets one, as `rbm init` writes it, when agreed to. With nothing named, the directories below that have a file and are not registered yet are offered, to tick any number of them.
-- `remove PATH…` takes directories out of the list again. Nothing is uninstalled: `sudo rbm uninstall` in their directories does that.
+- `remove PATH…` takes directories out of the list again. Nothing is uninstalled: `rbm uninstall` in their directories does that.
 
 ## Adding services interactively (`rbm add`)
 
@@ -369,7 +369,7 @@ rbm add                             # pick packages interactively
 rbm add demo_nodes_py               # add one package (path or name)
 rbm add --all-packages              # add every package in the workspace
 rbm add --external foxglove_bridge  # add a package that came with ROS
-sudo rbm add -u demo_nodes_py       # add one package, then deploy the workspace
+rbm add -u demo_nodes_py             # add one package, then deploy the workspace
 ```
 
 The flow:
@@ -379,7 +379,7 @@ The flow:
 1. **Arguments** — for a launch file, every argument is asked for with its default offered, and becomes `name:=value`. For an executable on ROS 2, parameters are typed as `key:=value`, one per line, and a parameter file of the package can be picked as `--params-file`.
 1. **Name and describe** — the service is named after its package, with hyphens: `demo_nodes_py` becomes `demo-nodes-py`, with the executable appended for an executable. The description defaults to the package, with the executable after it for an executable.
 1. **Conflicts** — a name that is in the file already: overwrite it, overwrite it and the ones that follow, skip it, or skip it and the ones that follow.
-1. **Preview and write** — the services are listed with their commands, and written to `rbm.toml` on a yes. With `-u`, `rbm update` runs afterwards, which needs root: typed without `sudo`, the password is asked for before the first question, so that the wizard does not have to start over. So it is for an `rbm.toml` that only root may write.
+1. **Preview and write** — the services are listed with their commands, and written to `rbm.toml` on a yes. With `-u`, `rbm update` runs afterwards, which needs root: the password is asked for before the first question, so that the wizard does not have to start over. The same goes for an `rbm.toml` that only root may write.
 
 A question of the wizard is cancelled with Esc or Ctrl+C, and with it the
 wizard: nothing is written, and rbm exits with `130`. A yes/no question that
@@ -494,7 +494,7 @@ rbm set                                 # asks, then writes the three defaults
 rbm set --domain-id 42                  # only ROS_DOMAIN_ID
 rbm set --domain-id 42 --rmw fastrtps   # the domain and the middleware
 rbm set --dry-run --domain-id 42        # lists the files and the lines, writes nothing
-sudo rbm set --global                   # /etc/profile and /etc/environment
+rbm set --global                      # /etc/profile and /etc/environment
 ```
 
 ### Files touched and safety
@@ -521,7 +521,7 @@ rbm set build --executor sequential --parallel-workers 4
 rbm set build --cmake-args "-DCMAKE_BUILD_TYPE=Release"
 rbm set build                                   # shows what is set, as the options are typed
 rbm set build --symlink-install off             # taken out of the file again
-sudo rbm set build --global --symlink-install   # for every user of the machine
+rbm set build --global --symlink-install   # for every user of the machine
 ```
 
 | Option                           | The option of colcon   | What the file gets                          |
@@ -550,7 +550,7 @@ cd ~/robot_ws
 rbm init
 ```
 
-<img src="docs/screenshots/init.png" width="749" alt="rbm init writes rbm.toml and notes that rbm add adds services, which sudo rbm apply then starts">
+<img src="docs/screenshots/init.png" width="702" alt="rbm init writes rbm.toml and notes that rbm add adds services, which rbm apply then starts">
 
 Generates:
 
@@ -647,7 +647,7 @@ several times, such as `ExecStartPre`, combines them on one line, through
 
 #### On-demand and keep-running services
 
-- **`start = "manual"`** — "start this on demand." The unit is written, but `apply`, `start`, `enable` and `restart` leave it out, and it does not start on boot. Bring it up with `sudo rbm start <name>`, or include it with `--all`.
+- **`start = "manual"`** — "start this on demand." The unit is written, but `apply`, `start`, `enable` and `restart` leave it out, and it does not start on boot. Bring it up with `rbm start <name>`, or include it with `--all`.
 - **`stop = "manual"`** — "keep this running." `stop`, `disable`, `apply`, `update` and `uninstall` leave it running unless its unit file changed. To stop it anyway, name it or pass `--all`.
 - **`enable = false`** — started, but not on boot.
 
@@ -686,7 +686,7 @@ name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
 description = "ROS2 Foxglove Bridge"
 # Optional: default false. Left running by apply, update and uninstall, as a bridge
-# clients stay connected to. Stop or restart it on demand: `sudo rbm stop foxglove-bridge`.
+# clients stay connected to. Stop or restart it on demand: `rbm stop foxglove-bridge`.
 stop = "manual"
 # Optional: in place of the `source_scripts` of [default], for a globally installed package.
 source_scripts = ["/opt/ros/jazzy/setup.bash"]
@@ -713,7 +713,7 @@ command = "ros2 launch infantry_controller infantry_chassis.launch.py"
 description = "ROS2 Infantry Chassis Controller"
 requires = ["soem-bringup"]
 # Optional: default false. Not started by apply, start, enable or restart: on demand
-# with `sudo rbm start infantry-chassis`, or included with `--all`.
+# with `rbm start infantry-chassis`, or included with `--all`.
 start = "manual"
 # Optional: default true. Start on demand, do not start on boot.
 enable = false
@@ -746,10 +746,9 @@ and the demo nodes with nothing but a `name`, a `command` and a `description`.
 
 ### Generated unit structure
 
-`sudo rbm apply` writes one unit per service and brings systemd in line with
-them:
+`rbm apply` writes one unit per service and brings systemd in line with them:
 
-<img src="docs/screenshots/apply.png" width="1121" alt="sudo rbm apply writes the four unit files into /etc/systemd/system, reloads systemd, notes that infantry-chassis is installed but not started, enables the other three for boot and starts them, and finishes: 3 started, 1 installed on demand, 0 kept running">
+<img src="docs/screenshots/apply.png" width="1121" alt="rbm apply writes the four unit files into /etc/systemd/system, reloads systemd, notes that infantry-chassis is installed but not started, enables the other three for boot and starts them, and finishes: 3 started, 1 installed on demand, 0 kept running">
 
 For each service, a unit file is generated roughly like this, in
 `/etc/systemd/system` unless `unit_dir` says otherwise:
@@ -797,11 +796,10 @@ There is no other record of what rbm installed: the first line of a unit says
 which `rbm.toml` it came from, and the checksum tells a file rbm wrote from one
 somebody edited by hand. Such a file is shown as a diff before it is replaced.
 
-A unit is only written, started or removed on what its `rbm.toml` says. Under
-`sudo`, a file counts only when root or the user who ran `sudo` owns it, so
-that nobody can put a service in a shared directory and wait for root to run
-it. Typed without `sudo`, the file is judged by the same rule, before the
-password is asked for.
+A unit is only written, started or removed on what its `rbm.toml` says, and a
+file counts only when root, or the user who typed the command, owns it: nobody
+can put a service in a shared directory and wait for root to run it. The owner
+is checked before the password is asked for.
 
 ### General safety
 
@@ -840,14 +838,14 @@ Run `rbm init` in the workspace to create one, or select one with
 ### A service is `MISSING` in `rbm status`
 
 Its unit is not installed: it came into `rbm.toml` after the last
-`sudo rbm apply`, or was never applied. Run it again.
+`rbm apply`, or was never applied. Run it again.
 
 ### Does `update` or `uninstall` touch my *other* projects?
 
 No. Every command works on the nearest `rbm.toml`, and a unit is only
 written, started or removed on what its own file says. Only a workspace that
 registers others in `submodules` takes them along. Units whose `rbm.toml` is
-gone are `sudo rbm prune`'s, and only those.
+gone are `rbm prune`'s, and only those.
 
 ### How do I run a command across several projects at once?
 
@@ -872,15 +870,15 @@ line, and a checksum as its last, so there is no database to fall out of date.
 ### Why does `rbm` ask for my password?
 
 A command that changes system services, or the files of the machine, needs
-root. Typed without `sudo` in a terminal, it runs again through `sudo` with the
-same arguments, and `sudo` asks for the password right there: on the terminal,
-or on standard input where that is the only terminal, as under a tool that
-opens one for the command. With `SUDO_ASKPASS` set, that program asks instead,
-a terminal or not. With `sudo` in front nothing changes, and from a script,
-where nobody could answer, the command stops and says to rerun it with
-`sudo`. The password is asked for only once what needs no root is done, so a
-wrong name is told first. Either way the files are checked as under `sudo`:
-only those of root, or of the user who typed the command, are run.
+root. Typed in a terminal, `rbm apply` runs again through `sudo` with the same
+arguments, and `sudo` asks for the password right there: on the terminal, or
+on standard input where that is the only terminal, as under a tool that opens
+one for the command. With `SUDO_ASKPASS` set, that program asks instead, a
+terminal or not. `sudo` in front works as always, and from a script, where
+nobody could answer, the command stops and says to rerun it that way. The
+password is asked for only once what needs no root is done, so a wrong name is
+told first. Either way only a file of root, or of the user who typed the
+command, is run.
 
 The same is asked for a config file, or a shell startup file, that only root
 may write, and for `logs` and `status --long` where this user may not read the
@@ -1059,8 +1057,8 @@ Coming from ROS2 Systemd Manager:
 | `ros2_services.yaml`                                  | `rbm.toml`                                                           |
 | `ros2-systemd-manager init`, `add`, `set`             | `rbm init`, `rbm add`, `rbm set`                                     |
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`     |
-| `make install`, `apply`, `update`, `uninstall`        | `sudo rbm install`, `apply`, `update`, `uninstall`                   |
-| `make start`, `stop`, `restart`, `enable`, `disable`  | `sudo rbm start`, `stop`, `restart`, `enable`, `disable`             |
+| `make install`, `apply`, `update`, `uninstall`        | `rbm install`, `apply`, `update`, `uninstall`                        |
+| `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`                  |
 | `make status`, `logs`, `list`                         | `rbm status`, `rbm logs`, `rbm list`                                 |
 | `list --global`                                       | `rbm list --machine`                                                 |
 | `-g`, `--global`: every config ever installed         | `submodules`: one command covers a workspace and those it registers  |

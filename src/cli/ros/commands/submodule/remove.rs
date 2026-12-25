@@ -1,7 +1,7 @@
 //! `rbm submodule remove`: taking a directory out of the `submodules` of the
 //! file above, as `git submodule deinit` unregisters one. Nothing is
-//! uninstalled: the units of that workspace stay, and `sudo rbm uninstall`
-//! run in its directory removes them.
+//! uninstalled: the units of that workspace stay, and `rbm uninstall` run in
+//! its directory removes them.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +15,7 @@ use crate::cli::shell::Shell;
 use super::{same_directory, unknown};
 
 /// What is said of the services of what was unregistered.
-const UNITS: &str =
-    "Their units stay installed: `sudo rbm uninstall` in their directories removes them";
+const UNITS: &str = "Their units stay installed: `rbm uninstall` in their directories removes them";
 
 pub(super) fn run(
     options: &Options,

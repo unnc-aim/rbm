@@ -22,7 +22,7 @@ fn distro(name: &str, generation: Generation) -> Distro {
 }
 
 /// The file reads back, and nothing in it runs yet: the examples are
-/// comments, so `sudo rbm apply` right after `rbm init` has nothing to do.
+/// comments, so `rbm apply` right after `rbm init` has nothing to do.
 fn nothing_running(content: &str) {
     let workspace = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), content).unwrap();
     assert!(workspace.services().is_empty(), "{content}");

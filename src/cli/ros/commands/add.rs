@@ -311,7 +311,7 @@ pub fn run(
     if update {
         return super::units::update(options, shell, &[]);
     }
-    shell.note("`sudo rbm update` brings the services online");
+    shell.note("`rbm update` brings the services online");
     Ok(())
 }
 

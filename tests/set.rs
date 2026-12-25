@@ -524,7 +524,7 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
         ),
         "{shown}"
     );
-    assert!(shown.contains("sudo rbm set build --global"), "{shown}");
+    assert!(shown.contains("run `rbm set build --global`"), "{shown}");
 
     // The options of the subcommand go after its own name.
     let refused = set(

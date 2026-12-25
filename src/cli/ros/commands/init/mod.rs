@@ -17,7 +17,7 @@ use crate::cli::shell::Shell;
 
 pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
     if create(options, minimal, shell)? {
-        shell.note("add services with `rbm add`, then start them with `sudo rbm apply`");
+        shell.note("add services with `rbm add`, then start them with `rbm apply`");
     }
     Ok(())
 }
@@ -336,7 +336,7 @@ fn with_notes(machine: &Machine) -> String {
 #    not on boot.
 # 5) a service can set `start = "manual"` to leave it out of apply, start,
 #    enable and restart. Its unit is still written; start it with
-#    `sudo rbm start <name>`, or include it with `--all`. Useful on demand.
+#    `rbm start <name>`, or include it with `--all`. Useful on demand.
 # 6) a service can set `stop = "manual"` to keep it running: stop, disable,
 #    update and uninstall leave it alone. Name it, or pass `--all`, to stop it.
 # 7) a service can set `user = "root"` to run as root, and `source_scripts` of
@@ -348,17 +348,17 @@ fn with_notes(machine: &Machine) -> String {
 {notes}#
 # Supported commands, each on the nearest rbm.toml by default:
 #   rbm add             ask which packages to run, and write the services
-#   sudo rbm install    write the unit files; nothing is started
-#   sudo rbm apply      write the unit files, start the services, enable them on boot
-#   sudo rbm update     stop what it ran before, remove what is gone, apply
-#   sudo rbm uninstall  stop, disable and remove the services
+#   rbm install         write the unit files; nothing is started
+#   rbm apply           write the unit files, start the services, enable them on boot
+#   rbm update          stop what it ran before, remove what is gone, apply
+#   rbm uninstall       stop, disable and remove the services
 #   rbm status          see what the services are doing
 # {commands}
 #   --all               include the services with start or stop set to manual
 #   --dry-run           list what would be done without changing anything
 #   --force             take yes for every question
-# The commands with sudo need root. Typed without it in a terminal, they ask
-# for the password themselves and go on; `--dry-run` needs no root.
+# The commands that need root ask for the password themselves in a terminal;
+# `--dry-run` needs no root, and in a script `sudo` goes in front.
 
 # Directories below this one that have an rbm.toml of their own, at any depth:
 # the commands run here cover them too.
@@ -463,9 +463,9 @@ fn without_notes(machine: &Machine) -> String {
         r#"# Services of this workspace as systemd units. The file covers everything
 # below this directory, and `rbm` works on the nearest one.
 #
-#   rbm add          add services by looking into the packages of the workspace
-#   sudo rbm apply   write the unit files, start the services, start them on boot
-#   rbm status       see what the services are doing
+#   rbm add     add services by looking into the packages of the workspace
+#   rbm apply   write the unit files, start the services, start them on boot
+#   rbm status  see what the services are doing
 #
 # A service is a [[services]] table at the end of this file, and becomes
 # <name>.service. Everything but name and command is optional:
