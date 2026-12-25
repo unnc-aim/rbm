@@ -450,6 +450,77 @@ fn a_service_sets_the_service_section_through_a_table() {
 }
 
 #[test]
+fn a_table_reads_over_several_lines_whichever_way_toml_writes_one() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let lines = vec![
+        ("CPUAffinity".to_string(), "1 2".to_string()),
+        ("Nice".to_string(), "-5".to_string()),
+        ("PrivateTmp".to_string(), "true".to_string()),
+    ];
+    let environment = vec![
+        ("ROS_DOMAIN_ID".to_string(), "42".to_string()),
+        (
+            "RMW_IMPLEMENTATION".to_string(),
+            "rmw_cyclonedds_cpp".to_string(),
+        ),
+    ];
+
+    // Dotted keys, one on a line, which an editor that knows TOML 1.0 only
+    // takes as they are: the way `rbm init` writes them.
+    write(
+        &path,
+        "[default]\nenvironment.ROS_DOMAIN_ID = 42\n\
+         environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n\
+         options.CPUAffinity = \"1 2\"\noptions.Nice = -5\noptions.PrivateTmp = true\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(environment, unit.environment);
+
+    // TOML 1.1, which rbm reads too: an inline table or a list over several
+    // lines, with comments inside and a comma after the last entry.
+    write(
+        &path,
+        "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  \
+         RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\nsource_scripts = [\n  \
+         \"/opt/ros/jazzy/setup.bash\",\n  \"install/setup.bash\",  # the workspace\n]\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\noptions = {\n  \
+         CPUAffinity = \"1 2\",\n  Nice = -5,\n  PrivateTmp = true,\n}\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(environment, unit.environment);
+    assert_eq!(
+        vec![
+            PathBuf::from("/opt/ros/jazzy/setup.bash"),
+            root.path().join("install/setup.bash"),
+        ],
+        unit.source_scripts
+    );
+
+    // What is wrong inside one is pointed at: the value of `Nice`.
+    let text = "[[services]]\nname = \"a\"\ncommand = \"a\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = [1, 2],\n}\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "invalid type: sequence, expected a string, an integer or a boolean",
+        error.message
+    );
+    assert_eq!(text.rfind("[1, 2]"), error.offset);
+    assert_eq!("[1, 2]".len(), error.length);
+
+    // The two ways of writing a table are not mixed in one.
+    let text = "[default]\nenvironment = { ROS_DOMAIN_ID = 42 }\nenvironment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "cannot extend value of type inline table with a dotted key",
+        error.message
+    );
+    assert_eq!(text.rfind("environment"), error.offset);
+}
+
+#[test]
 fn a_submodule_sits_at_any_depth_and_brings_its_own() {
     let root = TempDir::new().unwrap();
     for directory in [

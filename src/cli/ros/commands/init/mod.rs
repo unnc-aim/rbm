@@ -201,12 +201,11 @@ struct Machine {
     /// The `source_scripts` of `[default]` as a line, commented out without
     /// an installation to source.
     source_scripts: String,
-    /// What the `environment` of `[default]` is for, ending the comment above
-    /// it.
-    example: &'static str,
-    /// The `environment` of `[default]` as a line: the domain of the shell,
-    /// or an empty table, with the example in the comment above.
-    environment: String,
+    /// The variables of `[default]` as lines, one a variable: the domain of
+    /// the shell when there is one, and others that robots often set,
+    /// commented. An inline table stays on one line, which an editor that
+    /// knows TOML 1.0 only insists on; `environment.KEY = value` spreads them.
+    variables: String,
     /// A commented `roscore` for ROS 1, and nothing for ROS 2.
     master: &'static str,
 }
@@ -239,38 +238,100 @@ impl Machine {
         );
         // A domain is what ROS 2 networks are told apart by; ROS 1 is told
         // where to find a machine.
-        let (example, environment, master) = if ros1 {
-            (
-                " For example ROS_IP = 192.168.1.10, for other machines to find this one.",
-                "environment = {}\n".to_string(),
-                "# ROS 1 needs a master before anything else runs.\n\
-                 # [[services]]\n\
-                 # name = \"roscore\"\n\
-                 # command = \"roscore\"\n\
-                 #\n",
+        let unbuffered = (
+            "environment.PYTHONUNBUFFERED = \"1\"",
+            "a Python node prints to the journal at once",
+        );
+        let variables = if ros1 {
+            table(
+                &[],
+                &[
+                    (
+                        "environment.ROS_IP = \"192.168.1.10\"",
+                        "for other machines to find this one",
+                    ),
+                    (
+                        "environment.ROS_MASTER_URI = \"http://192.168.1.10:11311\"",
+                        "where roscore runs, when on another machine",
+                    ),
+                    unbuffered,
+                ],
             )
         } else {
-            let (example, environment) = match domain {
-                Some(domain) => (
-                    " ROS_DOMAIN_ID tells networks apart.",
-                    format!("environment = {{ ROS_DOMAIN_ID = {domain} }}\n"),
+            match domain {
+                Some(domain) => table(
+                    &[(
+                        &format!("environment.ROS_DOMAIN_ID = {domain}"),
+                        "tells networks apart",
+                    )],
+                    &[
+                        (
+                            "environment.ROS_LOCALHOST_ONLY = \"1\"",
+                            "no other machine on the network",
+                        ),
+                        (
+                            "environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"",
+                            "needs the package of that implementation installed",
+                        ),
+                        unbuffered,
+                    ],
                 ),
-                None => (
-                    " For example ROS_DOMAIN_ID = 0, to tell networks apart.",
-                    "environment = {}\n".to_string(),
+                None => table(
+                    &[],
+                    &[
+                        ("environment.ROS_DOMAIN_ID = 0", "tells networks apart"),
+                        (
+                            "environment.ROS_LOCALHOST_ONLY = \"1\"",
+                            "no other machine on the network",
+                        ),
+                        (
+                            "environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"",
+                            "needs the package of that implementation installed",
+                        ),
+                        unbuffered,
+                    ],
                 ),
-            };
-            (example, environment, "")
+            }
         };
         Machine {
             ros1,
             ros_setup,
             source_scripts,
-            example,
-            environment,
-            master,
+            variables,
+            master: if ros1 {
+                "# ROS 1 needs a master before anything else runs.\n\
+                 # [[services]]\n\
+                 # name = \"roscore\"\n\
+                 # command = \"roscore\"\n\
+                 #\n"
+            } else {
+                ""
+            },
         }
     }
+}
+
+/// Lines of a table, a comment at the end of each, the comments in one
+/// column: `real` as it is written, `commented` with a `# ` in front, to take
+/// in by removing it.
+fn table(real: &[(&str, &str)], commented: &[(&str, &str)]) -> String {
+    // The width of the longest line, with a space to spare before a comment.
+    let longest = real
+        .iter()
+        .chain(commented)
+        .map(|(line, _)| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    real.iter()
+        .map(|(line, comment)| format!("{line:width$} # {comment}\n", width = longest + 2))
+        // The `# ` in front of a commented line is part of its width.
+        .chain(
+            commented
+                .iter()
+                .map(|(line, comment)| format!("# {line:longest$} # {comment}\n")),
+        )
+        .collect()
 }
 
 /// The file with everything said, laid out like the one
@@ -280,8 +341,7 @@ fn with_notes(machine: &Machine) -> String {
         ros1,
         ros_setup,
         source_scripts,
-        example,
-        environment,
+        variables,
         master,
     } = machine;
     // The commands of the example services, as the generation writes them.
@@ -331,7 +391,8 @@ fn with_notes(machine: &Machine) -> String {
 # 2) a service can list `requires`, the services of this file that must be up
 #    first. Example: if A requires B, unit A gets Requires=B and After=B.
 # 3) a service can set `options`, settings of the [Service] section, as systemd
-#    takes them. Example: options = {{ CPUAffinity = "1 2", Nice = -5 }}
+#    takes them: options = {{ CPUAffinity = "1 2", Nice = -5 }} on one line, or
+#    options.CPUAffinity = "1 2" on a line of its own.
 # 4) a service can set `enable = false` to start it with the others, but
 #    not on boot.
 # 5) a service can set `start = "manual"` to leave it out of apply, start,
@@ -369,21 +430,23 @@ fn with_notes(machine: &Machine) -> String {
 unit_dir = "/etc/systemd/system"
 wanted_by = "multi-user.target"
 
-# What every service takes, unless one of them says otherwise: the restart
-# policy, the source scripts and the variables. Without `user`, the
+# What every service takes, unless one of them says otherwise: the variables,
+# the restart policy and the source scripts. Without `user`, the
 # services run as whoever deploys this file, with that user's group and home;
 # without `shell`, with the login shell of that user when that is Bash, Zsh,
 # a POSIX shell or Fish, and with `/bin/bash` when it is not.
 [default]
-restart = "on-failure"
+# Variables for every service, a string, an integer or a boolean each; a service
+# adds its own with `environment`, on top of these or in place of their values.
+# An inline table stays on one line; `environment.KEY = value` writes them one
+# a line, and reads the same. Some that robots often set are commented here,
+# ready to take in by removing the `# `.
+{variables}restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command, in order; a relative path
 # starts at this directory.
 {source_scripts}
 
-# Variables for every service. A service adds its own with
-# environment = {{ KEY = "value" }}.{example}
-{environment}
 {master}# Example of a service that:
 #  - is kept running by `stop = "manual"`: apply, update and uninstall
 #    leave it alone
@@ -405,8 +468,9 @@ restart_sec = 3
 # name = "soem-bringup"
 # command = "{soem}"
 # description = "ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)"
-# # Settings of the [Service] section, as systemd takes them.
-# options = {{ CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN", AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN" }}
+# # Settings of the [Service] section, as systemd takes them, a line each.
+# options.CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN"
+# options.AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN"
 # # Or `user = "root"`, to run it as root instead.
 #
 # Example of a service that:
@@ -425,13 +489,16 @@ restart_sec = 3
 # # Started, but not on boot.
 # enable = false
 #
-# Example of a service that uses CPU affinity to restrict which cores it can
-# run on.
+# Example of a service that sets where and how it runs: the cores it runs on,
+# a higher priority (-20 is the highest), and the groups that may open serial
+# ports and cameras.
 # [[services]]
 # name = "sp-vision-autoaim"
 # command = "{autoaim}"
 # description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
-# options = {{ CPUAffinity = "1 2 3" }}
+# options.CPUAffinity = "1 2 3"
+# options.Nice = -10
+# options.SupplementaryGroups = "dialout video"
 # # How systemd restarts this one, in place of [default].
 # restart = "always"
 # restart_sec = 10
@@ -442,8 +509,7 @@ restart_sec = 3
         source_scripts = source_scripts,
         notes = notes,
         commands = commands,
-        example = example,
-        environment = environment,
+        variables = variables,
         master = master,
         foxglove = foxglove,
         soem = soem,
@@ -476,8 +542,9 @@ fn without_notes(machine: &Machine) -> String {
 # description = "What it does, as systemd shows it"
 # # Units that must be up first; services of this file.
 # requires = ["power"]
-# # Settings of the [Service] section, as systemd takes them.
-# options = {{ CPUAffinity = "2 3" }}
+# # Settings of the [Service] section, as systemd takes them, a line each.
+# options.CPUAffinity = "2 3"
+# options.Nice = -10
 # # Run as root, in place of whoever deploys this file.
 # user = "root"
 # # In place of the `source_scripts` of [default]; a relative path starts at
@@ -493,7 +560,7 @@ fn without_notes(machine: &Machine) -> String {
 # # Start on boot, which is the default.
 # enable = true
 # # Variables on top of the `environment` in [default].
-# environment = {{ KEY = "value" }}
+# environment.KEY = "value"
 #
 # Directories below this one that have an rbm.toml of their own, at any depth:
 # the commands run here cover them too.
@@ -505,19 +572,20 @@ fn without_notes(machine: &Machine) -> String {
 # and with `/bin/bash` when it is not. A service sets user, group, home,
 # source_scripts, restart, restart_sec or environment of its own.
 [default]
-restart = "on-failure"
+# Variables for every service, a string, an integer or a boolean each; a service
+# adds its own with `environment`, on top of these or in place of their values.
+# An inline table stays on one line; `environment.KEY = value` writes them one
+# a line, and reads the same. Some that robots often set are commented here,
+# ready to take in by removing the `# `.
+{variables}restart = "on-failure"
 restart_sec = 3
 # Scripts a shell sources before it runs a command; a relative path
 # starts at this directory.
 {source_scripts}
-
-# Variables for every service. A service adds its own with
-# environment = {{ KEY = "value" }}.{example}
-{environment}"#,
+"#,
         ros_setup = string(&machine.ros_setup),
         source_scripts = machine.source_scripts,
-        example = machine.example,
-        environment = machine.environment,
+        variables = machine.variables,
         master = machine.master,
         launch = launch,
     )

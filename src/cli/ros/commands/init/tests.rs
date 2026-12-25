@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::cli::ros::config::{ConfigError, Policy};
+
 /// The file names no account and no shell: the services run as whoever
 /// deploys it, in the shell of that user. The commented examples may
 /// still say `user = "root"`.
@@ -47,10 +49,12 @@ fn comments_after_the_last_setting(content: &str) {
         .rev()
         .nth(trailing.len())
         .expect("a setting");
-    // The last setting is the `environment`, or `restart_sec` on a machine
-    // without a distribution, whose `source_scripts` is an example in a comment.
+    // The last setting is `source_scripts`, or `restart_sec` on a machine
+    // without a distribution, whose `source_scripts` is an example in a
+    // comment. The variables come before both, so that none of the lines
+    // offered below them is left for a new service to split.
     assert!(
-        ["environment = ", "restart_sec = "]
+        ["source_scripts = ", "restart_sec = "]
             .iter()
             .any(|start| last.starts_with(start)),
         "{last}"
@@ -62,18 +66,33 @@ fn comments_after_the_last_setting(content: &str) {
     );
 }
 
+/// No inline table runs over several lines: an editor that knows TOML 1.0
+/// only, as the TOML extension of VS Code does, reports a newline inside one,
+/// so the file writes a table with many keys a key on a line of its own.
+/// `rbm` itself reads TOML 1.1, where the other form is allowed too.
+fn tables_on_one_line(content: &str) {
+    for line in content.lines() {
+        assert_eq!(
+            line.matches('{').count(),
+            line.matches('}').count(),
+            "{line}\n{content}"
+        );
+    }
+}
+
 #[test]
 fn a_new_file_reads_back_with_what_the_machine_has() {
     let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
+    tables_on_one_line(&content);
     assert!(
-        content.contains("[default]\nrestart = \"on-failure\"\nrestart_sec = 3\n"),
+        content.contains("restart = \"on-failure\"\nrestart_sec = 3\n"),
         "{content}"
     );
-    // The domain the shell already has goes in as it is.
+    // The domain the shell already has goes in as it is, a line of its own.
     assert!(
-        content.contains("environment = { ROS_DOMAIN_ID = 42 }\n"),
+        content.contains("\nenvironment.ROS_DOMAIN_ID = 42 "),
         "{content}"
     );
     assert!(
@@ -86,17 +105,166 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
         "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
         "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
-        "# options = { CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\", AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\" }",
+        "# options.CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# options.AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\"",
         "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
         "# requires = [\"soem-bringup\"]",
         "# command = \"ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml\"",
-        "# options = { CPUAffinity = \"1 2 3\" }",
+        "# options.CPUAffinity = \"1 2 3\"\n# options.Nice = -10\n# options.SupplementaryGroups = \"dialout video\"",
+        "# environment = { RCUTILS_COLORIZED_OUTPUT = \"0\" }",
         "# Example of a service that:\n#  - is kept running by `stop = \"manual\"`",
     ] {
         assert!(content.contains(example), "{example}\n{content}");
     }
     assert!(!content.contains("roscore"), "{content}");
     assert!(!content.contains("ROS_IP"), "{content}");
+}
+
+/// What the file offers as commented lines, to take in by removing the `# `:
+/// the variables read as variables of `[default]`, and the settings of the
+/// example services as settings of theirs.
+#[test]
+fn what_the_file_offers_reads_once_taken_in() {
+    for (distro, domain, variables) in [
+        (
+            Some(distro("jazzy", Generation::Ros2)),
+            Some("42"),
+            vec![
+                ("ROS_DOMAIN_ID", "42"),
+                ("ROS_LOCALHOST_ONLY", "1"),
+                ("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"),
+                ("PYTHONUNBUFFERED", "1"),
+            ],
+        ),
+        (
+            Some(distro("jazzy", Generation::Ros2)),
+            None,
+            vec![
+                ("ROS_DOMAIN_ID", "0"),
+                ("ROS_LOCALHOST_ONLY", "1"),
+                ("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"),
+                ("PYTHONUNBUFFERED", "1"),
+            ],
+        ),
+        (
+            Some(distro("noetic", Generation::Ros1)),
+            None,
+            vec![
+                ("ROS_IP", "192.168.1.10"),
+                ("ROS_MASTER_URI", "http://192.168.1.10:11311"),
+                ("PYTHONUNBUFFERED", "1"),
+            ],
+        ),
+    ] {
+        for minimal in [false, true] {
+            let content = template(distro.as_ref(), domain, minimal);
+            let text = taken_in(&content, &["[default]"]);
+            let defaults = read(&text).unwrap().file.default;
+            let set: Vec<(&str, &str)> = defaults
+                .environment
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.0.as_str()))
+                .collect();
+            assert_eq!(variables, set, "{text}");
+        }
+    }
+
+    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
+    let settings = |parts: &[&str]| {
+        let text = taken_in(&content, parts);
+        read(&text)
+            .map(|workspace| workspace.units())
+            .map_err(|error| format!("{}\n{text}", error.message))
+    };
+    let own = |parts: &[&str]| settings(parts).map(|mut units| units.remove(0));
+
+    let soem = own(&["soem-bringup"]).unwrap();
+    assert_eq!(
+        vec![
+            (
+                "CapabilityBoundingSet".to_string(),
+                "CAP_NET_RAW CAP_NET_ADMIN".to_string()
+            ),
+            (
+                "AmbientCapabilities".to_string(),
+                "CAP_NET_RAW CAP_NET_ADMIN".to_string()
+            ),
+        ],
+        soem.options
+    );
+    let bridge = own(&["foxglove-bridge"]).unwrap();
+    assert_eq!(Policy::Manual, bridge.stop);
+    let vision = own(&["sp-vision-autoaim"]).unwrap();
+    assert_eq!(
+        vec![
+            ("CPUAffinity".to_string(), "1 2 3".to_string()),
+            ("Nice".to_string(), "-10".to_string()),
+            (
+                "SupplementaryGroups".to_string(),
+                "dialout video".to_string()
+            ),
+        ],
+        vision.options
+    );
+    // The variables of the service come on top of those of `[default]`.
+    assert_eq!(
+        vec![
+            ("ROS_DOMAIN_ID".to_string(), "42".to_string()),
+            ("RCUTILS_COLORIZED_OUTPUT".to_string(), "0".to_string()),
+        ],
+        vision.environment
+    );
+    assert_eq!(
+        ("always".to_string(), "10".to_string()),
+        (vision.restart, vision.restart_sec)
+    );
+
+    // The chassis needs the one it requires in the file too.
+    assert!(
+        own(&["infantry-chassis"])
+            .unwrap_err()
+            .contains("requires soem-bringup, which is not defined")
+    );
+    let units = settings(&["soem-bringup", "infantry-chassis"]).unwrap();
+    let chassis = units
+        .into_iter()
+        .find(|unit| unit.name == "infantry-chassis")
+        .unwrap();
+    assert_eq!(vec!["soem-bringup.service".to_string()], chassis.requires);
+    assert_eq!((Policy::Manual, false), (chassis.start, chassis.enable));
+}
+
+fn read(text: &str) -> Result<Workspace, ConfigError> {
+    Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text)
+}
+
+/// The settings of the file, with the variables of `[default]` taken in when
+/// `parts` says `"[default]"`, and then the example services it names, each
+/// with its lines taken in, in the order of the file.
+fn taken_in(content: &str, parts: &[&str]) -> String {
+    let at = content.find("\n[default]\n").unwrap() + 1;
+    let (head, rest) = content.split_at(at);
+    let end = rest.find("\n\n").unwrap_or(rest.len());
+    let (table, examples) = rest.split_at(end);
+    let table = if parts.contains(&"[default]") {
+        table.replace("\n# environment.", "\nenvironment.")
+    } else {
+        table.to_string()
+    };
+    let mut text = format!("{head}{table}\n");
+    for part in parts.iter().filter(|part| **part != "[default]") {
+        let at = examples
+            .find(&format!("# [[services]]\n# name = \"{part}\"\n"))
+            .unwrap();
+        for line in examples[at..].lines() {
+            // A bare `#` ends an example; the last one ends with the file.
+            if line.trim() == "#" {
+                break;
+            }
+            text.push_str(line.strip_prefix("# ").unwrap_or(line));
+            text.push('\n');
+        }
+    }
+    text
 }
 
 #[test]
@@ -111,7 +279,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
     // A domain is ROS 2's, and so is `rbm set`; ROS 1 is told where to find
     // the master.
     assert!(
-        content.contains("For example ROS_IP = 192.168.1.10"),
+        content.contains("\n# environment.ROS_IP = \"192.168.1.10\" "),
         "{content}"
     );
     assert!(!content.contains("ROS_DOMAIN_ID"), "{content}");
@@ -148,12 +316,12 @@ fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
         "{content}"
     );
     assert!(
-        content.contains("For example ROS_DOMAIN_ID = 0"),
+        content.contains("\n# environment.ROS_DOMAIN_ID = 0 "),
         "{content}"
     );
-    // Without a domain in the shell, the `environment` is an empty table
-    // under the example, and the file ends on the examples of the services.
-    assert!(content.contains("environment = {}\n"), "{content}");
+    // Without a domain in the shell, no variable is set: the ones offered
+    // are under a comment, and the file ends on the examples of the services.
+    assert!(!content.contains("\nenvironment."), "{content}");
     assert!(
         content.ends_with("# environment = { RCUTILS_COLORIZED_OUTPUT = \"0\" }\n"),
         "{content}"
@@ -182,10 +350,11 @@ fn a_new_file_names_no_account_nor_shell() {
 fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
     let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), true);
     nothing_running(&content);
+    tables_on_one_line(&content);
     // The sections as in the full file, and the file ends on the last of
     // them: a service of `rbm add` goes after it.
     assert!(
-        content.contains("[default]\nrestart = \"on-failure\"\nrestart_sec = 3\n"),
+        content.contains("restart = \"on-failure\"\nrestart_sec = 3\n"),
         "{content}"
     );
     assert!(
@@ -194,14 +363,16 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "{content}"
     );
     assert!(
-        content.ends_with("environment = { ROS_DOMAIN_ID = 42 }\n"),
+        content.ends_with(
+            "source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n"
+        ),
         "{content}"
     );
     // One service with every key, as a comment.
     for key in [
         "# command = \"ros2 launch robot_bringup robot.launch.py\"",
         "# requires = [\"power\"]",
-        "# options = { CPUAffinity = \"2 3\" }",
+        "# options.CPUAffinity = \"2 3\"\n# options.Nice = -10",
         "# user = \"root\"",
         "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]",
         "# restart = \"always\"",
@@ -209,7 +380,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "# start = \"manual\"",
         "# stop = \"manual\"",
         "# enable = true",
-        "# environment = { KEY = \"value\" }",
+        "# environment.KEY = \"value\"",
     ] {
         assert!(content.contains(key), "{key}\n{content}");
     }
@@ -223,8 +394,9 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
     ] {
         assert!(!content.contains(absent), "{absent}\n{content}");
     }
+    // Under seventy lines, half of the full file.
     assert!(
-        content.lines().count() < 60,
+        content.lines().count() < 70,
         "{} lines",
         content.lines().count()
     );
@@ -266,9 +438,13 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
 fn a_minimal_file_for_ros1_starts_with_a_master() {
     let content = template(Some(&distro("noetic", Generation::Ros1)), None, true);
     nothing_running(&content);
-    assert!(content.ends_with("environment = {}\n"), "{content}");
     assert!(
-        content.contains("For example ROS_IP = 192.168.1.10"),
+        content
+            .ends_with("source_scripts = [\"/opt/ros/noetic/setup.bash\", \"devel/setup.bash\"]\n"),
+        "{content}"
+    );
+    assert!(
+        content.contains("\n# environment.ROS_IP = \"192.168.1.10\" "),
         "{content}"
     );
     assert!(
@@ -300,8 +476,9 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         content.replacen(
-            "environment = { ROS_DOMAIN_ID = 42 }\n",
-            "environment = { ROS_DOMAIN_ID = 42 }\n\n[[services]]\nname = \"talker\"\n\
+            "source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
+            "source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n\
+             \n[[services]]\nname = \"talker\"\n\
              command = \"ros2 run demo_nodes_cpp talker\"\n",
             1
         ),

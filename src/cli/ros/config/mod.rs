@@ -82,7 +82,8 @@ pub struct Defaults {
     pub restart_sec: Option<Variable>,
     /// Scripts a shell sources before it runs the command.
     pub source_scripts: Option<Vec<String>>,
-    /// Variables for every service, as `environment = { KEY = "value" }`.
+    /// Variables for every service, as `environment = { KEY = "value" }` or
+    /// as `environment.KEY = "value"` on lines of their own.
     pub environment: IndexMap<String, Variable>,
 }
 

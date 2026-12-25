@@ -673,4 +673,45 @@ mod tests {
             text
         );
     }
+
+    #[test]
+    fn a_table_over_several_lines_stays_as_written() {
+        // As TOML 1.1 allows: rbm reads it, and writes around it.
+        const FILE: &str = "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = -5,\n}\n";
+        const CHANGED: &str = "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\n\n[[services]]\nname = \"bringup\"\ncommand = \"new command\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = -5,\n}\n";
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let entry = |name: &str| Entry {
+            name: name.to_string(),
+            command: "new command".to_string(),
+            description: None,
+            source_scripts: None,
+        };
+
+        write_services(&path, &[(entry("bringup"), true), (entry("vision"), false)]).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            format!("{CHANGED}\n[[services]]\nname = \"vision\"\ncommand = \"new command\"\n"),
+            written
+        );
+        let unit = Workspace::open(&path).unwrap().units().remove(0);
+        assert_eq!(
+            vec![
+                ("CPUAffinity".to_string(), "1 2".to_string()),
+                ("Nice".to_string(), "-5".to_string()),
+            ],
+            unit.options
+        );
+
+        assert!(register_submodule(&path, "driver").unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("submodules = [\"driver\"]\n\n[default]\nenvironment = {\n"),
+            "{text}"
+        );
+        assert!(unregister_submodule(&path, "driver").unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(&written), "{text}");
+    }
 }
