@@ -28,7 +28,7 @@ pub(super) fn with_notes(machine: &Machine) -> String {
             "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml",
         )
     };
-    // `rbm set` is ROS 2's; ROS 1 is told where to find a machine. Under
+    // `rbm set ros2` is ROS 2's; ROS 1 is told where to find a machine. Under
     // launchd the notes are one fewer, and the last says where the logs go.
     let notes = if *ros1 {
         concat!(
@@ -41,10 +41,10 @@ pub(super) fn with_notes(machine: &Machine) -> String {
         concat!(
             "# 8) `environment` in [default] holds variables for every service; ROS_DOMAIN_ID\n",
             "#    there keeps the DDS traffic of this workspace apart.\n",
-            "# 9) `rbm set` writes the ROS DDS variables into the startup files of the shells,\n",
+            "# 9) `rbm set ros2` writes the ROS DDS variables into the startup files of the shells,\n",
             "#    for the terminals where `ros2 topic list` and the like run.\n",
             "#    Typical use: Foxglove shows the topics and a terminal shows none, as\n",
-            "#    the shell is on another domain: `rbm set`, then open a new terminal.\n",
+            "#    the shell is on another domain: `rbm set ros2`, then open a new terminal.\n",
             "# 10) What a service prints goes to /Library/Logs/rbm/<name>.log, which `rbm logs`\n",
             "#    shows: launchd has no journal.\n"
         )

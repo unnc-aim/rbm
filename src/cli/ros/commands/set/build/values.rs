@@ -3,7 +3,7 @@
 //!
 //! A completer offers every value there is, whatever was typed. What fits is
 //! decided for all candidates at once, in the completion engine, as for the
-//! flags of `rbm set`. A value says when the file has the option set already.
+//! flags of `rbm set ros2`. A value says when the file has the option set already.
 
 use clap::builder::StyledStr;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};

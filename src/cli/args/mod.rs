@@ -490,46 +490,12 @@ pub enum Commands {
         command: Option<SubmoduleCommand>,
     },
 
-    /// Write ROS DDS variables into shell startup files, and set up the shell completion and colcon
+    /// Write the ROS 2 DDS variables into shell startup files, set up the shell completion and colcon's defaults
     Set {
-        /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
-        #[arg(
-            long,
-            value_name = "N",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            add = super::ros::commands::set::values::domain_id_completer(),
-            display_order = OWN
-        )]
-        domain_id: Option<String>,
-        /// RMW_IMPLEMENTATION, as cyclonedds, fastrtps or an rmw_* name
-        #[arg(
-            long,
-            value_name = "NAME",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            add = super::ros::commands::set::values::rmw_completer(),
-            display_order = OWN + 1
-        )]
-        rmw: Option<String>,
-        /// ROS_LOCALHOST_ONLY, 0 or 1
-        #[arg(
-            long,
-            value_name = "0|1",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            add = super::ros::commands::set::values::localhost_only_completer(),
-            display_order = OWN + 2
-        )]
-        localhost_only: Option<String>,
-        /// Write into /etc for every user instead of the files of this user
-        #[arg(long, display_order = OWN + 3)]
-        global: bool,
-        #[command(flatten)]
-        confirm: Confirmation,
         #[command(subcommand)]
-        command: Option<SetCommand>,
+        command: SetCommand,
     },
+
 }
 
 impl Commands {
@@ -591,7 +557,8 @@ impl Commands {
                     switches,
                 )
             }
-            Commands::Set { confirm, .. } => (None, Switches::from(confirm)),
+            // The subcommands have options of their own.
+            Commands::Set { .. } => (None, Switches::default()),
         }
     }
 }
@@ -725,9 +692,47 @@ pub enum SubmoduleCommand {
     },
 }
 
-/// What else `rbm set` writes.
+/// What `rbm set` writes. Each subcommand takes its own options, after its name.
 #[derive(Debug, Subcommand)]
 pub enum SetCommand {
+    /// Write ROS_DOMAIN_ID, RMW_IMPLEMENTATION and ROS_LOCALHOST_ONLY into the startup files of the shells
+    Ros2 {
+        /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
+        #[arg(
+            long,
+            value_name = "N",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::domain_id_completer(),
+            display_order = OWN
+        )]
+        domain_id: Option<String>,
+        /// RMW_IMPLEMENTATION, as cyclonedds, fastrtps or an rmw_* name
+        #[arg(
+            long,
+            value_name = "NAME",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::rmw_completer(),
+            display_order = OWN + 1
+        )]
+        rmw: Option<String>,
+        /// ROS_LOCALHOST_ONLY, 0 or 1
+        #[arg(
+            long,
+            value_name = "0|1",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::localhost_only_completer(),
+            display_order = OWN + 2
+        )]
+        localhost_only: Option<String>,
+        /// Write into /etc for every user instead of the files of this user
+        #[arg(long, display_order = OWN + 3)]
+        global: bool,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
     /// Generate, install, or remove the dynamic shell completion
     Completion {
         #[command(subcommand)]
@@ -743,16 +748,6 @@ pub enum SetCommand {
         #[command(flatten)]
         plan: Plan,
     },
-}
-
-impl SetCommand {
-    /// What the subcommand is called on the command line.
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            SetCommand::Completion { .. } => "completion",
-            SetCommand::Build { .. } => "build",
-        }
-    }
 }
 
 /// On or off, as the flags of `rbm set build` take them.
@@ -954,8 +949,102 @@ where
     T: Into<OsString> + Clone,
 {
     let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
-    let matches = command_with_color(clap_color_choice(&args)).try_get_matches_from(args)?;
+    let mut command = command_with_color(clap_color_choice(&args));
+    let matches = match command.try_get_matches_from_mut(args) {
+        Ok(matches) => matches,
+        Err(mut error) => {
+            misplaced(&mut error, &mut command);
+            return Err(error);
+        }
+    };
     Cli::from_arg_matches(&matches)
+}
+
+/// An option given before the name of the subcommand that takes it, as
+/// `rbm set --domain-id 42`: clap can only say it is unexpected, so a tip
+/// says which subcommand it is an option of.
+fn misplaced(error: &mut clap::Error, command: &mut Command) {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::UnknownArgument {
+        return;
+    }
+    let invalid = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(argument)) => argument.clone(),
+        _ => return,
+    };
+    // The usage, `rbm set [OPTIONS] <COMMAND>`, names the command that
+    // refused it; only a command of its own has subcommands to point at.
+    let path = match error.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage)) => usage
+            .to_string()
+            .split_whitespace()
+            .skip(1)
+            .filter(|word| !word.starts_with(['[', '<']))
+            .skip(1)
+            .map(str::to_string)
+            .collect::<Vec<String>>(),
+        _ => return,
+    };
+    if path.is_empty() {
+        return;
+    }
+    let Some(at) = path.iter().try_fold(&mut *command, |at, name| {
+        at.find_subcommand_mut(name.as_str())
+    }) else {
+        return;
+    };
+    let short = invalid
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'));
+    let takes = |argument: &clap::Arg| {
+        if let Some(short) = short {
+            argument.get_short() == short.chars().next()
+        } else {
+            argument.get_long()
+                == Some(
+                    invalid
+                        .trim_start_matches('-')
+                        .split('=')
+                        .next()
+                        .unwrap_or_default(),
+                )
+        }
+    };
+    let takers = at
+        .get_subcommands()
+        .filter(|sub| sub.get_arguments().any(takes))
+        .map(Command::get_name)
+        .collect::<Vec<&str>>();
+    if takers.is_empty() {
+        return;
+    }
+    let mut of = String::new();
+    for (index, taker) in takers.iter().enumerate() {
+        of.push_str(if index == 0 {
+            ""
+        } else if index + 1 == takers.len() {
+            " and "
+        } else {
+            ", "
+        });
+        of.push_str(&format!("`rbm {} {taker}`", path.join(" ")));
+    }
+    let tips = match error.remove(ContextKind::Suggested) {
+        Some(ContextValue::StyledStrs(mut tips)) => {
+            tips.push(
+                format!(
+                    "`{invalid}` is an option of {of}, and goes after the name of the subcommand"
+                )
+                .into(),
+            );
+            tips
+        }
+        _ => vec![
+            format!("`{invalid}` is an option of {of}, and goes after the name of the subcommand")
+                .into(),
+        ],
+    };
+    error.insert(ContextKind::Suggested, ContextValue::StyledStrs(tips));
 }
 
 pub fn command() -> Command {

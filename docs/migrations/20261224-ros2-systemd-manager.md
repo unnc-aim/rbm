@@ -256,7 +256,7 @@ A service is `<name>.service`. The old `unit_name` can be kept as it was, `ros2-
 - `ros2_services.yaml`, once everything runs from `rbm.toml`. `rbm` does not read it.
 - The record and the archive of the old tool, `/root/.config/ros2-systemd-manager/`, once its units are gone.
 - Its Bash completion: `ros2-systemd-manager set --completion off`, run as the user it was installed for, or delete `~/.local/share/bash-completion/completions/ros2-systemd-manager.bash`.
-- The lines its `set` wrote: `rbm set --domain-id 42` rewrites them where they are, for the user, and `rbm set --global` those in `/etc/profile` and `/etc/environment`, without their note of who changed them. The comment `# ROS DDS environment (managed by ros2-systemd-manager)` above such lines stays in the file; delete it by hand.
+- The lines its `set` wrote: `rbm set ros2 --domain-id 42` rewrites them where they are, for the user, and `rbm set ros2 --global` those in `/etc/profile` and `/etc/environment`, without their note of who changed them. The comment `# ROS DDS environment (managed by ros2-systemd-manager)` above such lines stays in the file; delete it by hand.
 - The package: `pip uninstall ros2-systemd-manager`, with `sudo` for an install made with it and without for one made with `--user`.
 
 ## Key by key
@@ -306,29 +306,28 @@ A service is `<name>.service`. The old `unit_name` can be kept as it was, `ros2-
 
 A service is named by its unit or without the suffix, and several can be named.
 
-| ROS2 Systemd Manager                                  | `rbm`                                                                                                          |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `ros2-systemd-manager init`                           | `rbm init`: writes `rbm.toml` only, and no Makefile                                                            |
-| `sudo ros2-systemd-manager install`, `make install`   | `rbm install [SERVICE…]`                                                                                       |
-| `apply`                                               | `rbm apply [SERVICE…]`                                                                                         |
-| `update`                                              | `rbm update [SERVICE…]`                                                                                        |
-| `uninstall`                                           | `rbm uninstall [SERVICE…]`                                                                                     |
-| `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`, each with `[SERVICE…]`                                    |
-| `make start-<unit>` and the rest                      | `rbm start <name>`: a service is named, not a make target                                                      |
-| `make status`, `status-<unit>`, `status-long`         | `rbm status`, `rbm status <name>`, `--long`                                                                    |
-| `make logs`, `logs-recent`                            | `rbm logs`, `rbm logs --recent`, `--lines N`                                                                   |
-| `list`, `list --global`                               | `rbm list`, `rbm list --machine`                                                                               |
-| `-w KEY`                                              | run the command in that workspace                                                                              |
-| `-a`, `--all`                                         | `--all` on the commands that deploy, `--all-packages` on `add`                                                 |
-| `-g`, `--global`                                      | `submodules`, and `--machine` to see every unit. In `rbm`, `--global` names `/etc/rbm/rbm.toml`                |
-| `-f`, `--force`                                       | `--force`                                                                                                      |
-| `-n`, `--dry-run`, on `set` only                      | `--dry-run`, on every command that deploys and on `set`                                                        |
-| `add [TARGET]`, `-u`                                  | `rbm add [TARGET]`, `-u`, and `--external` (`-e`) for packages from outside                                    |
-| `set -d`, `-r`, `-l`                                  | `rbm set --domain-id`, `--rmw`, `--localhost-only`. In `rbm`, `-d` is `--dry-run`, and `-r` belongs to `logs`  |
-| `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`; zsh and fish as well                         |
-| `makefile`                                            | nothing                                                                                                        |
-| `upgrade`                                             | `install.sh` again, or the package manager                                                                     |
-| nothing                                               | `rbm build`, `rbm set build`, `rbm prune`, `rbm submodule`                                                     |
+| ROS2 Systemd Manager                                  | `rbm`                                                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `ros2-systemd-manager init`                           | `rbm init`: writes `rbm.toml` only, and no Makefile                                                                 |
+| `sudo ros2-systemd-manager install`, `make install`   | `rbm install [SERVICE…]`                                                                                            |
+| `apply`                                               | `rbm apply [SERVICE…]`                                                                                              |
+| `update`                                              | `rbm update [SERVICE…]`                                                                                             |
+| `uninstall`                                           | `rbm uninstall [SERVICE…]`                                                                                          |
+| `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`, each with `[SERVICE…]`                                         |
+| `make start-<unit>` and the rest                      | `rbm start <name>`: a service is named, not a make target                                                           |
+| `make status`, `status-<unit>`, `status-long`         | `rbm status`, `rbm status <name>`, `--long`                                                                         |
+| `make logs`, `logs-recent`                            | `rbm logs`, `rbm logs --recent`, `--lines N`                                                                        |
+| `list`, `list --global`                               | `rbm list`, `rbm list --machine`                                                                                    |
+| `-w KEY`                                              | run the command in that workspace                                                                                   |
+| `-a`, `--all`                                         | `--all` on the commands that deploy, `--all-packages` on `add`                                                      |
+| `-g`, `--global`                                      | `submodules`, and `--machine` to see every unit. In `rbm`, `--global` names `/etc/rbm/rbm.toml`                     |
+| `-f`, `--force`                                       | `--force`                                                                                                           |
+| `-n`, `--dry-run`, on `set` only                      | `--dry-run`, on every command that deploys and on `set`                                                             |
+| `add [TARGET]`, `-u`                                  | `rbm add [TARGET]`, `-u`, and `--external` (`-e`) for packages from outside                                         |
+| `set -d`, `-r`, `-l`                                  | `rbm set ros2 --domain-id`, `--rmw`, `--localhost-only`. In `rbm`, `-d` is `--dry-run`, and `-r` belongs to `logs`  |
+| `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`; zsh and fish as well                              |
+| `makefile`                                            | nothing                                                                                                             |
+| nothing                                               | `rbm build`, `rbm set build`, `rbm prune`, `rbm submodule`                                                          |
 
 ### One workspace, both files
 

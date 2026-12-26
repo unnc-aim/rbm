@@ -351,7 +351,7 @@ fn table(real: &[(&str, &str)], commented: &[(&str, &str)]) -> String {
 }
 
 /// The commands of the file, each on the nearest rbm.toml by default; what
-/// `install` and `apply` write is the manager's to say. `rbm set` is ROS 2's.
+/// `install` and `apply` write is the manager's to say. `rbm set ros2` is ROS 2's.
 fn commands(ros1: bool, files: &str) -> String {
     let rest = if ros1 {
         "and start, stop, restart, enable, disable, logs, list and prune."

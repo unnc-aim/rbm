@@ -1,4 +1,4 @@
-//! The values the three flags of `rbm set` take: what each is checked
+//! The values the three flags of `rbm set ros2` take: what each is checked
 //! against before anything is written, and what Tab offers for it.
 //!
 //! A completer offers every value there is, whatever was typed. What fits is

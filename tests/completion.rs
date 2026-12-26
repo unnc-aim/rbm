@@ -498,8 +498,9 @@ fn options_are_offered_where_a_service_belongs_only_as_a_last_resort() {
 #[test]
 fn an_option_offers_its_values_rather_than_more_options() {
     let fixture = fixture();
-    let set =
-        |flag: &str, typed: &str| offered("bash", &fixture.root, &["rbm", "set", flag, typed]);
+    let set = |flag: &str, typed: &str| {
+        offered("bash", &fixture.root, &["rbm", "set", "ros2", flag, typed])
+    };
 
     // What `--rmw` takes, in the attached form too.
     assert_eq!(
@@ -509,7 +510,7 @@ fn an_option_offers_its_values_rather_than_more_options() {
     assert_eq!("cyclonedds", set("--rmw", "c"));
     assert_eq!(
         "--rmw=fastrtps",
-        offered("bash", &fixture.root, &["rbm", "set", "--rmw=f"])
+        offered("bash", &fixture.root, &["rbm", "set", "ros2", "--rmw=f"])
     );
     assert_eq!("0", set("--domain-id", ""));
     assert_eq!("0\n1", set("--localhost-only", ""));
@@ -602,7 +603,12 @@ fn build_offers_the_services_and_after_the_dash_dash_what_colcon_takes() {
 fn what_the_shell_has_is_offered_to_set() {
     let temp = tempfile::tempdir().expect("create the fixture");
     let set = |flag: &str, environment: &[(&str, &str)]| {
-        answer("zsh", temp.path(), environment, &["rbm", "set", flag, ""])
+        answer(
+            "zsh",
+            temp.path(),
+            environment,
+            &["rbm", "set", "ros2", flag, ""],
+        )
     };
 
     // Each with what tells it apart, and the note that this shell has it.
@@ -776,12 +782,12 @@ fn completion_engine_answers_subcommands_flags_and_values() {
 
 #[test]
 fn bash_gets_the_value_of_an_option_joined_to_it_by_an_equal_sign() {
-    // bash breaks `--rmw=fa` at the `=` and names the part after it as the
+    // bash breaks `--rmw=fa` (after `set ros2`) at the `=` and names the part after it as the
     // word being completed: the engine puts the word together again and
     // answers with that part alone.
-    let value = complete("bash", 4, &["rbm", "set", "--rmw", "=", "fa"]);
+    let value = complete("bash", 4, &["rbm", "set", "ros2", "--rmw", "=", "fa"]);
     assert_eq!("fastrtps", stdout(&value));
-    let all = complete("bash", 3, &["rbm", "set", "--rmw", "=", ""]);
+    let all = complete("bash", 4, &["rbm", "set", "ros2", "--rmw", "=", ""]);
     assert_eq!(["cyclonedds", "fastrtps", "rmw_"].join("\n"), stdout(&all));
     let shell = complete("bash", 3, &["rbm", "--color", "=", "nev"]);
     assert_eq!("never", stdout(&shell));

@@ -7,8 +7,7 @@ fn completion(arguments: &[&str]) -> Result<CompletionCommand, clap::Error> {
     all.extend(arguments);
     let cli = parse_from(all)?;
     let Commands::Set {
-        command: Some(SetCommand::Completion { command }),
-        ..
+        command: SetCommand::Completion { command },
     } = cli.command
     else {
         panic!("expected the completion command")
@@ -116,8 +115,8 @@ fn the_file_is_named_before_or_after_the_command_and_the_command_s_wins() {
 #[test]
 fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
     for arguments in [
-        vec!["rbm", "--user", "set"],
-        vec!["rbm", "-c", "x.toml", "set", "--global"],
+        vec!["rbm", "--user", "set", "ros2"],
+        vec!["rbm", "-c", "x.toml", "set", "ros2", "--global"],
         vec!["rbm", "--global", "set", "completion", "install"],
         vec!["rbm", "--user", "set", "build"],
     ] {
@@ -152,7 +151,7 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
     }
     // What a command takes, it takes after its name.
     for arguments in [
-        vec!["rbm", "set", "--force", "--dry-run", "--global"],
+        vec!["rbm", "set", "ros2", "--force", "--dry-run", "--global"],
         vec!["rbm", "init", "-f", "-d"],
         vec!["rbm", "uninstall", "-a", "-f", "-d", "--user"],
         vec!["rbm", "start", "-a", "-d"],
@@ -279,12 +278,11 @@ fn set_build_takes_the_options_of_colcon_build() {
         all.extend(arguments);
         let Commands::Set {
             command:
-                Some(SetCommand::Build {
+                SetCommand::Build {
                     settings,
                     global,
                     plan,
-                }),
-            ..
+                },
         } = parse_from(all)?.command
         else {
             panic!("expected `set build`")
@@ -329,6 +327,122 @@ fn set_build_takes_the_options_of_colcon_build() {
     assert!(!global);
     // An executor colcon does not have is refused.
     assert!(build(&["--executor", "bogus"]).is_err());
+}
+
+#[test]
+fn set_ros2_takes_the_three_variables_after_its_name() {
+    fn ros2(arguments: &[&str]) -> Result<SetCommand, clap::Error> {
+        let mut all = vec!["rbm", "set", "ros2"];
+        all.extend(arguments);
+        let Commands::Set { command } = parse_from(all)?.command else {
+            panic!("expected `set`")
+        };
+        Ok(command)
+    }
+
+    // Each with its value, and bare for its default.
+    let SetCommand::Ros2 {
+        domain_id,
+        rmw,
+        localhost_only,
+        global,
+        confirm,
+    } = ros2(&[
+        "--domain-id",
+        "42",
+        "--rmw",
+        "fastrtps",
+        "--localhost-only=0",
+        "--global",
+        "-f",
+        "-d",
+    ])
+    .unwrap()
+    else {
+        panic!("expected `set ros2`")
+    };
+    assert_eq!(
+        [
+            Some(Given::Value("42".to_string())),
+            Some(Given::Value("fastrtps".to_string())),
+            Some(Given::Value("0".to_string()))
+        ],
+        [domain_id, rmw, localhost_only].map(Given::parse)
+    );
+    // `--global` and the switches are its own.
+    assert!(global && confirm.force && confirm.dry_run);
+
+    let SetCommand::Ros2 {
+        domain_id,
+        rmw,
+        localhost_only,
+        global,
+        confirm,
+    } = ros2(&["--domain-id", "--rmw", "--localhost-only"]).unwrap()
+    else {
+        panic!("expected `set ros2`")
+    };
+    assert_eq!(
+        [Some(Given::Bare), Some(Given::Bare), Some(Given::Bare)],
+        [domain_id, rmw, localhost_only].map(Given::parse)
+    );
+    assert!(!global && !confirm.force && !confirm.dry_run);
+
+    let SetCommand::Ros2 {
+        domain_id,
+        rmw,
+        localhost_only,
+        ..
+    } = ros2(&[]).unwrap()
+    else {
+        panic!("expected `set ros2`")
+    };
+    assert_eq!(
+        [None, None, None],
+        [domain_id, rmw, localhost_only].map(Given::parse)
+    );
+}
+
+#[test]
+fn an_option_before_its_subcommand_is_refused_with_a_tip() {
+    // `rbm set` takes no option of its own any more: an option of a
+    // subcommand, given before its name, says where it goes.
+    for (arguments, tip) in [
+        (
+            vec!["rbm", "set", "--domain-id", "42"],
+            "`--domain-id` is an option of `rbm set ros2`, and goes after the name of the subcommand",
+        ),
+        (
+            vec!["rbm", "set", "--dry-run"],
+            "`--dry-run` is an option of `rbm set ros2` and `rbm set build`, and goes after the name of the subcommand",
+        ),
+        (
+            vec!["rbm", "submodule", "--force"],
+            "`--force` is an option of `rbm submodule add` and `rbm submodule remove`, and goes after the name of the subcommand",
+        ),
+    ] {
+        let error = parse_from(arguments.clone()).expect_err("refused");
+        assert_eq!(2, error.exit_code(), "{arguments:?}");
+        assert!(
+            error.render().to_string().contains(tip),
+            "{arguments:?}: {}",
+            error.render()
+        );
+    }
+
+    // With nothing to point at there is no tip.
+    let plain = parse_from(["rbm", "set", "ros2", "--bogus"]).expect_err("refused");
+    assert!(!plain.render().to_string().contains("tip: `"));
+
+    // With colors on, as the usage is styled then.
+    let colored =
+        parse_from(["rbm", "--color", "always", "set", "--domain-id", "42"]).expect_err("refused");
+    assert!(
+        colored
+            .render()
+            .to_string()
+            .contains("is an option of `rbm set ros2`")
+    );
 }
 
 #[test]

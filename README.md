@@ -31,7 +31,7 @@ Boot Manager for ROS projects.
    - [Submodules](#submodules)
 - [Adding services interactively (`rbm add`)](#adding-services-interactively-rbm-add)
 - [Building (`rbm build`)](#building-rbm-build)
-- [ROS DDS environment (`rbm set`)](#ros-dds-environment-rbm-set)
+- [ROS DDS environment (`rbm set ros2`)](#ros-dds-environment-rbm-set-ros2)
 - [Init](#init)
 - [TOML reference](#toml-reference)
 - [File tracking and safety](#file-tracking-and-safety)
@@ -143,28 +143,28 @@ sudo apt remove rbm
 rbm [OPTIONS] <COMMAND>
 ```
 
-Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine. The other commands run as anyone.
+Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine The other commands run as anyone.
 
-| Command                              | Short form  | What it does                                                                                                                   |
-| ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `rbm init`                           |             | Writes `rbm.toml` for a workspace                                                                                              |
-| `rbm add [TARGET]`                   |             | Adds services by looking into the packages of the workspace                                                                    |
-| `rbm build [SERVICE…] [-- …]`        |             | Runs `colcon build` for the packages the services run, where they run                                                          |
-| `rbm install [SERVICE…]`             | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                           |
-| `rbm apply [SERVICE…]`               |             | Writes the unit files, starts the services named or of the workspace, enables them on boot                                     |
-| `rbm update [SERVICE…]`              |             | Stops what it deployed before and applies; without a name, what the file no longer has is removed as well                      |
-| `rbm start [SERVICE…]`               |             | Starts services                                                                                                                |
-| `rbm stop [SERVICE…]`                |             | Stops services                                                                                                                 |
-| `rbm restart [SERVICE…]`             |             | Restarts services                                                                                                              |
-| `rbm enable [SERVICE…]`              |             | Enables services on boot                                                                                                       |
-| `rbm disable [SERVICE…]`             |             | Disables services on boot                                                                                                      |
-| `rbm uninstall [SERVICE…]`           |             | Stops, disables and removes the services named, or of the workspace                                                            |
-| `rbm prune`                          |             | Removes the units whose `rbm.toml` is gone                                                                                     |
-| `rbm status [SERVICE…]`              | `st`        | Shows what the services are doing                                                                                              |
-| `rbm logs [SERVICE…]`                | `log`       | Follows the logs of the services                                                                                               |
-| `rbm list`                           | `ls`        | Prints the unit names, one per line                                                                                            |
-| `rbm submodule …`                    |             | Shows the registered directories, registers and removes them                                                                   |
-| `rbm set [completion … \| build …]`  |             | Writes the ROS DDS variables into shell startup files, installs the shell completion, and sets the defaults of `colcon build`  |
+| Command                                      | Short form  | What it does                                                                                                                     |
+| -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `rbm init`                                   |             | Writes `rbm.toml` for a workspace                                                                                                |
+| `rbm add [TARGET]`                           |             | Adds services by looking into the packages of the workspace                                                                      |
+| `rbm build [SERVICE…] [-- …]`                |             | Runs `colcon build` for the packages the services run, where they run                                                            |
+| `rbm install [SERVICE…]`                     | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                             |
+| `rbm apply [SERVICE…]`                       |             | Writes the unit files, starts the services named or of the workspace, enables them on boot                                       |
+| `rbm update [SERVICE…]`                      |             | Stops what it deployed before and applies; without a name, what the file no longer has is removed as well                        |
+| `rbm start [SERVICE…]`                       |             | Starts services                                                                                                                  |
+| `rbm stop [SERVICE…]`                        |             | Stops services                                                                                                                   |
+| `rbm restart [SERVICE…]`                     |             | Restarts services                                                                                                                |
+| `rbm enable [SERVICE…]`                      |             | Enables services on boot                                                                                                         |
+| `rbm disable [SERVICE…]`                     |             | Disables services on boot                                                                                                        |
+| `rbm uninstall [SERVICE…]`                   |             | Stops, disables and removes the services named, or of the workspace                                                              |
+| `rbm prune`                                  |             | Removes the units whose `rbm.toml` is gone                                                                                       |
+| `rbm status [SERVICE…]`                      | `st`        | Shows what the services are doing                                                                                                |
+| `rbm logs [SERVICE…]`                        | `log`       | Follows the logs of the services                                                                                                 |
+| `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
+| `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
+| `rbm set ros2 … \| completion … \| build …`  |             | Writes the ROS 2 DDS variables into shell startup files, installs the shell completion, and sets the defaults of `colcon build`  |
 
 A short form is the same command under a shorter spelling: `rbm ls` is `rbm list`. It takes the same options, and it completes on its own.
 
@@ -179,13 +179,13 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 
 `--dry-run` lists what would be done without changing anything, and needs no root; `--force` takes yes for every question. A question on a terminal is answered with the arrow keys, or by typing, and cancelled with Esc or Ctrl+C: with it the command, and nothing is done. Each help page lists only what its command takes:
 
-| Option                      | Commands                                                                                         | What it does                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| `-c`, `--user`, `--global`  | Every command but `set`                                                                          | Which `rbm.toml` is worked on                                                          |
-| `-a`, `--all`               | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                             | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
-| `-f`, `--force`             | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set`, `submodule add` and `remove`  | Take yes for every question                                                            |
-| `-d`, `--dry-run`           | The same, `start` with its kind, `build` and `set build`                                         | List what would be done without changing anything                                      |
-| `--color`, `-v`, `-q`       | Every command                                                                                    | As in Cargo: coloring, diagnostic details, no status lines                             |
+| Option                      | Commands                                                                                              | What it does                                                                           |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `-c`, `--user`, `--global`  | Every command but `set`                                                                               | Which `rbm.toml` is worked on                                                          |
+| `-a`, `--all`               | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                                  | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
+| `-f`, `--force`             | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set ros2`, `submodule add` and `remove`  | Take yes for every question                                                            |
+| `-d`, `--dry-run`           | The same, `start` with its kind, `build` and `set build`                                              | List what would be done without changing anything                                      |
+| `--color`, `-v`, `-q`       | Every command                                                                                         | As in Cargo: coloring, diagnostic details, no status lines                             |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` for `init`, `-l`, `--machine` and `--json` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `-u` for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
 
@@ -206,7 +206,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `-u`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
-- **`set`** — Writes the ROS DDS variables into the startup files of the shells, manages the shell completion, and with `build` sets the defaults of `colcon build` for the user or for the machine. See [ROS DDS environment](#ros-dds-environment-rbm-set).
+- **`set`** — `ros2` writes the ROS DDS variables into the startup files of the shells, `completion` manages the shell completion, and `build` sets the defaults of `colcon build` for the user or for the machine. Each takes its own options after its name. See [ROS DDS environment](#ros-dds-environment-rbm-set-ros2).
 
 ### Exit codes
 
@@ -226,7 +226,7 @@ The columns of `rbm status` are as wide as their widest cell. In a terminal narr
 Completion is dynamic. Each installed file is a small registration script that asks `rbm` for the current candidates, which keeps it in sync with the binary.
 
 - Commands and options complete by their beginning, and options only where the command takes them and no value belongs.
-- An option that takes a value offers its values, not more options: `rbm set --rmw <Tab>` gives `cyclonedds` and `fastrtps`, `--domain-id` the default and the domain of this shell, `--localhost-only` `0` and `1`, with `--rmw=cy<Tab>` too.
+- An option that takes a value offers its values, not more options: `rbm set ros2 --rmw <Tab>` gives `cyclonedds` and `fastrtps`, `--domain-id` the default and the domain of this shell, `--localhost-only` `0` and `1`, with `--rmw=cy<Tab>` too.
 - A service completes by its beginning, by a word inside its name (`bri` for `soem-bringup`) or by scattered letters (`dlt` for `demo-nodes-py-listener`), from the nearest `rbm.toml` and its family.
 - `rbm install <Tab>` offers the services, as `start` does, and so do `apply`, `update` and `uninstall`: after a service the services again, as many as named, and the options of the command after `--`.
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
@@ -235,7 +235,7 @@ Completion is dynamic. Each installed file is a small registration script that a
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm set build` offers `on` and `off` for each of its flags, and what colcon takes for the others, `off` with them; what the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
-- Where a command has subcommands, its options stand beside them, as Cargo lists them: `rbm set <Tab>` gives `completion` and `build` beside every option of `set`.
+- Where a command has subcommands, `Tab` offers them: `rbm set <Tab>` gives `ros2`, `completion` and `build`.
 
 | Shell | Works after install                |
 | ----- | ---------------------------------- |
@@ -374,9 +374,11 @@ Without a service, every workspace of the tree is built whole: this one first, t
 
 The defaults of colcon apply as well: an option written by [`rbm set build`](#defaults-for-colcon-build-rbm-set-build) is used by `rbm build` and by a plain `colcon build` alike, and what follows `--` wins over it.
 
-## ROS DDS environment (`rbm set`)
+## ROS DDS environment (`rbm set ros2`)
 
-Writes the ROS DDS variables into the startup files of the user's shells, for the terminals where `ros2 topic echo` and the like run. The services get theirs from the `environment` of `[default]` instead.
+`rbm set ros2` writes the ROS DDS variables into the startup files of the user's shells, for the terminals where `ros2 topic echo` and the like run. The services get theirs from the `environment` of `[default]` instead.
+
+`rbm set` has no option of its own: `ros2`, `completion` and `build` take theirs after their name, and an option given before it is refused with a tip that says where it goes.
 
 - `ROS_DOMAIN_ID`
 - `RMW_IMPLEMENTATION`, as `cyclonedds` or `fastrtps` stands for it
@@ -384,7 +386,7 @@ Writes the ROS DDS variables into the startup files of the user's shells, for th
 
 ### When to use it
 
-The classic mismatch: Foxglove shows the topics, because it looks through the Foxglove Bridge service, while `ros2 topic list` in a terminal shows none, because the shell is on another domain or middleware than the services. `rbm set` writes those three variables into the shells, with the values the services run with; the [FAQ](#faq) has the whole story.
+The classic mismatch: Foxglove shows the topics, because it looks through the Foxglove Bridge service, while `ros2 topic list` in a terminal shows none, because the shell is on another domain or middleware than the services. `rbm set ros2` writes those three variables into the shells, with the values the services run with; the [FAQ](#faq) has the whole story.
 
 ### What gets written
 
@@ -397,11 +399,11 @@ Only what was asked for is written. A flag given without a value, or no flag at 
 | `--localhost-only [0\|1]`  | `ROS_LOCALHOST_ONLY`                         | `1`                        |
 
 ```bash
-rbm set                                 # asks, then writes the three defaults
-rbm set --domain-id 42                  # only ROS_DOMAIN_ID
-rbm set --domain-id 42 --rmw fastrtps   # the domain and the middleware
-rbm set --dry-run --domain-id 42        # lists the files and the lines, writes nothing
-rbm set --global                      # /etc/profile and /etc/environment
+rbm set ros2                                 # asks, then writes the three defaults
+rbm set ros2 --domain-id 42                  # only ROS_DOMAIN_ID
+rbm set ros2 --domain-id 42 --rmw fastrtps   # the domain and the middleware
+rbm set ros2 --dry-run --domain-id 42        # lists the files and the lines, writes nothing
+rbm set ros2 --global                        # /etc/profile and /etc/environment
 ```
 
 ### Files touched and safety
@@ -409,10 +411,10 @@ rbm set --global                      # /etc/profile and /etc/environment
 `~/.bashrc`, `~/.bash_profile` (or `.profile`), `~/.zshrc` and `~/.config/fish/config.fish`: those of the shells that are installed, or whose file is there already. `--global` writes `/etc/profile` and `/etc/environment` instead, as root. A startup file that only root may write is written as root too: the password is asked for before the first question.
 
 - **Existing assignments change in place.** An assignment a file already has is changed where it is, never duplicated.
-- **The rest goes into one block of rbm's**, at the end of the file, which `rbm set` finds again next time.
+- **The rest goes into one block of rbm's**, at the end of the file, which `rbm set ros2` finds again next time.
 - **`--dry-run` lists every file and the line it would get**, and writes nothing.
 
-`rbm set completion` manages the shell completion, which is [dynamic](#shell-completion): `generate SHELL` prints the script of one shell, `install` puts the files where bash, zsh and fish look and adds the startup-file hook some need, and `uninstall` removes both. `--user` and `--global` choose between the files of this user and those of the machine, `--shell` names the shells instead of all three, `--no-rc` leaves the startup files alone, and `--root DIR` stages everything under a directory, for packages. It takes no option of `rbm set` itself.
+`rbm set completion` manages the shell completion, which is [dynamic](#shell-completion): `generate SHELL` prints the script of one shell, `install` puts the files where bash, zsh and fish look and adds the startup-file hook some need, and `uninstall` removes both. `--user` and `--global` choose between the files of this user and those of the machine, `--shell` names the shells instead of all three, `--no-rc` leaves the startup files alone, and `--root DIR` stages everything under a directory, for packages.
 
 ### Defaults for `colcon build` (`rbm set build`)
 
@@ -442,7 +444,7 @@ rbm set build --global --symlink-install   # for every user of the machine
 - **A file colcon cannot read is refused**, rather than written into: colcon skips one that is not YAML or not a mapping of verbs, and so would lose what was added.
 - **For the whole machine**, `--global` writes `/etc/colcon/defaults.yaml`, as root, and points the shells of the machine at it with `COLCON_DEFAULTS_FILE` in `/etc/profile` and `/etc/environment`, in the block of rbm's: colcon has no file of its own for a machine. After a new terminal, every `colcon build` reads that file, whichever user runs it; in a shell pointed at it, `rbm set build` without `--global` refuses to write it and says why. A `colcon_defaults.yaml` in a workspace is read by colcon on top of it, for what is true there.
 
-The options of `set build` go after `build`, as `rbm set build --dry-run`; an option of `rbm set` before it is refused.
+The options of `set build` go after `build`, as `rbm set build --dry-run`.
 
 ## Init
 
@@ -740,14 +742,14 @@ A classic ROS 2 symptom, and the main reason `rbm set` exists. It is almost alwa
 - **Foxglove** reaches the data *through the Foxglove Bridge service*, so it sees whatever the bridge sees, whatever the terminal says.
 - An **interactive shell** uses its own DDS settings. Where they differ from the services', `ros2` ends up on another domain than the stack, so the topics look missing.
 
-`rbm set` aligns a shell with the services in one shot:
+`rbm set ros2` aligns a shell with the services in one shot:
 
 ```bash
-rbm set --domain-id 42     # the domain the services run with
+rbm set ros2 --domain-id 42     # the domain the services run with
 ros2 topic list            # run this in a NEW terminal afterwards
 ```
 
-### `rbm set` ran, but `ros2 topic list` is still empty
+### `rbm set ros2` ran, but `ros2 topic list` is still empty
 
 It writes into startup files, which only **new** shells read. Open a fresh terminal, so that the variables are loaded.
 

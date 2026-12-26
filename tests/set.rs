@@ -50,7 +50,7 @@ fn is_root() -> bool {
 #[test]
 fn a_variable_goes_into_a_block_of_rbm_s_in_the_startup_files() {
     let home = home();
-    let output = set(home.path(), &["set", "--domain-id", "42"]);
+    let output = set(home.path(), &["set", "ros2", "--domain-id", "42"]);
     assert!(output.status.success(), "{}", text(&output));
 
     assert_eq!(
@@ -86,7 +86,7 @@ fn an_assignment_the_file_already_has_is_changed_where_it_is() {
     .unwrap();
     let output = set(
         home.path(),
-        &["set", "--domain-id", "7", "--rmw", "fastrtps"],
+        &["set", "ros2", "--domain-id", "7", "--rmw", "fastrtps"],
     );
 
     assert!(output.status.success(), "{}", text(&output));
@@ -101,7 +101,7 @@ fn an_assignment_the_file_already_has_is_changed_where_it_is() {
     // Running the same again changes nothing.
     let again = set(
         home.path(),
-        &["set", "--domain-id", "7", "--rmw", "fastrtps"],
+        &["set", "ros2", "--domain-id", "7", "--rmw", "fastrtps"],
     );
     assert!(
         text(&again).contains("every file already has these values"),
@@ -115,7 +115,10 @@ fn nothing_given_takes_the_defaults_and_a_dry_run_writes_nothing() {
     let home = home();
 
     // A dry run plans and leaves every file alone.
-    let planned = set(home.path(), &["set", "--domain-id", "42", "--dry-run"]);
+    let planned = set(
+        home.path(),
+        &["set", "ros2", "--domain-id", "42", "--dry-run"],
+    );
     assert!(planned.status.success());
     let shown = text(&planned);
     assert!(shown.contains("Planned"), "{shown}");
@@ -124,7 +127,7 @@ fn nothing_given_takes_the_defaults_and_a_dry_run_writes_nothing() {
     assert!(!home.path().join(".profile").exists());
 
     // No flag: the three defaults, confirmed with nobody there to answer.
-    let defaults = set(home.path(), &["set"]);
+    let defaults = set(home.path(), &["set", "ros2"]);
     assert!(defaults.status.success());
     assert!(
         text(&defaults).contains("Their defaults will be written:"),
@@ -144,7 +147,7 @@ fn nothing_given_takes_the_defaults_and_a_dry_run_writes_nothing() {
 #[test]
 fn a_value_that_makes_no_sense_is_refused_before_anything_is_written() {
     let home = home();
-    let refused = set(home.path(), &["set", "--domain-id", "300"]);
+    let refused = set(home.path(), &["set", "ros2", "--domain-id", "300"]);
     assert_eq!(Some(101), refused.status.code());
     assert!(
         text(&refused).contains("a number from 0 to 232"),
@@ -153,7 +156,7 @@ fn a_value_that_makes_no_sense_is_refused_before_anything_is_written() {
     );
     assert_eq!("# my bashrc\n", read(&home.path().join(".bashrc")));
 
-    let refused = set(home.path(), &["set", "--rmw", "zenoh"]);
+    let refused = set(home.path(), &["set", "ros2", "--rmw", "zenoh"]);
     assert_eq!(Some(101), refused.status.code());
     assert!(
         text(&refused).contains("use one of: cyclonedds, fastrtps"),
@@ -167,7 +170,7 @@ fn global_names_the_files_of_the_machine() {
     let home = home();
     let planned = set(
         home.path(),
-        &["set", "--global", "--domain-id", "42", "--dry-run"],
+        &["set", "ros2", "--global", "--domain-id", "42", "--dry-run"],
     );
     assert!(planned.status.success());
     let shown = text(&planned);
@@ -175,7 +178,10 @@ fn global_names_the_files_of_the_machine() {
     // /etc/environment is not a shell script: no `export` there.
     assert!(shown.contains("add: ROS_DOMAIN_ID=42"), "{shown}");
     if !is_root() {
-        let refused = set(home.path(), &["set", "--global", "--domain-id", "42"]);
+        let refused = set(
+            home.path(),
+            &["set", "ros2", "--global", "--domain-id", "42"],
+        );
         assert_eq!(Some(101), refused.status.code());
         assert!(
             text(&refused).contains("rerun it with sudo"),
@@ -194,7 +200,7 @@ fn a_startup_file_only_root_may_write_is_written_as_root() {
     let home = home();
     let file = home.path().join(".bashrc");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let refused = set(home.path(), &["set", "--domain-id", "42"]);
+    let refused = set(home.path(), &["set", "ros2", "--domain-id", "42"]);
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     // From a script, where nobody could answer: said before anything is
     // written, and the file is as it was.
@@ -212,7 +218,7 @@ fn a_startup_file_only_root_may_write_is_written_as_root() {
 fn a_bash_profile_keeps_bash_from_reading_profile_so_that_is_the_file() {
     let home = home();
     std::fs::write(home.path().join(".bash_profile"), "# login\n").unwrap();
-    let output = set(home.path(), &["set", "--domain-id", "42"]);
+    let output = set(home.path(), &["set", "ros2", "--domain-id", "42"]);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(
         format!("# login\n\n{BLOCK}"),
@@ -232,21 +238,20 @@ fn the_completion_is_set_by_set_and_takes_no_option_of_it() {
     let bare = set(home.path(), &["set", "completion"]);
     assert_eq!(Some(2), bare.status.code());
 
-    // The completion has options of its own: those of `rbm set` are refused
-    // rather than ignored.
-    for arguments in [
-        &["set", "--domain-id", "1", "completion", "generate", "bash"][..],
-        &["set", "--global", "completion", "install", "--user"][..],
-        &["set", "--dry-run", "completion", "uninstall", "--user"][..],
-    ] {
-        let refused = set(home.path(), arguments);
-        assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
-        assert!(
-            text(&refused).contains("`rbm set completion` takes no option of `rbm set`"),
-            "{}",
-            text(&refused)
-        );
-    }
+    // `rbm set` takes no option of its own: one of its subcommands, given
+    // before the name of it, is refused with a tip that says where it goes.
+    let refused = set(
+        home.path(),
+        &["set", "--domain-id", "1", "completion", "generate", "bash"],
+    );
+    assert_eq!(Some(2), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains(
+            "tip: `--domain-id` is an option of `rbm set ros2`, and goes after the name of the subcommand"
+        ),
+        "{}",
+        text(&refused)
+    );
 
     // By itself it prints the script of a shell, and writes nothing here.
     let script = set(home.path(), &["set", "completion", "generate", "bash"]);
@@ -531,9 +536,11 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
         home.path(),
         &["set", "--global", "build", "--symlink-install"],
     );
-    assert_eq!(Some(101), refused.status.code());
+    assert_eq!(Some(2), refused.status.code());
     assert!(
-        text(&refused).contains("`rbm set build` takes no option of `rbm set`"),
+        text(&refused).contains(
+            "tip: `--global` is an option of `rbm set ros2` and `rbm set build`, and goes after the name of the subcommand"
+        ),
         "{}",
         text(&refused)
     );

@@ -1,4 +1,5 @@
-//! `rbm set`: writing the ROS DDS environment into the files a shell reads.
+//! `rbm set ros2`: writing the ROS 2 DDS environment into the files a shell
+//! reads.
 //!
 //! Only the variables asked for are written. A flag given without a value, or
 //! no flag at all, takes its default after a confirmation, as the earlier tool
@@ -279,7 +280,7 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
         root::require(
             shell,
             CliError::with_help(
-                "`rbm set --global` writes into /etc, which needs root",
+                "`rbm set ros2 --global` writes into /etc, which needs root",
                 "rerun it with sudo",
             ),
         )?;

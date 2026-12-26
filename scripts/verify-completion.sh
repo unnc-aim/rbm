@@ -174,15 +174,15 @@ for shell in "${shells[@]}"; do
   echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm status $listing' offers ${offered[*]}"
 
   # The values of an option that takes one, where more options used to be
-  # offered. The line is never run: `rbm set` writes the startup files.
-  output="$(press "$shell" "rbm set --rmw $listing" "$work" | tr '\n' ' ')"
+  # offered. The line is never run: `rbm set ros2` writes the startup files.
+  output="$(press "$shell" "rbm set ros2 --rmw $listing" "$work" | tr '\n' ' ')"
   for item in cyclonedds fastrtps; do
     [[ "$output" == *"$item"* ]] ||
-      fail "$shell: 'rbm set --rmw $listing' did not show '$item' (got:$output)"
+      fail "$shell: 'rbm set ros2 --rmw $listing' did not show '$item' (got:$output)"
   done
   [[ "$output" != *--localhost-only* ]] ||
-    fail "$shell: 'rbm set --rmw $listing' offered an option (got:$output)"
-  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set --rmw $listing' offers what --rmw takes, and no option"
+    fail "$shell: 'rbm set ros2 --rmw $listing' offered an option (got:$output)"
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set ros2 --rmw $listing' offers what --rmw takes, and no option"
 
   # What a workspace registers, by the command that shows it; and what
   # `remove` takes, with its dry run, which changes nothing.

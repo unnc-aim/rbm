@@ -59,54 +59,38 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             options,
             shell,
         ),
-        Commands::Set {
-            domain_id,
-            rmw,
-            localhost_only,
-            global,
-            confirm,
-            command,
-        } => {
-            // The completion and the defaults of colcon have options of their
-            // own: those of `rbm set` would be lost on them, so they are
-            // refused rather than ignored.
-            if let Some(command) = command {
-                let own = domain_id.is_some()
-                    || rmw.is_some()
-                    || localhost_only.is_some()
-                    || *global
-                    || confirm.force
-                    || confirm.dry_run;
-                if own {
-                    return Err(CliError::with_help(
-                        format!("`rbm set {}` takes no option of `rbm set`", command.name()),
-                        "the options of the subcommand go after its own name".to_string(),
-                    ));
-                }
-                return match command {
-                    SetCommand::Completion { command } => completions::run(command, shell),
-                    SetCommand::Build {
-                        settings,
-                        global,
-                        plan,
-                    } => set::build::run(
-                        settings,
-                        &Options {
-                            global: *global,
-                            dry_run: plan.dry_run,
-                            ..options.clone()
-                        },
-                        shell,
-                    ),
-                };
+        Commands::Set { command } => match command {
+            SetCommand::Ros2 {
+                domain_id,
+                rmw,
+                localhost_only,
+                global,
+                confirm,
+            } => {
+                let given =
+                    [domain_id, rmw, localhost_only].map(|option| Given::parse(option.clone()));
+                // Its `--global` names the files of the machine, not a rbm.toml.
+                let mut own = options.clone();
+                own.global = *global;
+                own.force = confirm.force;
+                own.dry_run = confirm.dry_run;
+                set::run(&given, &own, shell)
             }
-            // ROS_DOMAIN_ID, RMW_IMPLEMENTATION, ROS_LOCALHOST_ONLY.
-            let given = [domain_id, rmw, localhost_only].map(|option| Given::parse(option.clone()));
-            // Its `--global` names the files of the machine, not a rbm.toml.
-            let mut options = options.clone();
-            options.global = *global;
-            set::run(&given, &options, shell)
-        }
+            SetCommand::Completion { command } => completions::run(command, shell),
+            SetCommand::Build {
+                settings,
+                global,
+                plan,
+            } => set::build::run(
+                settings,
+                &Options {
+                    global: *global,
+                    dry_run: plan.dry_run,
+                    ..options.clone()
+                },
+                shell,
+            ),
+        },
         Commands::Install { services, .. } => units::install(options, shell, services),
         Commands::Apply { services, .. } => units::apply(options, shell, services),
         Commands::Update { services, .. } => units::update(options, shell, services),
