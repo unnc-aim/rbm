@@ -21,6 +21,8 @@ fn set(home: &Path, arguments: &[&str]) -> Output {
     command
         .args(arguments)
         .env("HOME", home)
+        // The fish file follows XDG_CONFIG_HOME: kept inside the home of the test, whatever the machine sets.
+        .env_remove("XDG_CONFIG_HOME")
         // What the shell of this test may name to be asked a password with:
         // a command that needs no root must not reach it.
         .env_remove("SUDO_ASKPASS")
@@ -305,6 +307,7 @@ fn build(home: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Outpu
     command
         .args(arguments)
         .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("COLCON_HOME")
         .env_remove("COLCON_DEFAULTS_FILE")
         .current_dir(home)
@@ -621,6 +624,7 @@ fn wizard(home: &Path, arguments: &[&str]) -> Output {
     command
         .args(arguments)
         .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("COLCON_HOME")
         .env_remove("COLCON_DEFAULTS_FILE")
         .env_remove("ROS_DOMAIN_ID")
@@ -746,6 +750,7 @@ fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
     let output = command
         .args(["set", "--recommended", "--dry-run"])
         .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("COLCON_HOME")
         .env_remove("COLCON_DEFAULTS_FILE")
         .env_remove("ROS_DOMAIN_ID")
@@ -765,12 +770,14 @@ fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
 /// its home and in the shell of [`wizard`].
 fn wizard_on_a_terminal(home: &Path, wait_for: Option<&str>, keys: &[u8]) -> String {
     let home = home.to_str().expect("a path of text");
+    let config = format!("{home}/.config");
     let colcon_home = format!("{home}/.colcon");
     let defaults = format!("{colcon_home}/defaults.yaml");
     on_a_terminal(
         Path::new(home),
         &[
             ("HOME", home),
+            ("XDG_CONFIG_HOME", config.as_str()),
             ("COLCON_HOME", colcon_home.as_str()),
             ("COLCON_DEFAULTS_FILE", defaults.as_str()),
             ("ROS_DOMAIN_ID", ""),
