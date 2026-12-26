@@ -14,13 +14,13 @@ use serde::Serialize;
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
 use crate::cli::ros::commands::submodule;
-use crate::cli::ros::config::{Family, Policy, Unit, Workspace, stem};
+use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace, stem};
 use crate::cli::ros::deploy;
+use crate::cli::ros::deploy::UnitState;
 use crate::cli::ros::deploy::registry::{Managed, Registry};
-use crate::cli::ros::deploy::systemd::{Systemd, UnitState};
 use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
-use super::{locate, machine_directories, pass_on, require_journal};
+use super::{locate, machine, manager, pass_on, require_journal};
 
 pub(super) fn run(
     options: &Options,
@@ -30,11 +30,12 @@ pub(super) fn run(
     machine: bool,
     json: bool,
 ) -> CliResult<()> {
-    let systemd = Systemd::new(shell, options.verbose, false);
     if machine {
-        return machine_status(shell, options, &systemd, long, json);
+        return machine_status(shell, options, long, json);
     }
     let family = locate(options, shell)?;
+    let flavour = family.flavour()?;
+    let manager = manager(shell, options, family.unit_dirs(), flavour);
     let groups = shown(&family, requested)?;
     let units: Vec<Unit> = groups
         .iter()
@@ -51,12 +52,15 @@ pub(super) fn run(
     }
     let names: Vec<String> = units.iter().map(|unit| unit.unit.clone()).collect();
     if long {
-        // `systemctl status` exits non-zero for a unit that is not running;
-        // that is passed on for scripts.
-        require_journal(shell, "status --long")?;
-        return pass_on(systemd.status(&names, 100)?);
+        // `systemctl status` reads the journal, and exits non-zero for a unit
+        // that is not running; that is passed on for scripts. launchd keeps
+        // no journal, and anyone may ask it.
+        if flavour == Flavour::Systemd {
+            require_journal(shell, "status --long")?;
+        }
+        return pass_on(manager.status(&names, 100)?);
     }
-    let states = systemd.show(&names)?;
+    let states = manager.show(&names)?;
     if json {
         shell.result_json(&document(Some(&family), &units, &states));
     } else {
@@ -102,7 +106,7 @@ enum State {
 }
 
 impl State {
-    /// From what systemd says of `unit`; a unit it does not know is not
+    /// From what the manager says of `unit`; a unit it does not know is not
     /// installed.
     fn of(unit: &str, states: &[UnitState]) -> Self {
         match known(unit, states).map(|state| state.active_state.as_str()) {
@@ -150,7 +154,7 @@ impl State {
     }
 }
 
-/// What systemd says of a unit that is installed.
+/// What the manager says of a unit that is installed.
 fn known<'a>(unit: &str, states: &'a [UnitState]) -> Option<&'a UnitState> {
     states
         .iter()
@@ -158,11 +162,13 @@ fn known<'a>(unit: &str, states: &'a [UnitState]) -> Option<&'a UnitState> {
         .filter(|state| state.load_state != "not-found")
 }
 
-/// What systemd says of a unit, and how to show it: its state, what became of
-/// its unit file, and its description.
+/// What the manager says of a unit, and how to show it: its state, what
+/// became of its unit file, and its description, or the one its file gives
+/// where the manager has none, as launchd does not.
 fn state_of<'a>(
     unit: &str,
     states: &'a [UnitState],
+    description: &'a str,
 ) -> (&'static str, StatusStyle, &'a str, &'a str) {
     let state = State::of(unit, states);
     let Some(known) = known(unit, states) else {
@@ -180,12 +186,12 @@ fn state_of<'a>(
         "" => "-",
         other => other,
     };
-    (
-        state.label(),
-        state.style(),
-        file,
-        known.description.as_str(),
-    )
+    let said = if known.description.is_empty() {
+        description
+    } else {
+        known.description.as_str()
+    };
+    (state.label(), state.style(), file, said)
 }
 
 /// The counts of the first line of the text, as `--json` writes them.
@@ -236,8 +242,8 @@ struct Status {
     workspaces: Option<Vec<Block>>,
 }
 
-/// One service as `--json` writes it: what its file says, then what systemd
-/// says of its unit.
+/// One service as `--json` writes it: what its file says, then what the
+/// manager says of its unit.
 #[derive(Debug, Serialize)]
 struct Service {
     /// The name it is called by on the command line.
@@ -250,11 +256,11 @@ struct Service {
     command: Option<String>,
     /// `active`, `changing`, `failed`, `inactive` or `missing`.
     state: &'static str,
-    /// What systemd says beyond the state, as `running` or `dead`; `None`
+    /// What the manager says beyond the state, as `running` or `dead`; `None`
     /// when the unit is not installed.
     sub_state: Option<String>,
-    /// `enabled`, `disabled` or `static`, as systemd says of the unit file;
-    /// `None` when there is none.
+    /// `enabled`, `disabled` or `static`, as the manager says of the unit
+    /// file; `None` when there is none.
     unit_file_state: Option<String>,
     /// `auto` or `manual`: whether the commands that take no names start it.
     start: Option<Policy>,
@@ -269,8 +275,8 @@ struct Service {
 }
 
 impl Service {
-    /// A service with everything its file says, and what systemd says of its
-    /// unit.
+    /// A service with everything its file says, and what the manager says of
+    /// its unit.
     fn of(unit: &Unit, states: &[UnitState]) -> Self {
         let state = State::of(&unit.unit, states);
         let known = known(&unit.unit, states);
@@ -293,8 +299,8 @@ impl Service {
         }
     }
 
-    /// A unit rbm wrote, with what systemd says of it: the file it came from,
-    /// and nothing of what that file says.
+    /// A unit rbm wrote, with what the manager says of it: the file it came
+    /// from, and nothing of what that file says.
     fn managed(managed: &Managed, states: &[UnitState]) -> Self {
         let state = State::of(&managed.unit, states);
         let known = known(&managed.unit, states);
@@ -302,7 +308,9 @@ impl Service {
             name: stem(&managed.unit).to_string(),
             unit: managed.unit.clone(),
             from: managed.origin.clone(),
-            description: known.map(|known| known.description.clone()),
+            description: known
+                .map(|known| known.description.clone())
+                .filter(|description| !description.is_empty()),
             command: None,
             state: state.as_json(),
             sub_state: known.map(|known| known.sub_state.clone()),
@@ -347,9 +355,9 @@ impl Block {
     }
 }
 
-/// The services with what systemd says of them, and every workspace of the
-/// family that declares one of them; all of them when none is declared, as
-/// nothing runs yet.
+/// The services with what the manager says of them, and every workspace of
+/// the family that declares one of them; all of them when none is declared,
+/// as nothing runs yet.
 fn document(family: Option<&Family>, units: &[Unit], states: &[UnitState]) -> Status {
     let declared: HashSet<PathBuf> = units.iter().map(|unit| unit.origin.clone()).collect();
     let workspaces = family
@@ -367,14 +375,9 @@ fn document(family: Option<&Family>, units: &[Unit], states: &[UnitState]) -> St
 }
 
 /// Every unit rbm manages on this machine, grouped by the file it came from.
-fn machine_status(
-    shell: &Shell,
-    options: &Options,
-    systemd: &Systemd,
-    long: bool,
-    json: bool,
-) -> CliResult<()> {
-    let registry = Registry::read(&machine_directories(options, shell)?);
+fn machine_status(shell: &Shell, options: &Options, long: bool, json: bool) -> CliResult<()> {
+    let (directories, flavour) = machine(options, shell)?;
+    let registry = Registry::read(&directories);
     if registry.all().is_empty() {
         if json {
             shell.result_json(&Status {
@@ -393,11 +396,14 @@ fn machine_status(
         .iter()
         .map(|managed| managed.unit.clone())
         .collect();
+    let manager = manager(shell, options, directories, flavour);
     if long {
-        require_journal(shell, "status --long")?;
-        return pass_on(systemd.status(&names, 100)?);
+        if flavour == Flavour::Systemd {
+            require_journal(shell, "status --long")?;
+        }
+        return pass_on(manager.status(&names, 100)?);
     }
-    let states = systemd.show(&names)?;
+    let states = manager.show(&names)?;
     if json {
         shell.result_json(&Status {
             summary: Summary::of(names.iter().map(|unit| State::of(unit, &states))),
@@ -428,7 +434,7 @@ fn machine_status(
             list.group(managed.origin.clone());
             origin = Some(managed.origin.as_path());
         }
-        let (state, style, file, description) = state_of(&managed.unit, &states);
+        let (state, style, file, description) = state_of(&managed.unit, &states, "");
         list.entry(state, &managed.unit, style, &[file, description]);
     }
     shell.result_list(&list);
@@ -461,7 +467,7 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
             list.group(from.clone());
         }
         for unit in units {
-            let (state, style, file, description) = state_of(&unit.unit, states);
+            let (state, style, file, description) = state_of(&unit.unit, states, unit.summary());
             list.entry(state, &unit.unit, style, &[file, description]);
         }
     }
@@ -474,7 +480,6 @@ mod tests {
 
     use crate::cli::ros::deploy;
     use crate::cli::ros::deploy::registry::Managed;
-    use crate::cli::ros::deploy::systemd::UnitState;
     use crate::cli::ros::deploy::tests::Fixture;
     use crate::cli::shell::DIVIDER;
     use crate::cli::test_support::captured_shell;

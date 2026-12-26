@@ -55,6 +55,100 @@ pub fn states_file(log: &Path) -> PathBuf {
     log.with_extension("states")
 }
 
+/// Where the stand-in for `launchctl` keeps the domain: a file per service in
+/// it, with how it is, and `.disabled` with those kept from the boot.
+pub fn launchd_state(directory: &Path) -> PathBuf {
+    directory.join("launchd")
+}
+
+/// A `launchctl` that only writes down what it was asked, in `log`, and keeps
+/// what it was asked in the directory [`launchd_state`] names: a service it
+/// bootstraps is `running` until it is taken out, and whether it is disabled.
+/// `print` answers as launchctl does, and where there is no such service says
+/// so, with the code launchctl exits with.
+pub fn fake_launchctl(directory: &Path, log: &Path) {
+    let path = directory.join("launchctl");
+    let state = launchd_state(directory);
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+state='{state}'
+case "$1" in
+print)
+  label="${{2#system/}}"
+  if [ ! -f "$state/$label" ]; then
+    printf 'Could not find service "%s" in domain for system\n' "$label" >&2
+    exit 113
+  fi
+  printf 'system/%s = {{\n\tactive count = 1\n' "$label"
+  read -r how code <"$state/$label"
+  case "$how" in
+  running) printf '\tstate = running\n\tlast exit code = 0\n' ;;
+  signalled) printf '\tstate = exited\n\tlast terminating signal = Kill\n' ;;
+  *) printf '\tstate = exited\n\tlast exit code = %s\n' "${{code:-0}}" ;;
+  esac
+  printf '}}\n'
+  ;;
+print-disabled)
+  printf 'disabled services = {{\n'
+  if [ -f "$state/.disabled" ]; then
+    while IFS= read -r label; do printf '\t"%s" => disabled\n' "$label"; done <"$state/.disabled"
+  fi
+  printf '}}\n'
+  ;;
+bootstrap)
+  label="$(basename "$3" .plist)"
+  printf 'running\n' >"$state/$label"
+  ;;
+bootout) rm -f "$state/${{2#system/}}" ;;
+enable)
+  label="${{2#system/}}"
+  if [ -f "$state/.disabled" ]; then
+    grep -vxF -- "$label" "$state/.disabled" >"$state/.disabled.new" || true
+    mv "$state/.disabled.new" "$state/.disabled"
+  fi
+  ;;
+disable)
+  label="${{2#system/}}"
+  touch "$state/.disabled"
+  grep -qxF -- "$label" "$state/.disabled" || printf '%s\n' "$label" >>"$state/.disabled"
+  ;;
+*) printf 'the stand-in for launchctl knows no: %s\n' "$*" >&2; exit 1 ;;
+esac
+"#,
+            log = log.display(),
+            state = state.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(log, "").unwrap();
+}
+
+/// What the stand-in for `launchctl` has in its domain from now on, each
+/// service as its label with how it is: `running`, `exited 1` or `signalled`.
+/// What is left out is not in the domain.
+pub fn launchd_says(directory: &Path, services: &[(&str, &str)]) {
+    let state = launchd_state(directory);
+    let kept = std::fs::read(state.join(".disabled")).unwrap_or_default();
+    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join(".disabled"), kept).unwrap();
+    for (label, how) in services {
+        std::fs::write(state.join(label), format!("{how}\n")).unwrap();
+    }
+}
+
+/// The services the stand-in for `launchctl` keeps from the boot, by label.
+pub fn kept_from_boot(directory: &Path) -> Vec<String> {
+    std::fs::read_to_string(launchd_state(directory).join(".disabled"))
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// What `systemctl show` says of units, each as `(unit, active, enabled)`,
 /// where `active` is `active`, `inactive` or `failed`, and `enabled` is
 /// `enabled`, `disabled` or empty for a unit it does not know.

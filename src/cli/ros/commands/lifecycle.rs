@@ -7,11 +7,10 @@
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
 use crate::cli::ros::config::Family;
-use crate::cli::ros::deploy::systemd::{Systemd, UnitState};
-use crate::cli::ros::deploy::{self, Guard};
+use crate::cli::ros::deploy::{self, Guard, Manager, UnitState};
 use crate::cli::shell::Shell;
 
-use super::{locate, require_root, session};
+use super::{locate, manager, require_root, session};
 
 pub(super) fn start(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
     group(
@@ -25,7 +24,7 @@ pub(super) fn start(options: &Options, shell: &Shell, requested: &[String]) -> C
             already: "running already",
         },
         requested,
-        |systemd, units| systemd.start(units),
+        |manager, units| manager.start(units),
     )
 }
 
@@ -41,7 +40,7 @@ pub(super) fn stop(options: &Options, shell: &Shell, requested: &[String]) -> Cl
             already: "stopped already",
         },
         requested,
-        |systemd, units| systemd.stop(units),
+        |manager, units| manager.stop(units),
     )
 }
 
@@ -58,7 +57,7 @@ pub(super) fn restart(options: &Options, shell: &Shell, requested: &[String]) ->
             already: "",
         },
         requested,
-        |systemd, units| systemd.restart(units),
+        |manager, units| manager.restart(units),
     )
 }
 
@@ -74,7 +73,7 @@ pub(super) fn enable(options: &Options, shell: &Shell, requested: &[String]) -> 
             already: "enabled already",
         },
         requested,
-        |systemd, units| systemd.enable(units),
+        |manager, units| manager.enable(units),
     )
 }
 
@@ -90,8 +89,8 @@ pub(super) fn disable(options: &Options, shell: &Shell, requested: &[String]) ->
             already: "disabled already",
         },
         requested,
-        |systemd, units| {
-            systemd.disable_now(units);
+        |manager, units| {
+            manager.disable_now(units);
             Ok(())
         },
     )
@@ -104,7 +103,7 @@ struct Kind {
     verb: &'static str,
     doing: &'static str,
     guard: Guard,
-    /// Whether systemd has a service as this command wants it.
+    /// Whether the manager has a service as this command wants it.
     settled: fn(&UnitState) -> bool,
     /// How a service that is so already is said to be.
     already: &'static str,
@@ -139,11 +138,12 @@ fn group(
     shell: &Shell,
     kind: Kind,
     requested: &[String],
-    act: impl Fn(&Systemd, &[String]) -> CliResult<()>,
+    act: impl Fn(&dyn Manager, &[String]) -> CliResult<()>,
 ) -> CliResult<()> {
     // What needs no root comes first: a wrong file or a wrong name is told
     // without a password being asked for.
     let family = locate(options, shell)?;
+    let flavour = family.flavour()?;
     let units = if requested.is_empty() {
         deploy::units(&family.tree)
             .into_iter()
@@ -161,8 +161,12 @@ fn group(
 
     // A service that is as asked already is left alone, and said; where every
     // one is, nothing runs and no password is asked for.
-    let session = session(shell, options);
-    let (todo, done) = session.systemd.split(&units, kind.settled);
+    let session = session(
+        shell,
+        options,
+        manager(shell, options, family.unit_dirs(), flavour),
+    );
+    let (todo, done) = session.manager.split(&units, kind.settled);
     if todo.is_empty() {
         shell.note(format!(
             "nothing to {}: {} {} {}",
@@ -173,9 +177,9 @@ fn group(
         ));
         return Ok(());
     }
-    require_root(options, shell, kind.verb)?;
+    require_root(options, shell, kind.verb, flavour)?;
     shell.status(kind.doing, deploy::join(&todo));
-    act(&session.systemd, &todo)?;
+    act(session.manager.as_ref(), &todo)?;
     if !done.is_empty() {
         shell.note(format!(
             "{} {} {}",
@@ -209,7 +213,7 @@ mod tests {
     use super::*;
     use crate::cli::ros::config::Workspace;
 
-    /// What systemd says of one unit.
+    /// What the manager says of one unit.
     fn state(active: &str, enabled: &str) -> UnitState {
         UnitState {
             id: "a.service".into(),

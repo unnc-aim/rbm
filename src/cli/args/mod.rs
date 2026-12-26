@@ -110,7 +110,7 @@ impl Scope {
     }
 }
 
-/// The switches of the commands that change what systemd runs.
+/// The switches of the commands that change what the service manager runs.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Switches {
     /// Include services with start or stop set to manual
@@ -247,7 +247,7 @@ pub struct Choices {
         display_order = OWN + 9
     )]
     pub name: Option<String>,
-    /// What the service does, as systemd shows it
+    /// What the service does, as `rbm status` shows it
     #[arg(
         long,
         value_name = "TEXT",
@@ -276,7 +276,7 @@ pub enum Commands {
         confirm: Confirmation,
     },
 
-    /// Write the unit files without starting them
+    /// Put the service files in place without starting them
     #[command(visible_alias = "i")]
     Install {
         /// Services to install, by unit name or without the suffix
@@ -288,7 +288,7 @@ pub enum Commands {
         switches: Switches,
     },
 
-    /// Write the unit files, then start them and enable them on boot
+    /// Put the service files in place, then start them and enable them on boot
     Apply {
         /// Services to apply, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -382,7 +382,7 @@ pub enum Commands {
         /// Services to show (default: every service of this workspace, then of those above it)
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
-        /// Show the full `systemctl status`, with the last log lines
+        /// Show the full status from the service manager, with the last log lines
         #[arg(short, long, display_order = OWN)]
         long: bool,
         /// Show every unit rbm manages on this machine, whichever file declares it
@@ -395,7 +395,7 @@ pub enum Commands {
         scope: Scope,
     },
 
-    /// Show what the services wrote to the journal
+    /// Show what the services wrote to their logs
     #[command(visible_alias = "log")]
     Logs {
         /// Services to show (default: every service of this workspace and its submodules)

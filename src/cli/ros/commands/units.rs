@@ -1,5 +1,5 @@
 //! The commands that put the unit files of a workspace on the machine, bring
-//! systemd in line with them, and take them down again: `install`, `apply`,
+//! the manager in line with them, and take them down again: `install`, `apply`,
 //! `update`, `uninstall` and `prune`. The first four act on the services named
 //! on the command line, wherever of the family they are declared, or without
 //! a name on every service.
@@ -8,12 +8,11 @@ use std::path::PathBuf;
 
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
-use crate::cli::ros::config::{self, Family, Unit};
-use crate::cli::ros::deploy::systemd::Systemd;
+use crate::cli::ros::config::{self, Family, Flavour, Unit};
 use crate::cli::ros::deploy::{self, registry::Registry};
 use crate::cli::shell::Shell;
 
-use super::{changing, changing_when, machine_directories, require_root, session};
+use super::{changing, changing_when, machine, manager, require_root, session};
 
 /// `install`: the unit files written, nothing started. A unit file in place
 /// as the file describes it is left as it is, and said to be unchanged; where
@@ -25,13 +24,22 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
         "install",
         requested,
         |family| selected(family, requested),
-        |_, units| deploy::anything_to_write(units),
+        |_, units, _| deploy::anything_to_write(units),
         |session, _family, units| {
             let installed = deploy::install(session, &units)?;
-            if session.systemd.is_dry_run() {
+            if session.manager.is_dry_run() {
                 return Ok(());
             }
+            // Under launchd a file in place comes at the next boot by itself:
+            // what was written is kept from it until `rbm apply`, which
+            // enables what the file wants at boot.
+            let launchd = session.manager.flavour() == Flavour::Launchd;
+            let parked = &installed.written;
+            if launchd {
+                session.manager.park(parked)?;
+            }
             let count = installed.units.len();
+            let file = if launchd { "plist" } else { "unit file" };
             // What was in place from an install before is said in the count.
             let already = match installed.unchanged.len() {
                 0 => String::new(),
@@ -52,11 +60,17 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
             session.shell.status(
                 "Finished",
                 format!(
-                    "{count} unit file{} in place{already}, none started yet; `rbm apply{names}` starts {}",
+                    "{count} {file}{} in place{already}, none started yet; `rbm apply{names}` starts {}",
                     if count == 1 { "" } else { "s" },
                     if count == 1 { "it" } else { "them" }
                 ),
             );
+            if launchd && !parked.is_empty() {
+                session.shell.note(format!(
+                    "kept from the next boot until then: {}",
+                    deploy::join(parked)
+                ));
+            }
             Ok(())
         },
     )
@@ -72,10 +86,7 @@ pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> C
         "apply",
         requested,
         |family| selected(family, requested),
-        |_, units| {
-            let systemd = Systemd::new(shell, options.verbose, options.dry_run);
-            !deploy::settled(&systemd, units, options.all, !requested.is_empty())
-        },
+        |_, units, manager| !deploy::settled(manager, units, options.all, !requested.is_empty()),
         |session, _family, units| deploy::apply(session, &units),
     )
 }
@@ -94,8 +105,8 @@ pub(super) fn update(options: &Options, shell: &Shell, requested: &[String]) -> 
 }
 
 /// `uninstall`: the services stopped, disabled and removed. One that is not
-/// installed, neither its unit file where rbm puts it nor anything systemd
-/// knows, is said so; where none is, no password is asked for.
+/// installed, neither its unit file where rbm puts it nor anything the
+/// manager knows, is said so; where none is, no password is asked for.
 pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
     changing_when(
         options,
@@ -103,19 +114,14 @@ pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) 
         "uninstall",
         requested,
         |family| selected(family, requested),
-        |_, units| {
+        |_, units, manager| {
             let kept = deploy::kept(units, options.all, !requested.is_empty());
             let taken: Vec<Unit> = units
                 .iter()
                 .filter(|unit| !kept.contains(&unit.unit))
                 .cloned()
                 .collect();
-            !deploy::installed(
-                &Systemd::new(shell, options.verbose, options.dry_run),
-                &deploy::directories(&taken),
-                &taken,
-            )
-            .is_empty()
+            !deploy::installed(manager, &deploy::directories(&taken), &taken).is_empty()
         },
         |session, family, units| {
             let own: usize = family
@@ -172,12 +178,17 @@ fn selected(family: &Family, requested: &[String]) -> CliResult<Vec<Unit>> {
 pub(super) fn prune(options: &Options, shell: &Shell) -> CliResult<()> {
     // What needs no root comes first: a wrong file is told, and where there is
     // nothing to prune that is said, without a password being asked for.
-    let directories = machine_directories(options, shell)?;
+    let (directories, flavour) = machine(options, shell)?;
     let orphaned = orphaned(&directories);
     if !orphaned.is_empty() {
-        require_root(options, shell, "prune")?;
+        require_root(options, shell, "prune", flavour)?;
     }
-    deploy::prune(&session(shell, options), &directories, &orphaned)
+    let session = session(
+        shell,
+        options,
+        manager(shell, options, directories.clone(), flavour),
+    );
+    deploy::prune(&session, &directories, &orphaned)
 }
 
 /// The units whose `rbm.toml` is gone, each with the file it came from.

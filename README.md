@@ -4,18 +4,18 @@
 
 Boot Manager for ROS projects.
 
-`rbm` turns what a ROS workspace declares in one `rbm.toml` into systemd services. They start on boot and come back after a failure, each after the ones it needs; `update` brings systemd in line with the file again and removes only what the file owned. A single binary writes the unit files and ships its own dynamic shell completion: on every Tab the installed script asks `rbm` for the candidates, so services, commands and options complete without regenerating any file.
+`rbm` turns what a ROS workspace declares in one `rbm.toml` into services of the machine, systemd units on Linux and launchd daemons on macOS. They start on boot and come back after a failure, each after the ones it needs; `update` brings the service manager in line with the file again and removes only what the file owned. A single binary writes them and ships its own dynamic shell completion: on every Tab the installed script asks `rbm` for the candidates, so services, commands and options complete without regenerating any file.
 
 ---
 
 ## Highlights
 
-- **One file, many services** — a `[[services]]` table each, with dependencies, settings for the `[Service]` section and a user of its own, all declarative.
+- **One file, many services** — a `[[services]]` table each, with dependencies and a user of its own, and under systemd settings for the `[Service]` section, all declarative.
 - **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `build` builds the package a service runs, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services and sets the defaults of `colcon build`.
 - **Reconcile, don't replace** — `update` stops what it deployed before, removes what the file no longer has and starts the rest; a unit edited by hand is shown as a diff before it is replaced.
 - **Multi-project friendly** — one `rbm.toml` per workspace, and `submodules` let one command cover a workspace and those below it.
 - **Safe by default** — a checksum in every unit, `--dry-run` on the commands that deploy, and as root only a file of root, or of the user who asked for root, is run.
-- **Zero magic** — ordinary systemd unit files, which `systemctl status` explains like any other service.
+- **Zero magic** — ordinary systemd unit files and launchd plists, which `systemctl status` and `launchctl print` explain like any other service.
 
 ## Table of contents
 
@@ -59,7 +59,7 @@ rbm apply
 
 # 5. live happily ever after
 rbm status            # how is everything doing?
-rbm logs              # follow the journal of the services
+rbm logs              # follow the logs of the services
 rbm build demo-talker # changed a package? build the one a service runs
 ```
 
@@ -69,7 +69,7 @@ That's it. The services now survive reboots and restart themselves on failure.
 
 ## Installation
 
-> **Note:** Designed for **Linux with systemd**. The Linux binaries are static, so no particular glibc version is required; on macOS the binary installs and completes, and has nothing to manage.
+> **Note:** The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd.
 
 ### Install script
 
@@ -105,14 +105,14 @@ sudo apt install ./rbm_0.1.0-1_amd64.deb
 
 ### Compatibility
 
-| System                                     | `x86_64` | `aarch64` | How it is checked                                     |
-| ------------------------------------------ | -------- | --------- | ----------------------------------------------------- |
-| Ubuntu 22.04, Ubuntu 24.04, Debian 12      | Yes      | Yes       | Package and installer run in a container per release  |
-| Fedora 41, Rocky Linux 9, openSUSE Leap 15 | Yes      | Yes       | Package and installer run in a container per release  |
-| Arch Linux, Alpine 3.21                    | Yes      | Yes       | Package and installer run in a container per release  |
-| macOS 11 and later                         | Yes      | Yes       | Installer run on Mac runners when a release is built  |
+| System                                      | `x86_64`  | `aarch64`  | How it is checked                                                                                   |
+| ------------------------------------------- | --------- | ---------- | --------------------------------------------------------------------------------------------------- |
+| Ubuntu 22.04, Ubuntu 24.04, Debian 12       | Yes       | Yes        | Package and installer run in a container per release                                                |
+| Fedora 41, Rocky Linux 9, openSUSE Leap 15  | Yes       | Yes        | Package and installer run in a container per release                                                |
+| Arch Linux, Alpine 3.21                     | Yes       | Yes        | Package and installer run in a container per release                                                |
+| macOS 11 and later                          | Yes       | Yes        | Installer run on Mac runners when a release is built; the services with a stand-in for `launchctl`  |
 
-The Linux binaries are static, so no particular glibc version is required. Services need systemd, so they run on Linux only; on macOS the binary installs and completes, and has nothing to manage.
+The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos).
 
 | ROS                   | Status                                                                                                                                                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,7 +143,7 @@ sudo apt remove rbm
 rbm [OPTIONS] <COMMAND>
 ```
 
-Commands that change what systemd runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way where this user may not read the journal of the machine. The other commands run as anyone.
+Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine. The other commands run as anyone.
 
 | Command                              | Short form  | What it does                                                                                                                   |
 | ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -161,7 +161,7 @@ Commands that change what systemd runs need root, and ask for the password thems
 | `rbm uninstall [SERVICE…]`           |             | Stops, disables and removes the services named, or of the workspace                                                            |
 | `rbm prune`                          |             | Removes the units whose `rbm.toml` is gone                                                                                     |
 | `rbm status [SERVICE…]`              | `st`        | Shows what the services are doing                                                                                              |
-| `rbm logs [SERVICE…]`                | `log`       | Follows the journal of the services                                                                                            |
+| `rbm logs [SERVICE…]`                | `log`       | Follows the logs of the services                                                                                               |
 | `rbm list`                           | `ls`        | Prints the unit names, one per line                                                                                            |
 | `rbm submodule …`                    |             | Shows the registered directories, registers and removes them                                                                   |
 | `rbm set [completion … \| build …]`  |             | Writes the ROS DDS variables into shell startup files, installs the shell completion, and sets the defaults of `colcon build`  |
@@ -194,14 +194,14 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 ### Action reference
 
 - **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
-- **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. A unit file in place as `rbm.toml` describes it is left as it is and said to be unchanged; with every one in place already, no password is asked for. **Requires root.**
+- **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. A unit file in place as `rbm.toml` describes it is left as it is and said to be unchanged; with every one in place already, no password is asked for. Under launchd a plist in place comes up at the next boot by itself, so it is kept from it until `rbm apply`. **Requires root.**
 - **`apply`** — Writes the unit files of the services named, or of the workspace, starts the services and enables them on boot. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. **Requires root.**
 - **`update`** — Stops what it deployed before, removes what the file no longer has, then applies. Of the services named, only they are stopped and applied, and nothing is removed. Only the units this file owns are touched. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. A service with neither a unit file in place nor anything systemd knows of it is not installed, and said so; with none installed, no password is asked for. **Requires root.**
 - **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them, and with nothing to prune no password is asked for. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. A service that is as asked already, running, stopped, enabled or disabled, is left alone and said; where every one is, no password is asked for. **Require root.**
-- **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full `systemctl status` with the last log lines, and asks for root where this user may not read the journal, as `logs` does. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file. `--json` prints what is shown as one JSON document on stdout, the family with its workspaces or the machine's units, for a tool to read; `rbm submodule status --json` does the same for what is registered.
-- **`logs`** — `journalctl` over the services, following until Ctrl+C. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root.
+- **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full status from the service manager with the last log lines, and asks for root where this user may not read the journal, as `logs` does. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file. `--json` prints what is shown as one JSON document on stdout, the family with its workspaces or the machine's units, for a tool to read; `rbm submodule status --json` does the same for what is registered.
+- **`logs`** — What the services wrote, following until Ctrl+C: the journal under systemd, a file per service under launchd. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `-u`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
@@ -217,7 +217,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `101` | rbm could not do it; the error says what, and often what to do   |
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
-`rbm status --long` and `rbm logs` run `systemctl` and `journalctl` as they are, and exit with their status; `rbm build` does the same with `colcon`.
+`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`.
 
 The columns of `rbm status` are as wide as their widest cell. In a terminal narrower than the table, the columns on the right are cut short with `...`, the description first; when the output goes to a file or a pipe, nothing is cut.
 
@@ -457,7 +457,7 @@ rbm init
 
 Generates:
 
-- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has, with more variables and settings that robots often set commented in, ready to take in by removing the `#` in front. The file names no account and no shell: the services run as whoever deploys them, in that user's group, home and login shell. A service is added by `rbm add`, or by filling in an example.
+- `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has, with more variables and settings that robots often set commented in, ready to take in by removing the `#` in front. The file names no account and no shell: the services run as whoever deploys them, in that user's group, home and login shell. A service is added by `rbm add`, or by filling in an example. On macOS the file is for launchd, with `[launchd]` in place of `[systemd]`.
 
 For a workspace whose services `rbm add` will write, `rbm init --minimal` gives a short file instead: the commands, one commented service with every key, and the same sections, without the notes and the four examples.
 
@@ -467,7 +467,7 @@ An existing `rbm.toml` is only written again with `--force`. `--user` and `--glo
 
 ## TOML reference
 
-**Sections:** `submodules`, `[systemd]`, `[default]`, `[[services]]`.
+**Sections:** `submodules`, `[systemd]` or `[launchd]`, `[default]`, `[[services]]`. A file has one manager, named by its section; with neither, it is for the one of the machine it is on, systemd on Linux and launchd on macOS.
 
 ### `systemd` — where the units go
 
@@ -475,6 +475,15 @@ An existing `rbm.toml` is only written again with `--force`. `--user` and `--glo
 | ------------ | ---------------------- | ----------------------------------------------- |
 | `unit_dir`   | `/etc/systemd/system`  | Where the unit files go                         |
 | `wanted_by`  | `multi-user.target`    | The target that brings the services up at boot  |
+
+### `launchd` — where the plists go
+
+| Key          | Default                   | What it says                                        |
+| ------------ | ------------------------- | --------------------------------------------------- |
+| `plist_dir`  | `/Library/LaunchDaemons`  | Where the plists go                                 |
+| `log_dir`    | `/Library/Logs/rbm`       | Where each service writes its log, as `<name>.log`  |
+
+Under launchd `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order `rbm apply` starts the services in; and a service takes no `options`, as launchd has no settings to pass on: one that needs capabilities runs as root.
 
 ### `default` — what every service takes
 
@@ -501,7 +510,7 @@ Directories below this one that have an `rbm.toml` of their own, at any depth. T
 
 ### Service entries
 
-A service becomes `<name>.service`. Only `name` and `command` are needed, and it runs where its `rbm.toml` is: a relative path in it starts there.
+A service becomes `<name>.service`, a daemon called `<name>` under launchd. Only `name` and `command` are needed, and it runs where its `rbm.toml` is: a relative path in it starts there.
 
 | Key                                        | Needed  | Default         | What it says                                                                                        |
 | ------------------------------------------ | ------- | --------------- | --------------------------------------------------------------------------------------------------- |
@@ -656,6 +665,59 @@ The last four lines are rbm's own: they say which `rbm.toml` the unit came from 
 
 The line is written in the dialect of `shell`: `source` as above for Bash and Zsh, `.` for a POSIX shell such as `sh`. Fish has no parameter to hand the command on with, so its unit carries the command inside the line, in single quotes: `ExecStart=fish -lc "source \"<source script>\" && exec bash -c '<command>'"`.
 
+Under launchd each service is a plist, in `/Library/LaunchDaemons` unless `plist_dir` says otherwise, with the same lines of rbm at its end, as a comment that XML passes over:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>listener</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/zsh</string>
+        <string>-lc</string>
+        <string>source "<source script>" && exec bash -c "$1"</string>
+        <string>rbm</string>
+        <string>ros2 run demo_nodes_cpp listener</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string><the directory of the rbm.toml></string>
+    <key>UserName</key>
+    <string><user></string>
+    <key>GroupName</key>
+    <string><group></string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string><home></string>
+        <key>ROS_DOMAIN_ID</key>
+        <string>42</string>
+    </dict>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>3</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Library/Logs/rbm/listener.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/rbm/listener.log</string>
+    <!-- Managed by rbm from <the rbm.toml it came from>
+         Do not edit this file: rbm writes it again at the next `rbm install`.
+         To change the service, edit that rbm.toml and run `rbm apply`.
+         rbm checksum: <checksum of the rest> -->
+</dict>
+</plist>
+```
+
+`restart = "always"` is `<true/>` in place of the dictionary, and `never` writes neither key. What the service prints goes to its log file.
+
 ## File tracking and safety
 
 There is no other record of what rbm installed: the last lines of a unit file say which `rbm.toml` it came from, and the checksum tells a file rbm wrote from one somebody edited by hand. Such a file is shown as a diff before it is replaced.
@@ -674,7 +736,7 @@ A unit is only written, started or removed on what its `rbm.toml` says, and a fi
 
 A classic ROS 2 symptom, and the main reason `rbm set` exists. It is almost always a **DDS environment mismatch**:
 
-- The systemd services run with the `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` and `ROS_LOCALHOST_ONLY` of the `environment` in `[default]`.
+- The services run with the `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` and `ROS_LOCALHOST_ONLY` of the `environment` in `[default]`.
 - **Foxglove** reaches the data *through the Foxglove Bridge service*, so it sees whatever the bridge sees, whatever the terminal says.
 - An **interactive shell** uses its own DDS settings. Where they differ from the services', `ros2` ends up on another domain than the stack, so the topics look missing.
 
@@ -711,17 +773,17 @@ Set `stop = "manual"` on it. Then `stop`, `disable`, `apply`, `update` and `unin
 
 ### Where does rbm store its data?
 
-Nowhere else: each unit file ends with the `rbm.toml` it came from and a checksum of all the lines before, so there is no database to fall out of date. `status --machine` and `list --machine` find the units by those lines.
+Nowhere else: each unit file, and each plist, ends with the `rbm.toml` it came from and a checksum of all the lines before, so there is no database to fall out of date. `status --machine` and `list --machine` find the units by those lines.
 
 ### Why does `rbm` ask for my password?
 
 A command that changes system services, or the files of the machine, needs root. Typed in a terminal, `rbm apply` runs again through `sudo` with the same arguments, and `sudo` asks for the password right there: on the terminal, or on standard input where that is the only terminal, as under a tool that opens one for the command. With `SUDO_ASKPASS` set, that program asks instead, a terminal or not. `sudo` in front works as always, and from a script, where nobody could answer, the command stops and says to rerun it that way. The password is asked for only once what needs no root is done, so a wrong name is told first. Either way only a file of root, or of the user who typed the command, is run.
 
-The same is asked for a config file, or a shell startup file, that only root may write, and for `logs` and `status --long` where this user may not read the journal of the machine; joining the group `systemd-journal` spares that. A `--dry-run` changes nothing, so it needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
+The same is asked for a config file, or a shell startup file, that only root may write, for `logs` and `status --long` where this user may not read the journal of the machine; joining the group `systemd-journal` spares the journal. A `--dry-run` changes nothing, so it needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
 
 ### Can the services run on macOS?
 
-No: they need systemd, so they run on Linux only. On macOS the binary installs and completes, and has nothing to manage.
+Yes, under launchd. `rbm init` writes the file for it there, with `[launchd]` in place of `[systemd]`, and the commands are the same: `rbm apply` puts a plist per service into `/Library/LaunchDaemons`, brings the services up and enables them on boot. What a service prints goes to `/Library/Logs/rbm/<name>.log`, which `rbm logs` follows, as launchd has no journal. A service takes no `options` there, and one that needs capabilities runs as root.
 
 ## Development
 
@@ -742,46 +804,50 @@ The integration tests run the installed hooks in the real shells of the machine:
 
 A directory is one part of the program, named by what it does: its `mod.rs` lists what is inside and holds what the modules share, and a directory that outgrows a handful of files is split again by role.
 
-```text
+```bash
 src/
-├── main.rs                      the executable
+├── main.rs                      # the executable
 ├── lib.rs
 └── cli/
-    ├── mod.rs                   run, and dispatch to a group
-    ├── color.rs, shell.rs, style.rs, context.rs, error.rs   what Cargo's output looks like
-    ├── root.rs                  running as root, and getting there through sudo
+    ├── mod.rs                   # run, and dispatch to a group
+    ├── color.rs, shell.rs, style.rs, context.rs, error.rs   # what Cargo's output looks like
+    ├── root.rs                  # running as root, and getting there through sudo
     ├── test_support.rs
-    ├── args/                    the command line
-    ├── completions/             the dynamic completion, and `set completion`
-    │   ├── mod.rs               run
-    │   ├── engine/              answers a request
-    │   │   ├── matching.rs      loose matches, ranked
-    │   │   ├── scripts.rs       what the shells load
-    │   │   └── values.rs        the services of the nearest rbm.toml, and what colcon takes
-    │   └── install/             where the files go, and the startup hooks
-    │       ├── paths/           the directories each shell searches
-    │       └── startup/         the block rbm keeps in a startup file
-    └── ros/                     the service commands
-        ├── mod.rs               run
-        ├── commands/            one file per command, and what they share
-        │   ├── mod.rs           dispatch; which file a command works on; the root a command needs
-        │   ├── init/            rbm.toml for a workspace, from what the machine has
-        │   ├── add.rs           the wizard over the packages of a workspace
-        │   ├── build.rs          colcon build for the packages the services run
-        │   ├── units.rs         install, apply, update, uninstall, prune
-        │   ├── lifecycle.rs     start, stop, restart, enable, disable
+    ├── args/                    # the command line
+    ├── completions/             # the dynamic completion, and `set completion`
+    │   ├── mod.rs               # run
+    │   ├── engine/              # answers a request
+    │   │   ├── matching.rs      # loose matches, ranked
+    │   │   ├── scripts.rs       # what the shells load
+    │   │   └── values.rs        # the services of the nearest rbm.toml, and what colcon takes
+    │   └── install/             # where the files go, and the startup hooks
+    │       ├── paths/           # the directories each shell searches
+    │       └── startup/         # the block rbm keeps in a startup file
+    └── ros/                     # the service commands
+        ├── mod.rs               # run
+        ├── commands/            # one file per command, and what they share
+        │   ├── mod.rs           # dispatch; which file a command works on; the root a command needs
+        │   ├── init/            # rbm.toml for a workspace, from what the machine has
+        │   ├── add.rs           # the wizard over the packages of a workspace
+        │   ├── build.rs         # colcon build for the packages the services run
+        │   ├── units.rs         # install, apply, update, uninstall, prune
+        │   ├── lifecycle.rs     # start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
-        │   ├── submodule/         status, add and remove
-        │   └── set/              the ROS DDS variables, and build/ for the defaults of colcon
-        ├── config/              rbm.toml: what it says, the nearest one, and editing it in place
-        ├── deploy/              the unit files, and systemd brought in line with them
-        │   ├── mod.rs           install, apply, update, uninstall and prune, step by step
-        │   ├── unit.rs          a service as a unit file
-        │   ├── registry.rs      which units on the machine are rbm's
-        │   └── systemd.rs       the calls to systemctl and journalctl
-        ├── inspect/             distro.rs, the ROS installations; introspect.rs, the packages
-        ├── colcon/              the build tool of a workspace: its options, its defaults file, the packages in the sources
-        └── terminal/            prompt.rs asks on the terminal; diff.rs shows what changed
+        │   ├── submodule/       # status, add and remove
+        │   └── set/             # the ROS DDS variables, and build/ for the defaults of colcon
+        ├── config/              # rbm.toml: what it says, the nearest one, and editing it in place
+        ├── deploy/              # the unit files and the plists, and the service manager brought in line with them
+        │   ├── mod.rs           # install, apply, update, uninstall and prune, step by step
+        │   ├── manager.rs       # what systemd and launchd have in common, and running their programs
+        │   ├── unit.rs          # a service as a unit file
+        │   ├── plist.rs         # a service as a plist, for launchd
+        │   ├── marker.rs        # the lines at the end of a file that say it is rbm's
+        │   ├── registry.rs      # which units on the machine are rbm's
+        │   ├── systemd.rs       # the calls to systemctl and journalctl
+        │   └── launchd.rs       # the calls to launchctl
+        ├── inspect/             # distro.rs, the ROS installations; introspect.rs, the packages
+        ├── colcon/              # the build tool of a workspace: its options, its defaults file, the packages in the sources
+        └── terminal/            # prompt.rs asks on the terminal; diff.rs shows what changed
 ```
 
 Tests sit at the end of the file they test while they are short. Past about 200 lines, or when the module is a directory, they move beside the code as `tests.rs` next to its `mod.rs`. The integration tests under `tests/` are one file per subject, with what they share in `tests/support/`.

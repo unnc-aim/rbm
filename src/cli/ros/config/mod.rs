@@ -1,4 +1,5 @@
-//! `rbm.toml`: what a directory wants systemd to run.
+//! `rbm.toml`: what a directory wants the service manager to run, systemd on
+//! Linux and launchd on macOS.
 //!
 //! One file sits at the root of a workspace, and every command works on the
 //! nearest one, in the current directory or the nearest directory above it.
@@ -15,6 +16,9 @@
 //!
 //! [`edit`] changes a file in place, keeping what its author wrote around the
 //! change: comments, order and quoting all survive.
+//!
+//! A file is for one manager, its [`Flavour`]: the one its `[systemd]` or
+//! `[launchd]` section names, and the one of the machine where neither does.
 
 pub(super) mod edit;
 
@@ -36,11 +40,83 @@ pub const FILE_NAME: &str = "rbm.toml";
 pub const SYSTEM_FILE: &str = "/etc/rbm/rbm.toml";
 /// Where systemd keeps units, unless a file names another directory.
 pub const DEFAULT_UNIT_DIR: &str = "/etc/systemd/system";
+/// Where launchd keeps the plists of its daemons, unless a file names another
+/// directory.
+pub const DEFAULT_PLIST_DIR: &str = "/Library/LaunchDaemons";
+/// Where the services write their logs under launchd, which has no journal,
+/// unless a file names another directory.
+pub const DEFAULT_LOG_DIR: &str = "/Library/Logs/rbm";
 /// The shell a service runs with when its account says nothing usable, or
 /// says `nologin`.
 pub(crate) const BASH: &str = "/bin/bash";
 /// The unit type every service becomes.
 const SUFFIX: &str = ".service";
+
+/// Which service manager runs the services of a file, and so which file is
+/// written for each: a unit for systemd, a plist for launchd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavour {
+    Systemd,
+    Launchd,
+}
+
+impl Flavour {
+    /// The manager of the machine rbm was built for.
+    pub fn machine() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Launchd
+        } else {
+            Self::Systemd
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Launchd => "launchd",
+        }
+    }
+
+    /// What a service is called by its manager: `talker.service` for systemd,
+    /// and `talker` for launchd, where the suffix means nothing.
+    pub fn identity(self, name: &str) -> String {
+        match self {
+            Self::Systemd => unit_file_name(name),
+            Self::Launchd => stem(name).to_string(),
+        }
+    }
+
+    /// The file of a service, by the name its manager knows it under.
+    pub fn file_name(self, unit: &str) -> String {
+        match self {
+            Self::Systemd => unit.to_string(),
+            Self::Launchd => format!("{unit}.plist"),
+        }
+    }
+
+    /// The program the manager is talked to.
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Systemd => "systemctl",
+            Self::Launchd => "launchctl",
+        }
+    }
+
+    /// The environment variable that names a stand-in for that program, as
+    /// the tests have one.
+    pub fn stand_in(self) -> &'static str {
+        match self {
+            Self::Systemd => "RBM_SYSTEMCTL",
+            Self::Launchd => "RBM_LAUNCHCTL",
+        }
+    }
+}
+
+impl std::fmt::Display for Flavour {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
 
 /// One `rbm.toml`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -52,6 +128,9 @@ pub struct File {
     pub submodules: Vec<PathBuf>,
     #[serde(default)]
     pub systemd: Systemd,
+    /// For launchd instead, on macOS: where the plists go, and the logs.
+    #[serde(default)]
+    pub launchd: Launchd,
     /// What every service of the file takes, its variables included, unless
     /// the service says otherwise.
     #[serde(default)]
@@ -67,6 +146,15 @@ pub struct File {
 pub struct Systemd {
     pub unit_dir: Option<PathBuf>,
     pub wanted_by: Option<String>,
+}
+
+/// Where launchd keeps the services of a file, and where they write their
+/// logs. A file has this section or `[systemd]`, not both.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launchd {
+    pub plist_dir: Option<PathBuf>,
+    pub log_dir: Option<PathBuf>,
 }
 
 /// The identity, the restart policy, the source scripts and the variables the
@@ -91,7 +179,8 @@ pub struct Defaults {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
-    /// The systemd unit, `name.service`, and the name it is called by.
+    /// The systemd unit under systemd, `name.service`, and the label under
+    /// launchd, `name`: the name it is called by.
     pub name: String,
     pub command: String,
     #[serde(default)]
@@ -207,8 +296,13 @@ pub struct Unit {
     pub start: Policy,
     pub stop: Policy,
     pub enable: bool,
-    /// The directory of the unit files, a setting of the declaring file.
+    /// The manager of the service, and so the file that is written for it.
+    pub flavour: Flavour,
+    /// The directory of the unit files, or of the plists: a setting of the
+    /// declaring file.
     pub unit_dir: PathBuf,
+    /// Where the service writes its log under launchd.
+    pub log_dir: PathBuf,
     /// The file that declares the service.
     pub origin: PathBuf,
 }
@@ -417,6 +511,38 @@ impl Workspace {
     }
 }
 
+impl Systemd {
+    /// Whether the file has a `[systemd]` section that says anything.
+    fn given(&self) -> bool {
+        self.unit_dir.is_some() || self.wanted_by.is_some()
+    }
+
+    fn unit_dir_or_default(&self) -> PathBuf {
+        self.unit_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_UNIT_DIR))
+    }
+}
+
+impl Launchd {
+    /// Whether the file has a `[launchd]` section that says anything.
+    fn given(&self) -> bool {
+        self.plist_dir.is_some() || self.log_dir.is_some()
+    }
+
+    fn plist_dir_or_default(&self) -> PathBuf {
+        self.plist_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_PLIST_DIR))
+    }
+
+    fn log_dir_or_default(&self) -> PathBuf {
+        self.log_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_LOG_DIR))
+    }
+}
+
 impl File {
     /// What only shows when the file is read as a whole.
     fn check(&self, path: &Path) -> Result<(), ConfigError> {
@@ -459,6 +585,60 @@ impl File {
                 length: 0,
             });
         }
+        if self.systemd.given() && self.launchd.given() {
+            return Err(ConfigError {
+                message: "the file has a `[systemd]` section and a `[launchd]` one: it is for one manager".to_string(),
+                offset: None,
+                length: 0,
+            });
+        }
+        // A file for launchd by what it says, or by the machine it is on.
+        if self.launchd.given() || (!self.systemd.given() && Flavour::machine() == Flavour::Launchd)
+        {
+            self.check_for_launchd(path)?;
+        }
+        Ok(())
+    }
+
+    /// What a file for launchd cannot say: launchd has no settings to pass
+    /// on, the two restart policies it knows, a plain number of seconds, and
+    /// no `--` in the note rbm writes, as an XML comment holds none.
+    fn check_for_launchd(&self, path: &Path) -> Result<(), ConfigError> {
+        let refused = |message: String| ConfigError {
+            message,
+            offset: None,
+            length: 0,
+        };
+        if path.display().to_string().contains("--") {
+            return Err(refused(format!(
+                "{} has `--` in its path, which the note rbm writes into a plist cannot hold",
+                path.display()
+            )));
+        }
+        for service in &self.services {
+            let of = |message: String| refused(format!("{}: {message}", service.name));
+            if let Some(key) = service.options.keys().next() {
+                return Err(of(format!(
+                    "`options` are settings of systemd; launchd has none, `{key}` included"
+                )));
+            }
+            let restart = filled(service.restart.as_deref(), "on-failure");
+            if !matches!(restart.as_str(), "always" | "on-failure" | "never" | "no") {
+                return Err(of(format!(
+                    "`restart = \"{restart}\"` is a policy of systemd; under launchd it is always, on-failure or never"
+                )));
+            }
+            let seconds = service
+                .restart_sec
+                .as_ref()
+                .or(self.default.restart_sec.as_ref())
+                .map_or("3", |value| value.0.as_str());
+            if seconds.trim().parse::<u32>().is_err() {
+                return Err(of(format!(
+                    "`restart_sec = \"{seconds}\"` is a time of systemd; under launchd it is a number of seconds"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -499,12 +679,29 @@ impl Workspace {
         std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
     }
 
+    /// The manager the file is for: the one its sections name, else the one
+    /// of the machine.
+    pub fn flavour(&self) -> Flavour {
+        match (self.file.systemd.given(), self.file.launchd.given()) {
+            (_, true) => Flavour::Launchd,
+            (true, false) => Flavour::Systemd,
+            (false, false) => Flavour::machine(),
+        }
+    }
+
+    /// The directory of the unit files under systemd, and of the plists under
+    /// launchd: what the file says, else the default.
     pub fn unit_dir(&self) -> PathBuf {
-        self.file
-            .systemd
-            .unit_dir
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_UNIT_DIR))
+        match self.flavour() {
+            Flavour::Systemd => self.file.systemd.unit_dir_or_default(),
+            Flavour::Launchd => self.file.launchd.plist_dir_or_default(),
+        }
+    }
+
+    /// Where the services write their logs under launchd: what the file says,
+    /// else the default.
+    pub fn log_dir(&self) -> PathBuf {
+        self.file.launchd.log_dir_or_default()
     }
 
     pub fn services(&self) -> &[Service] {
@@ -568,7 +765,11 @@ impl Workspace {
             command: service.command.clone(),
             description: service.description.clone(),
             directory: self.directory.clone(),
-            requires: service.requires.clone(),
+            requires: service
+                .requires
+                .iter()
+                .map(|required| self.flavour().identity(required))
+                .collect(),
             options: service
                 .options
                 .iter()
@@ -618,7 +819,9 @@ impl Workspace {
             start: service.start,
             stop: service.stop,
             enable: service.enable,
+            flavour: self.flavour(),
             unit_dir: self.unit_dir(),
+            log_dir: self.log_dir(),
             origin: self.key(),
             user,
         }
@@ -781,6 +984,29 @@ impl Family {
         directories.sort();
         directories.dedup();
         directories
+    }
+
+    /// The manager of the whole family. Its files are for one, as a command
+    /// takes the services of several together.
+    pub fn flavour(&self) -> CliResult<Flavour> {
+        let own = self.own.flavour();
+        let other = self
+            .members()
+            .skip(1)
+            .find(|workspace| workspace.flavour() != own);
+        if let Some(other) = other {
+            return Err(CliError::with_help(
+                format!(
+                    "{} is for {} and {} for {}",
+                    self.own.path.display(),
+                    own,
+                    other.path.display(),
+                    other.flavour()
+                ),
+                "a workspace and the ones it registers run under one manager".to_string(),
+            ));
+        }
+        Ok(own)
     }
 }
 

@@ -10,7 +10,7 @@ use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::edit;
-use crate::cli::ros::config::{FILE_NAME, SYSTEM_FILE, Workspace};
+use crate::cli::ros::config::{FILE_NAME, Flavour, SYSTEM_FILE, Workspace};
 use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
@@ -59,6 +59,7 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
         .as_ref(),
         std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
         minimal,
+        Flavour::machine(),
     );
     if let Err(error) = Workspace::parse(&directory, &target, &content) {
         // rbm wrote the file itself.
@@ -175,18 +176,28 @@ impl Identity {
     }
 }
 
+mod launchd;
+mod systemd;
+
 /// A new file for the workspace, naming no account and no shell. With
 /// `minimal`, what there is to edit and nothing more: the commands, one
 /// commented service with every key, and the sections. Otherwise laid out like
 /// the one `ros2-systemd-manager` scaffolds: notes on what a service can say,
 /// the commands, the sections filled in from the machine, and a commented
 /// example of each kind of service. Nothing runs until a service is added.
-fn template(distro: Option<&Distro>, domain: Option<&str>, minimal: bool) -> String {
-    let machine = Machine::of(distro, domain);
-    if minimal {
-        without_notes(&machine)
-    } else {
-        with_notes(&machine)
+/// The file is for the manager of the machine, systemd or launchd.
+fn template(
+    distro: Option<&Distro>,
+    domain: Option<&str>,
+    minimal: bool,
+    flavour: Flavour,
+) -> String {
+    let machine = Machine::of(distro, domain, flavour);
+    match (flavour, minimal) {
+        (Flavour::Systemd, false) => systemd::with_notes(&machine),
+        (Flavour::Systemd, true) => systemd::without_notes(&machine),
+        (Flavour::Launchd, false) => launchd::with_notes(&machine),
+        (Flavour::Launchd, true) => launchd::without_notes(&machine),
     }
 }
 
@@ -211,7 +222,7 @@ struct Machine {
 }
 
 impl Machine {
-    fn of(distro: Option<&Distro>, domain: Option<&str>) -> Self {
+    fn of(distro: Option<&Distro>, domain: Option<&str>, flavour: Flavour) -> Self {
         let ros1 = distro.is_some_and(|distro| distro.generation == Generation::Ros1);
         // Jazzy is the example on a machine without a distribution.
         let ros_setup = distro
@@ -237,10 +248,15 @@ impl Machine {
             string(workspace_setup)
         );
         // A domain is what ROS 2 networks are told apart by; ROS 1 is told
-        // where to find a machine.
+        // where to find a machine. systemd has a journal, launchd a log file
+        // per service.
         let unbuffered = (
             "environment.PYTHONUNBUFFERED = \"1\"",
-            "a Python node prints to the journal at once",
+            if flavour == Flavour::Launchd {
+                "a Python node prints to its log at once"
+            } else {
+                "a Python node prints to the journal at once"
+            },
         );
         let variables = if ros1 {
             table(
@@ -334,103 +350,36 @@ fn table(real: &[(&str, &str)], commented: &[(&str, &str)]) -> String {
         .collect()
 }
 
-/// The file with everything said, laid out like the one
-/// `ros2-systemd-manager` scaffolds.
-fn with_notes(machine: &Machine) -> String {
-    let Machine {
-        ros1,
-        ros_setup,
-        source_scripts,
-        variables,
-        master,
-    } = machine;
-    // The commands of the example services, as the generation writes them.
-    let (foxglove, soem, chassis, autoaim) = if *ros1 {
-        (
-            "roslaunch foxglove_bridge foxglove_bridge.launch",
-            "roslaunch soem_bringup bringup.launch",
-            "roslaunch infantry_controller infantry_chassis.launch",
-            "roslaunch sp_vision_launch sp_vision.launch config:=sentry.yaml",
-        )
+/// The commands of the file, each on the nearest rbm.toml by default; what
+/// `install` and `apply` write is the manager's to say. `rbm set` is ROS 2's.
+fn commands(ros1: bool, files: &str) -> String {
+    let rest = if ros1 {
+        "and start, stop, restart, enable, disable, logs, list and prune."
     } else {
-        (
-            "ros2 launch foxglove_bridge foxglove_bridge_launch.xml",
-            "ros2 launch soem_bringup bringup.launch.py",
-            "ros2 launch infantry_controller infantry_chassis.launch.py",
-            "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml",
-        )
-    };
-    // `rbm set` is ROS 2's; ROS 1 is told where to find a machine.
-    let (notes, commands) = if *ros1 {
-        (
-            "# 9) `environment` in [default] holds variables for every service, ROS_IP among\n\
-             #    them to tell other machines where to find this one.\n",
-            "and start, stop, restart, enable, disable, logs, list and prune.",
-        )
-    } else {
-        (
-            "# 9) `environment` in [default] holds variables for every service; ROS_DOMAIN_ID\n\
-             #    there keeps the DDS traffic of this workspace apart.\n\
-             # 10) `rbm set` writes the ROS DDS variables into the startup files of the shells,\n\
-             #    for the terminals where `ros2 topic list` and the like run.\n\
-             #    Typical use: Foxglove shows the topics and a terminal shows none, as\n\
-             #    the shell is on another domain: `rbm set`, then open a new terminal.\n",
-            "and start, stop, restart, enable, disable, logs, list, prune and set.",
-        )
+        "and start, stop, restart, enable, disable, logs, list, prune and set."
     };
     format!(
-        r#"# Services of this workspace as systemd units. The file covers everything
-# below this directory, and `rbm` works on the nearest one.
-#
-# Notes:
-# 1) each [[services]] becomes <name>.service, needs only name and command, and
-#    runs where this file is. Tip: instead of writing services by hand, run
-#    `rbm add` to look into the packages of the workspace: launch files,
-#    executables and their arguments.
-#    `rbm add --external` offers a package from outside the workspace too.
-# 2) a service can list `requires`, the services of this file that must be up
-#    first. Example: if A requires B, unit A gets Requires=B and After=B.
-# 3) a service can set `options`, settings of the [Service] section, as systemd
-#    takes them: options = {{ CPUAffinity = "1 2", Nice = -5 }} on one line, or
-#    options.CPUAffinity = "1 2" on a line of its own.
-# 4) a service can set `enable = false` to start it with the others, but
-#    not on boot.
-# 5) a service can set `start = "manual"` to leave it out of apply, start,
-#    enable and restart. Its unit is still written; start it with
-#    `rbm start <name>`, or include it with `--all`. Useful on demand.
-# 6) a service can set `stop = "manual"` to keep it running: stop, disable,
-#    update and uninstall leave it alone. Name it, or pass `--all`, to stop it.
-# 7) a service can set `user = "root"` to run as root, and `source_scripts` of
-#    its own, in place of those of [default]: /opt/ros/<distro>/setup.bash
-#    alone for a package that came with ROS, or [] to source nothing.
-# 8) a service whose source script is missing is skipped with a warning, and
-#    the others are still installed. For a package of the workspace, build
-#    the workspace first.
-{notes}#
-# Supported commands, each on the nearest rbm.toml by default:
+        r#"# Supported commands, each on the nearest rbm.toml by default:
 #   rbm add             ask which packages to run, and write the services
-#   rbm install         write the unit files; nothing is started
-#   rbm apply           write the unit files, start the services, enable them on boot
+#   rbm install         write the {files}; nothing is started
+#   rbm apply           write the {files}, start the services, enable them on boot
 #   rbm update          stop what it ran before, remove what is gone, apply
 #   rbm uninstall       stop, disable and remove the services
 #   rbm status          see what the services are doing
-# {commands}
+# {rest}
 #   --all               include the services with start or stop set to manual
 #   --dry-run           list what would be done without changing anything
 #   --force             take yes for every question
 # The commands that need root ask for the password themselves in a terminal;
 # `--dry-run` needs no root, and in a script `sudo` goes in front.
+"#
+    )
+}
 
-# Directories below this one that have an rbm.toml of their own, at any depth:
-# the commands run here cover them too.
-# submodules = ["perception", "src/driver_ws"]
-
-# Where the units go, and what brings them up at boot: the defaults.
-[systemd]
-unit_dir = "/etc/systemd/system"
-wanted_by = "multi-user.target"
-
-# What every service takes, unless one of them says otherwise: the variables,
+/// The `[default]` of the full file: what every service takes.
+fn every_service(machine: &Machine) -> String {
+    format!(
+        "# What every service takes, unless one of them says otherwise: the variables,
 # the restart policy and the source scripts. Without `user`, the
 # services run as whoever deploys this file, with that user's group and home;
 # without `shell`, with the login shell of that user when that is Bash, Zsh,
@@ -441,132 +390,21 @@ wanted_by = "multi-user.target"
 # An inline table stays on one line; `environment.KEY = value` writes them one
 # a line, and reads the same. Some that robots often set are commented here,
 # ready to take in by removing the `# `.
-{variables}restart = "on-failure"
+{variables}restart = \"on-failure\"
 restart_sec = 3
 # Scripts a shell sources before it runs a command, in order; a relative path
 # starts at this directory.
 {source_scripts}
-
-{master}# Example of a service that:
-#  - is kept running by `stop = "manual"`: apply, update and uninstall
-#    leave it alone
-#  - runs a globally installed package (foxglove_bridge from /opt/ros), so
-#    it carries its own `source_scripts` and does not depend on this workspace
-#    being built
-# [[services]]
-# name = "foxglove-bridge"
-# command = "{foxglove}"
-# description = "ROS2 Foxglove Bridge"
-# # In place of the `source_scripts` of [default]; an empty list sources nothing.
-# source_scripts = [{ros_setup}]
-# # Stopped, disabled or removed only when named.
-# stop = "manual"
-#
-# Example of a service that:
-#  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
-# [[services]]
-# name = "soem-bringup"
-# command = "{soem}"
-# description = "ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)"
-# # Settings of the [Service] section, as systemd takes them, a line each.
-# options.CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN"
-# options.AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN"
-# # Or `user = "root"`, to run it as root instead.
-#
-# Example of a service that:
-#  - depends on another service (soem-bringup)
-#  - may perform dangerous operations (e.g. motor control), and
-#  - should not start on boot (enable = false), nor with the other
-#    services (start = "manual")
-# [[services]]
-# name = "infantry-chassis"
-# command = "{chassis}"
-# description = "ROS2 Infantry Chassis Controller"
-# # Services of this file that must be up first.
-# requires = ["soem-bringup"]
-# # Started only when named, and not on boot.
-# start = "manual"
-# # Started, but not on boot.
-# enable = false
-#
-# Example of a service that sets where and how it runs: the cores it runs on,
-# a higher priority (-20 is the highest), and the groups that may open serial
-# ports and cameras.
-# [[services]]
-# name = "sp-vision-autoaim"
-# command = "{autoaim}"
-# description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
-# options.CPUAffinity = "1 2 3"
-# options.Nice = -10
-# options.SupplementaryGroups = "dialout video"
-# # How systemd restarts this one, in place of [default].
-# restart = "always"
-# restart_sec = 10
-# # Variables on top of the `environment` in [default].
-# environment = {{ RCUTILS_COLORIZED_OUTPUT = "0" }}
-"#,
-        ros_setup = string(ros_setup),
-        source_scripts = source_scripts,
-        notes = notes,
-        commands = commands,
-        variables = variables,
-        master = master,
-        foxglove = foxglove,
-        soem = soem,
-        chassis = chassis,
-        autoaim = autoaim,
+",
+        variables = machine.variables,
+        source_scripts = machine.source_scripts,
     )
 }
 
-/// The short file: what there is to edit, and one service saying every key.
-fn without_notes(machine: &Machine) -> String {
-    let launch = if machine.ros1 {
-        "roslaunch robot_bringup robot.launch"
-    } else {
-        "ros2 launch robot_bringup robot.launch.py"
-    };
+/// The `[default]` of the short file.
+fn how_they_run(machine: &Machine) -> String {
     format!(
-        r#"# Services of this workspace as systemd units. The file covers everything
-# below this directory, and `rbm` works on the nearest one.
-#
-#   rbm add     add services by looking into the packages of the workspace
-#   rbm apply   write the unit files, start the services, start them on boot
-#   rbm status  see what the services are doing
-#
-# A service is a [[services]] table at the end of this file, and becomes
-# <name>.service. Everything but name and command is optional:
-#
-{master}# [[services]]
-# name = "bringup"
-# command = "{launch}"
-# description = "What it does, as systemd shows it"
-# # Units that must be up first; services of this file.
-# requires = ["power"]
-# # Settings of the [Service] section, as systemd takes them, a line each.
-# options.CPUAffinity = "2 3"
-# options.Nice = -10
-# # Run as root, in place of whoever deploys this file.
-# user = "root"
-# # In place of the `source_scripts` of [default]; a relative path starts at
-# # this directory.
-# source_scripts = [{ros_setup}]
-# # How systemd restarts this one, in place of [default].
-# restart = "always"
-# restart_sec = 10
-# # Started only when named, and not on boot.
-# start = "manual"
-# # Stopped, disabled or removed only when named.
-# stop = "manual"
-# # Start on boot, which is the default.
-# enable = true
-# # Variables on top of the `environment` in [default].
-# environment.KEY = "value"
-#
-# Directories below this one that have an rbm.toml of their own, at any depth:
-# the commands run here cover them too.
-# submodules = ["perception", "src/driver_ws"]
-
-# How the services run, unless one of them says otherwise: without `user` and
+        "# How the services run, unless one of them says otherwise: without `user` and
 # `shell`, the services run as whoever deploys this file, in that user's group
 # and home, with that login shell when it is Bash, Zsh, a POSIX shell or Fish
 # and with `/bin/bash` when it is not. A service sets user, group, home,
@@ -577,17 +415,14 @@ fn without_notes(machine: &Machine) -> String {
 # An inline table stays on one line; `environment.KEY = value` writes them one
 # a line, and reads the same. Some that robots often set are commented here,
 # ready to take in by removing the `# `.
-{variables}restart = "on-failure"
+{variables}restart = \"on-failure\"
 restart_sec = 3
 # Scripts a shell sources before it runs a command; a relative path
 # starts at this directory.
 {source_scripts}
-"#,
-        ros_setup = string(&machine.ros_setup),
-        source_scripts = machine.source_scripts,
+",
         variables = machine.variables,
-        master = machine.master,
-        launch = launch,
+        source_scripts = machine.source_scripts,
     )
 }
 

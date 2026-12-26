@@ -20,7 +20,7 @@ use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
 use crate::cli::ros::colcon::{command, sources};
 use crate::cli::ros::config::Family;
-use crate::cli::ros::deploy::systemd::command_line;
+use crate::cli::ros::deploy::command_line;
 use crate::cli::shell::Shell;
 
 use super::{locate, pass_on};

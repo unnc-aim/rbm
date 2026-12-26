@@ -1,6 +1,11 @@
 use super::*;
 
-use crate::cli::ros::config::{ConfigError, Policy};
+use crate::cli::ros::config::{ConfigError, Flavour, Policy};
+
+/// The file for systemd, as `rbm init` writes it on Linux.
+fn for_systemd(distro: Option<&Distro>, domain: Option<&str>, minimal: bool) -> String {
+    template(distro, domain, minimal, Flavour::Systemd)
+}
 
 /// The file names no account and no shell: the services run as whoever
 /// deploys it, in the shell of that user. The commented examples may
@@ -82,7 +87,7 @@ fn tables_on_one_line(content: &str) {
 
 #[test]
 fn a_new_file_reads_back_with_what_the_machine_has() {
-    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
+    let content = for_systemd(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     tables_on_one_line(&content);
@@ -156,7 +161,7 @@ fn what_the_file_offers_reads_once_taken_in() {
         ),
     ] {
         for minimal in [false, true] {
-            let content = template(distro.as_ref(), domain, minimal);
+            let content = for_systemd(distro.as_ref(), domain, minimal);
             let text = taken_in(&content, &["[default]"]);
             let defaults = read(&text).unwrap().file.default;
             let set: Vec<(&str, &str)> = defaults
@@ -168,7 +173,7 @@ fn what_the_file_offers_reads_once_taken_in() {
         }
     }
 
-    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
+    let content = for_systemd(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     let settings = |parts: &[&str]| {
         let text = taken_in(&content, parts);
         read(&text)
@@ -269,7 +274,7 @@ fn taken_in(content: &str, parts: &[&str]) -> String {
 
 #[test]
 fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
-    let content = template(Some(&distro("noetic", Generation::Ros1)), Some("42"), false);
+    let content = for_systemd(Some(&distro("noetic", Generation::Ros1)), Some("42"), false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
@@ -306,7 +311,7 @@ fn a_ros1_distribution_gets_a_devel_space_and_a_master() {
 
 #[test]
 fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
-    let content = template(None, None, false);
+    let content = for_systemd(None, None, false);
     nothing_running(&content);
     comments_after_the_last_setting(&content);
     assert!(
@@ -333,7 +338,7 @@ fn without_a_distribution_the_source_scripts_line_is_left_as_an_example() {
 #[test]
 fn a_new_file_names_no_account_nor_shell() {
     for minimal in [false, true] {
-        let content = template(
+        let content = for_systemd(
             Some(&distro("jazzy", Generation::Ros2)),
             Some("42"),
             minimal,
@@ -348,7 +353,7 @@ fn a_new_file_names_no_account_nor_shell() {
 
 #[test]
 fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
-    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), true);
+    let content = for_systemd(Some(&distro("jazzy", Generation::Ros2)), Some("42"), true);
     nothing_running(&content);
     tables_on_one_line(&content);
     // The sections as in the full file, and the file ends on the last of
@@ -412,7 +417,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         source_scripts: None,
     };
     for domain in [Some("42"), None] {
-        let content = template(Some(&distro("jazzy", Generation::Ros2)), domain, true);
+        let content = for_systemd(Some(&distro("jazzy", Generation::Ros2)), domain, true);
         std::fs::write(&path, &content).unwrap();
         edit::write_services(&path, &[(talker(), false)]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -436,7 +441,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
 
 #[test]
 fn a_minimal_file_for_ros1_starts_with_a_master() {
-    let content = template(Some(&distro("noetic", Generation::Ros1)), None, true);
+    let content = for_systemd(Some(&distro("noetic", Generation::Ros1)), None, true);
     nothing_running(&content);
     assert!(
         content
@@ -461,7 +466,7 @@ fn a_minimal_file_for_ros1_starts_with_a_master() {
 fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("rbm.toml");
-    let content = template(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
+    let content = for_systemd(Some(&distro("jazzy", Generation::Ros2)), Some("42"), false);
     std::fs::write(&path, &content).unwrap();
 
     // A service of `rbm add` comes after the settings, before the examples,
@@ -501,4 +506,108 @@ fn the_services_of_add_and_the_submodules_land_where_they_belong() {
     assert!(edit::unregister_submodule(&path, "driver").unwrap());
     let after = std::fs::read_to_string(&path).unwrap();
     assert_eq!(before, after, "the list came back as it was");
+}
+
+/// The file for launchd: the commands and `[default]` of the one for systemd,
+/// and in place of what systemd takes, what launchd does.
+#[test]
+fn a_file_for_launchd_says_what_launchd_takes() {
+    for minimal in [false, true] {
+        let content = template(
+            Some(&distro("jazzy", Generation::Ros2)),
+            Some("42"),
+            minimal,
+            Flavour::Launchd,
+        );
+        nothing_running(&content);
+        tables_on_one_line(&content);
+        no_account_nor_shell(&content);
+        assert!(
+            content.contains("# Services of this workspace as launchd daemons."),
+            "{content}"
+        );
+        // Nothing of what only systemd takes, the journal among it.
+        for absent in [
+            "[systemd]",
+            "as systemd",
+            ".service",
+            "[Service]",
+            "options",
+        ] {
+            assert!(!content.contains(absent), "{absent}\n{content}");
+        }
+        assert!(
+            content.contains("a Python node prints to its log at once"),
+            "{content}"
+        );
+    }
+    let content = template(
+        Some(&distro("jazzy", Generation::Ros2)),
+        Some("42"),
+        false,
+        Flavour::Launchd,
+    );
+    comments_after_the_last_setting(&content);
+    assert!(
+        content.contains(
+            "[launchd]\nplist_dir = \"/Library/LaunchDaemons\"\nlog_dir = \"/Library/Logs/rbm\"\n"
+        ),
+        "{content}"
+    );
+    for said in [
+        "# 1) each [[services]] becomes <name>.plist, a daemon called <name>, needs only",
+        "# 2) a service can list `requires`, the services of this file that must be up\n#    first: `rbm apply` starts them before it.",
+        "#   rbm install         write the plists; nothing is started",
+        "# 10) What a service prints goes to /Library/Logs/rbm/<name>.log, which `rbm logs`",
+        "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
+        "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
+        "# # Runs as root, in place of whoever deploys this file.\n# user = \"root\"",
+        "# requires = [\"soem-bringup\"]",
+        "# restart = \"always\"\n# restart_sec = 10",
+        "# environment = { RCUTILS_COLORIZED_OUTPUT = \"0\" }",
+    ] {
+        assert!(content.contains(said), "{said}\n{content}");
+    }
+    // What it offers reads back as a file for launchd: the section is the
+    // head of the file, which `taken_in` keeps.
+    let taken = |parts: &[&str]| read(&taken_in(&content, parts));
+    let of = |parts: &[&str]| {
+        taken(parts)
+            .map(|workspace| workspace.units())
+            .map_err(|error| format!("{}\n{}", error.message, taken_in(&content, parts)))
+    };
+    assert!(of(&["[default]"]).is_ok());
+    let bridge = of(&["foxglove-bridge"]).unwrap().remove(0);
+    assert_eq!(
+        (Flavour::Launchd, Policy::Manual),
+        (bridge.flavour, bridge.stop)
+    );
+    let soem = of(&["soem-bringup"]).unwrap().remove(0);
+    assert_eq!("root", soem.user);
+    assert!(soem.options.is_empty());
+    let vision = of(&["sp-vision-autoaim"]).unwrap().remove(0);
+    assert_eq!(
+        ("always".to_string(), "10".to_string()),
+        (vision.restart, vision.restart_sec)
+    );
+    let units = of(&["soem-bringup", "infantry-chassis"]).unwrap();
+    let chassis = units
+        .into_iter()
+        .find(|unit| unit.name == "infantry-chassis")
+        .unwrap();
+    assert_eq!(vec!["soem-bringup".to_string()], chassis.requires);
+
+    // ROS 1: told where to find a machine, with a master first, and no `rbm set`.
+    let content = template(
+        Some(&distro("noetic", Generation::Ros1)),
+        None,
+        false,
+        Flavour::Launchd,
+    );
+    assert!(
+        content.contains("# 9) What a service prints goes to /Library/Logs/rbm/<name>.log"),
+        "{content}"
+    );
+    assert!(!content.contains("rbm set"), "{content}");
+    assert!(content.contains("# command = \"roscore\""), "{content}");
 }

@@ -5,14 +5,14 @@ use crate::cli::error::CliResult;
 use crate::cli::ros::deploy::registry::Registry;
 use crate::cli::shell::Shell;
 
-use super::{DIVIDER, locate, machine_directories};
+use super::{DIVIDER, locate};
 
 pub(super) fn run(options: &Options, shell: &Shell, machine: bool) -> CliResult<()> {
     let color = shell.result_color();
     if machine {
         // Names only, so that a script can read one from each line; where
         // each comes from is what `rbm status --machine` shows.
-        let registry = Registry::read(&machine_directories(options, shell)?);
+        let registry = Registry::read(&super::machine(options, shell)?.0);
         for managed in registry.all() {
             shell.result(managed.unit.clone());
         }

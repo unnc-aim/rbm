@@ -1,17 +1,19 @@
 //! What rbm has deployed, read back from the unit files themselves.
 //!
-//! Every unit file rbm writes says which `rbm.toml` it came from, so a look
-//! through the unit directories is all the bookkeeping there is: see
-//! [`super::unit`].
+//! Every file rbm writes, a unit or a plist, says which `rbm.toml` it came
+//! from, so a look through the directories is all the bookkeeping there is:
+//! see [`super::unit`] and [`super::plist`].
 
 use std::path::{Path, PathBuf};
 
-use super::unit;
+use super::{Flavour, inspect};
+use crate::cli::ros::config::unit_file_name;
 
-/// A unit file that rbm wrote, and the file it was written from.
+/// A file that rbm wrote for a service, and the file it was written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Managed {
-    /// The unit file, such as `talker.service`.
+    /// The service as rbm names it throughout, `talker.service`, from a unit
+    /// file or a plist alike.
     pub unit: String,
     pub origin: PathBuf,
 }
@@ -37,11 +39,17 @@ impl Registry {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                if let Some(origin) = unit::inspect(&text).origin {
-                    managed.push(Managed {
-                        unit: entry.file_name().to_string_lossy().into_owned(),
-                        origin,
-                    });
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                // A plist is named by its label, a unit file as rbm names the service.
+                let (flavour, unit) = match name.strip_suffix(".plist") {
+                    Some(label) => (Flavour::Launchd, unit_file_name(label)),
+                    None => (Flavour::Systemd, name.to_string()),
+                };
+                if let Some(origin) = inspect(&text, flavour).origin {
+                    managed.push(Managed { unit, origin });
                 }
             }
         }
@@ -95,12 +103,27 @@ mod tests {
         )
         .unwrap();
         std::fs::write(units.join("other.service"), "[Unit]\nDescription=o\n").unwrap();
+        // A plist for launchd: known by its label, named as a service of rbm.
+        std::fs::write(
+            units.join("listener.plist"),
+            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<!-- Managed by rbm from /gone/robot/rbm.toml\n\t     rbm checksum: 0000000000000000 -->\n</dict>\n</plist>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            units.join("foreign.plist"),
+            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n</dict>\n</plist>\n",
+        )
+        .unwrap();
         std::fs::write(units.join("notes.txt"), "not a unit\n").unwrap();
 
         let registry = Registry::read(&[units.clone(), root.path().join("missing")]);
         let origin = PathBuf::from("/gone/robot/rbm.toml");
         assert_eq!(
             vec![
+                Managed {
+                    unit: "listener.service".to_string(),
+                    origin: origin.clone(),
+                },
                 Managed {
                     unit: "old.service".to_string(),
                     origin: origin.clone(),
@@ -113,9 +136,11 @@ mod tests {
             registry.all()
         );
         assert_eq!(
-            vec!["old.service".to_string(), "talker.service".to_string()],
+            ["listener.service", "old.service", "talker.service"]
+                .map(String::from)
+                .to_vec(),
             registry.from(Path::new("/gone/robot/rbm.toml"))
         );
-        assert_eq!(2, registry.orphaned().len());
+        assert_eq!(3, registry.orphaned().len());
     }
 }

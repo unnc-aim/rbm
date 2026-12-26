@@ -4,24 +4,36 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::cli::ros::config::Workspace;
+use crate::cli::ros::config::{Flavour, Workspace};
 use crate::cli::shell::{ColorChoice, Shell, ShellOptions, Verbosity};
 use crate::cli::test_support::SharedWriter;
+use launchd::Launchd;
+use systemd::Systemd;
 
-/// A workspace with a config, a place for unit files, and a `systemctl`
-/// that only writes down what it was asked. Asked what it knows of units, it
-/// answers what `systemctl.says` in the same directory says, and nothing
-/// without one: no unit is known then.
+/// A workspace with a config, a place for the files of its services, and a
+/// stand-in for its manager that only writes down what it was asked. The
+/// `systemctl` of one under systemd, asked what it knows of units, answers
+/// what `systemctl.says` in the same directory says, and nothing without one:
+/// no unit is known then. The `launchctl` of one under launchd keeps in
+/// `launchd/` what it was asked: a file per service of the domain, with how
+/// it is, and `.disabled` with those kept from the boot.
 pub(crate) struct Fixture {
     pub root: TempDir,
     pub config_path: PathBuf,
+    flavour: Flavour,
     log: PathBuf,
     pub human: SharedWriter,
     pub shell: Shell,
 }
 
 impl Fixture {
+    /// A workspace under systemd.
     pub(crate) fn new(services: &str) -> Fixture {
+        Self::under(Flavour::Systemd, services)
+    }
+
+    /// A workspace for the manager its file names.
+    pub(crate) fn under(flavour: Flavour, services: &str) -> Fixture {
         let root = TempDir::new().unwrap();
         let workspace = root.path().join("ws");
         fs::create_dir_all(workspace.join("install")).unwrap();
@@ -31,21 +43,17 @@ impl Fixture {
         )
         .unwrap();
         let config_path = workspace.join("rbm.toml");
-        fs::write(&config_path, config_text(&root, services)).unwrap();
+        fs::write(&config_path, config_text(flavour, &root, services)).unwrap();
 
-        let log = root.path().join("systemctl.log");
-        let says = root.path().join("systemctl.says");
-        let script = root.path().join("systemctl");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in show) if [ -f '{}' ]; then cat '{}'; fi;; esac\n",
-                log.display(),
-                says.display(),
-                says.display()
-            ),
-        )
-        .unwrap();
+        let log = root.path().join(format!("{}.log", flavour.program()));
+        let (script, text) = match flavour {
+            Flavour::Systemd => (root.path().join("systemctl"), systemctl(&root, &log)),
+            Flavour::Launchd => {
+                fs::create_dir_all(root.path().join("launchd")).unwrap();
+                (root.path().join("launchctl"), launchctl(&root, &log))
+            }
+        };
+        fs::write(&script, text).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
         let human = SharedWriter::default();
@@ -65,6 +73,7 @@ impl Fixture {
         Fixture {
             root,
             config_path,
+            flavour,
             log,
             human,
             shell,
@@ -73,7 +82,11 @@ impl Fixture {
 
     /// Replace the config file, as editing it would.
     pub(crate) fn rewrite(&self, services: &str) {
-        fs::write(&self.config_path, config_text(&self.root, services)).unwrap();
+        fs::write(
+            &self.config_path,
+            config_text(self.flavour, &self.root, services),
+        )
+        .unwrap();
     }
 
     /// What systemd says of units from now on, each as `(unit, active,
@@ -90,6 +103,46 @@ impl Fixture {
         fs::write(self.root.path().join("systemctl.says"), report).unwrap();
     }
 
+    /// What launchd has in its domain from now on, each as its label with how
+    /// the service is: `running`, `exited 1` or `signalled`. What is left out
+    /// is not in the domain.
+    pub(crate) fn launchd_says(&self, services: &[(&str, &str)]) {
+        let state = self.root.path().join("launchd");
+        for entry in fs::read_dir(&state).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().is_some_and(|name| name != ".disabled") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for (label, how) in services {
+            fs::write(state.join(label), format!("{how}\n")).unwrap();
+        }
+    }
+
+    /// What is in the domain of launchd now, by label.
+    pub(crate) fn loaded(&self) -> Vec<String> {
+        let mut loaded: Vec<String> = fs::read_dir(self.root.path().join("launchd"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != ".disabled")
+            .collect();
+        loaded.sort();
+        loaded
+    }
+
+    /// The services launchd keeps from the boot from now on, by label.
+    pub(crate) fn launchd_keeps(&self, labels: &[&str]) {
+        let text: String = labels.iter().map(|label| format!("{label}\n")).collect();
+        fs::write(self.root.path().join("launchd").join(".disabled"), text).unwrap();
+    }
+
+    /// The services launchd keeps from the boot, as the stand-in holds them.
+    pub(crate) fn kept_from_boot(&self) -> Vec<String> {
+        fs::read_to_string(self.root.path().join("launchd").join(".disabled"))
+            .map(|text| text.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn workspace(&self) -> Workspace {
         Workspace::open(&self.config_path).unwrap()
     }
@@ -102,23 +155,52 @@ impl Fixture {
         Family::from(self.workspace()).unwrap()
     }
 
+    /// The file of a unit where rbm puts it: `a.service`, or `a.plist`.
     pub(crate) fn unit_file(&self, unit: &str) -> PathBuf {
-        self.root.path().join("units").join(unit)
+        self.root
+            .path()
+            .join("units")
+            .join(self.flavour.file_name(&self.flavour.identity(unit)))
     }
 
-    /// What `systemctl` was asked to do, one call per line.
+    /// What the manager was asked, one call per line.
     pub(crate) fn calls(&self) -> Vec<String> {
         fs::read_to_string(&self.log)
             .map(|text| text.lines().map(str::to_string).collect())
             .unwrap_or_default()
     }
 
+    /// What the manager was asked to do from the call `first` on, without
+    /// what it was only asked to tell.
+    pub(crate) fn changes_from(&self, first: usize) -> Vec<String> {
+        self.calls()[first..]
+            .iter()
+            .filter(|call| !call.starts_with("print") && !call.starts_with("show "))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn session(&self, force: bool, dry_run: bool, include_manual: bool) -> Session<'_> {
+        let manager: Box<dyn Manager> = match self.flavour {
+            Flavour::Systemd => Box::new(
+                Systemd::detached(&self.shell, false, dry_run)
+                    .systemctl(self.root.path().join("systemctl"))
+                    .journalctl(PathBuf::from("journalctl")),
+            ),
+            Flavour::Launchd => Box::new(
+                Launchd::detached(
+                    &self.shell,
+                    false,
+                    dry_run,
+                    vec![self.root.path().join("units")],
+                )
+                .launchctl(self.root.path().join("launchctl"))
+                .tail(PathBuf::from("tail")),
+            ),
+        };
         Session {
             shell: &self.shell,
-            systemd: Systemd::detached(&self.shell, false, dry_run)
-                .systemctl(self.root.path().join("systemctl"))
-                .journalctl(PathBuf::from("journalctl")),
+            manager,
             prompts: Prompts::new(&self.shell, force, dry_run),
             include_manual,
             chosen: false,
@@ -136,10 +218,86 @@ fn named(units: &[Unit], names: &[&str]) -> Vec<Unit> {
         .collect()
 }
 
-fn config_text(root: &TempDir, services: &str) -> String {
+fn config_text(flavour: Flavour, root: &TempDir, services: &str) -> String {
+    let units = root.path().join("units").display().to_string();
+    let manager = match flavour {
+        Flavour::Systemd => format!("[systemd]\nunit_dir = \"{units}\"\n"),
+        Flavour::Launchd => format!(
+            "[launchd]\nplist_dir = \"{units}\"\nlog_dir = \"{}\"\n",
+            root.path().join("logs").display()
+        ),
+    };
     format!(
-        "[systemd]\nunit_dir = \"{}\"\n\n[default]\nuser = \"ros\"\nhome = \"/home/ros\"\nsource_scripts = [\"install/setup.bash\"]\n\n{services}\n",
-        root.path().join("units").display(),
+        "{manager}\n[default]\nuser = \"ros\"\nhome = \"/home/ros\"\nsource_scripts = [\"install/setup.bash\"]\n\n{services}\n"
+    )
+}
+
+/// The `systemctl` of the fixture.
+fn systemctl(root: &TempDir, log: &Path) -> String {
+    let says = root.path().join("systemctl.says");
+    format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in show) if [ -f '{}' ]; then cat '{}'; fi;; esac\n",
+        log.display(),
+        says.display(),
+        says.display()
+    )
+}
+
+/// The `launchctl` of the fixture: what it is asked changes the directory of
+/// its state, and what it is asked to tell comes from there. `print` answers
+/// as launchctl does, and where there is no such service says so, with the
+/// code launchctl exits with.
+fn launchctl(root: &TempDir, log: &Path) -> String {
+    let state = root.path().join("launchd");
+    format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+state='{state}'
+case "$1" in
+print)
+  label="${{2#system/}}"
+  if [ ! -f "$state/$label" ]; then
+    printf 'Could not find service "%s" in domain for system\n' "$label" >&2
+    exit 113
+  fi
+  printf 'system/%s = {{\n\tactive count = 1\n' "$label"
+  read -r how code <"$state/$label"
+  case "$how" in
+  running) printf '\tstate = running\n\tlast exit code = 0\n' ;;
+  signalled) printf '\tstate = exited\n\tlast terminating signal = Kill\n' ;;
+  *) printf '\tstate = exited\n\tlast exit code = %s\n' "${{code:-0}}" ;;
+  esac
+  printf '}}\n'
+  ;;
+print-disabled)
+  printf 'disabled services = {{\n'
+  if [ -f "$state/.disabled" ]; then
+    while IFS= read -r label; do printf '\t"%s" => disabled\n' "$label"; done <"$state/.disabled"
+  fi
+  printf '}}\n'
+  ;;
+bootstrap)
+  label="$(basename "$3" .plist)"
+  printf 'running\n' >"$state/$label"
+  ;;
+bootout) rm -f "$state/${{2#system/}}" ;;
+enable)
+  label="${{2#system/}}"
+  if [ -f "$state/.disabled" ]; then
+    grep -vxF -- "$label" "$state/.disabled" >"$state/.disabled.new" || true
+    mv "$state/.disabled.new" "$state/.disabled"
+  fi
+  ;;
+disable)
+  label="${{2#system/}}"
+  touch "$state/.disabled"
+  grep -qxF -- "$label" "$state/.disabled" || printf '%s\n' "$label" >>"$state/.disabled"
+  ;;
+*) printf 'the stand-in for launchctl knows no: %s\n' "$*" >&2; exit 1 ;;
+esac
+"#,
+        log = log.display(),
+        state = state.display()
     )
 }
 
@@ -337,7 +495,7 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
     for rest in [body.to_string(), written.to_string()] {
         fs::write(
             &path,
-            format!("{first}{rest}# rbm checksum: {}\n", unit::checksum(&rest)),
+            format!("{first}{rest}# rbm checksum: {}\n", marker::checksum(&rest)),
         )
         .unwrap();
         fixture.human.clear();
@@ -823,12 +981,12 @@ fn root_is_asked_for_until_every_service_is_as_the_files_want_it() {
     let session = fixture.session(true, false, false);
 
     // Nothing in place.
-    assert!(!settled(&session.systemd, &units, false, false));
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
     install(&session, &units).unwrap();
     assert!(!anything_to_write(&units));
 
     // The files are in place, but of the services nothing is known.
-    assert!(!settled(&session.systemd, &units, false, false));
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
 
     // Up as the files want them; `b` starts only on demand, and is left out.
     let up = |active: &str, enabled: &str| {
@@ -839,24 +997,24 @@ fn root_is_asked_for_until_every_service_is_as_the_files_want_it() {
         ]);
     };
     up("active", "enabled");
-    assert!(settled(&session.systemd, &units, false, false));
+    assert!(settled(session.manager.as_ref(), &units, false, false));
     // With `--all`, `b` is started too, and it is not up.
-    assert!(!settled(&session.systemd, &units, true, false));
+    assert!(!settled(session.manager.as_ref(), &units, true, false));
 
     // A service that runs but is not enabled is not as the file wants it.
     up("active", "disabled");
-    assert!(!settled(&session.systemd, &units, false, false));
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
     // One that is enabled but down is not either.
     up("inactive", "enabled");
-    assert!(!settled(&session.systemd, &units, false, false));
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
 
     // A dry run asks nothing, and so knows nothing.
     let dry = fixture.session(true, true, false);
     up("active", "enabled");
-    assert!(!settled(&dry.systemd, &units, false, false));
+    assert!(!settled(dry.manager.as_ref(), &units, false, false));
 }
 
-fn running(state: &systemd::UnitState) -> bool {
+fn running(state: &UnitState) -> bool {
     state.active_state == "active"
 }
 
@@ -868,7 +1026,7 @@ fn what_systemd_tells_nothing_of_is_work_for_a_command() {
     // Nothing to go by: all of it is work.
     let (work, done) = fixture
         .session(true, false, false)
-        .systemd
+        .manager
         .split(&units, running);
     assert_eq!(units, work);
     assert!(done.is_empty());
@@ -877,7 +1035,7 @@ fn what_systemd_tells_nothing_of_is_work_for_a_command() {
     fixture.systemd_says(&[("a.service", "active", "enabled")]);
     let (work, done) = fixture
         .session(true, false, false)
-        .systemd
+        .manager
         .split(&units, running);
     assert_eq!(vec!["b.service".to_string()], work);
     assert_eq!(vec!["a.service".to_string()], done);
@@ -885,7 +1043,7 @@ fn what_systemd_tells_nothing_of_is_work_for_a_command() {
     // A dry run asks nothing, and so knows nothing.
     let (work, done) = fixture
         .session(true, true, false)
-        .systemd
+        .manager
         .split(&units, running);
     assert_eq!(units, work);
     assert!(done.is_empty());
@@ -901,4 +1059,280 @@ fn a_dry_run_changes_nothing_and_says_what_would_happen() {
     let output = fixture.human.text();
     assert!(output.contains("Planned"), "{output}");
     assert!(output.contains("dry run: nothing was changed"), "{output}");
+}
+
+#[test]
+fn under_launchd_install_writes_a_plist_and_an_empty_log_for_each_service() {
+    let fixture = Fixture::under(Flavour::Launchd, SERVICES);
+    let session = fixture.session(true, false, false);
+    let units = fixture.units();
+    assert!(units.iter().all(|unit| unit.flavour == Flavour::Launchd));
+
+    let installed = install(&session, &units).unwrap();
+
+    assert_eq!(
+        vec!["a.service", "b.service", "c.service", "d.service"],
+        installed.units
+    );
+    assert_eq!(vec!["a.service", "d.service"], installed.enable_now);
+    assert_eq!(vec!["c.service"], installed.start_only);
+    assert_eq!(vec!["b.service"], installed.deferred_start);
+    for label in ["a", "b", "c", "d"] {
+        let plist = fixture.unit_file(&format!("{label}.service"));
+        assert_eq!(
+            fixture
+                .root
+                .path()
+                .join("units")
+                .join(format!("{label}.plist")),
+            plist
+        );
+        let text = fs::read_to_string(&plist).unwrap();
+        assert!(
+            text.contains(&format!("\t<string>{label}</string>\n")),
+            "{text}"
+        );
+        let on_disk = plist::inspect(&text);
+        assert_eq!(Some(fixture.config_path.clone()), on_disk.origin);
+        assert!(on_disk.intact);
+        // The log has to be there before launchd opens it, and empty.
+        let log = fixture
+            .root
+            .path()
+            .join("logs")
+            .join(format!("{label}.log"));
+        assert_eq!(Some(Vec::new()), fs::read(&log).ok());
+    }
+    // Every start takes the file as it is: nothing to ask for.
+    assert!(fixture.calls().is_empty());
+}
+
+#[test]
+fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from_the_boot() {
+    let fixture = Fixture::under(Flavour::Launchd, SERVICES);
+    let bootstrap = |label: &str| {
+        format!(
+            "bootstrap system {}",
+            fixture.unit_file(&format!("{label}.service")).display()
+        )
+    };
+
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+
+    // Enabled to be bootstrapped, from its plist; what starts only on demand
+    // is kept from the boot, and what is not enabled is kept from it again.
+    assert_eq!(
+        vec![
+            "disable system/b",
+            "enable system/a",
+            bootstrap("a").as_str(),
+            "enable system/d",
+            bootstrap("d").as_str(),
+            "enable system/c",
+            bootstrap("c").as_str(),
+            "disable system/c",
+        ],
+        fixture.changes_from(0)
+    );
+    assert_eq!(vec!["a", "c", "d"], fixture.loaded());
+    assert_eq!(vec!["b", "c"], fixture.kept_from_boot());
+    let output = fixture.human.text();
+    assert!(
+        output.contains("Finished 3 started, 1 installed on demand, 0 kept running"),
+        "{output}"
+    );
+
+    // Again: everything `apply` brings up is up, nothing is bootstrapped, and
+    // the one kept running is enabled for boot only, as under systemd.
+    let before = fixture.calls().len();
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    assert_eq!(
+        vec!["disable system/b", "enable system/d"],
+        fixture.changes_from(before)
+    );
+    let output = fixture.human.text();
+    assert!(
+        output.contains(
+            "Finished 0 started, 2 running already, 1 installed on demand, 1 kept running"
+        ),
+        "{output}"
+    );
+
+    // With `a` out of the domain, it alone is bootstrapped again.
+    fixture.launchd_says(&[("c", "running"), ("d", "running")]);
+    let before = fixture.calls().len();
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    assert_eq!(
+        vec![
+            "disable system/b",
+            "enable system/a",
+            bootstrap("a").as_str(),
+            "enable system/d"
+        ],
+        fixture.changes_from(before)
+    );
+    assert!(
+        fixture.human.text().contains(
+            "Finished 1 started, 1 running already, 1 installed on demand, 1 kept running"
+        ),
+        "{}",
+        fixture.human.text()
+    );
+
+    // A service that ended badly is taken out first, and started from its
+    // file as it is now.
+    fixture.launchd_says(&[("a", "exited 1"), ("c", "running"), ("d", "running")]);
+    fixture.launchd_keeps(&["b", "c"]);
+    let before = fixture.calls().len();
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    assert_eq!(
+        vec![
+            "disable system/b",
+            "enable system/a",
+            "bootout system/a",
+            bootstrap("a").as_str(),
+            "enable system/d"
+        ],
+        fixture.changes_from(before)
+    );
+    // Kept from the boot by hand while it ran: enabled, and left running.
+    fixture.launchd_keeps(&["a", "b", "c"]);
+    let before = fixture.calls().len();
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    assert_eq!(
+        vec!["disable system/b", "enable system/a", "enable system/d"],
+        fixture.changes_from(before)
+    );
+    assert_eq!(vec!["b", "c"], fixture.kept_from_boot());
+    assert!(
+        fixture.human.text().contains("2 running already"),
+        "{}",
+        fixture.human.text()
+    );
+}
+
+#[test]
+fn under_launchd_uninstall_takes_the_services_out_of_the_domain_and_clears_what_kept_them() {
+    let fixture = Fixture::under(Flavour::Launchd, SERVICES);
+    let units = fixture.units();
+    apply(&fixture.session(true, false, false), &units).unwrap();
+
+    // Without `--all`, the one kept running stays; the others go out of the
+    // domain, and what kept the two from the boot is cleared.
+    let before = fixture.calls().len();
+    uninstall(&fixture.session(true, false, false), &units).unwrap();
+    assert_eq!(
+        vec![
+            "bootout system/a",
+            "enable system/a",
+            "bootout system/b",
+            "enable system/b",
+            "bootout system/c",
+            "enable system/c"
+        ],
+        fixture.changes_from(before)
+    );
+    assert_eq!(vec!["d"], fixture.loaded());
+    assert!(fixture.kept_from_boot().is_empty());
+    for label in ["a", "b", "c"] {
+        assert!(!fixture.unit_file(&format!("{label}.service")).exists());
+    }
+    assert!(fixture.unit_file("d.service").is_file());
+
+    uninstall(&fixture.session(true, false, true), &units).unwrap();
+    assert!(!fixture.unit_file("d.service").exists());
+    assert!(fixture.loaded().is_empty());
+}
+
+#[test]
+fn under_launchd_what_is_settled_is_what_launchd_tells() {
+    let fixture = Fixture::under(Flavour::Launchd, SERVICES);
+    let units = fixture.units();
+    let session = fixture.session(true, false, false);
+
+    // The files are in place, but of the services nothing is loaded.
+    install(&session, &units).unwrap();
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
+
+    // Up as the files want them; `b` starts only on demand, and is left out.
+    fixture.launchd_says(&[("a", "running"), ("c", "running"), ("d", "running")]);
+    assert!(settled(session.manager.as_ref(), &units, false, false));
+    assert!(!settled(session.manager.as_ref(), &units, true, false));
+    let two = ["a.service", "b.service"].map(String::from).to_vec();
+    let (work, done) = session.manager.split(&two, running);
+    assert_eq!(vec!["b.service".to_string()], work);
+    assert_eq!(vec!["a.service".to_string()], done);
+
+    // Running but kept from the boot is not as the file wants it.
+    fixture.launchd_keeps(&["a"]);
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
+    // Out of the domain is not either.
+    fixture.launchd_says(&[("c", "running"), ("d", "running")]);
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
+
+    // A dry run asks nothing, and so knows nothing.
+    let dry = fixture.session(true, true, false);
+    fixture.launchd_says(&[("a", "running"), ("c", "running"), ("d", "running")]);
+    assert!(!settled(dry.manager.as_ref(), &units, false, false));
+}
+
+#[test]
+fn under_launchd_a_dry_run_plans_the_calls_and_changes_nothing() {
+    let fixture = Fixture::under(Flavour::Launchd, SERVICES);
+    apply(&fixture.session(false, true, false), &fixture.units()).unwrap();
+
+    assert!(!fixture.unit_file("a.service").exists());
+    assert!(!fixture.root.path().join("logs").exists());
+    assert!(fixture.calls().is_empty());
+    let launchctl = fixture.root.path().join("launchctl").display().to_string();
+    let output = fixture.human.text();
+    assert!(
+        output.contains(&format!("Planned `{launchctl} disable system/b`")),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!(
+            "Planned `{launchctl} bootstrap system {}",
+            fixture.unit_file("a.service").display()
+        )),
+        "{output}"
+    );
+    assert!(output.contains("dry run: nothing was changed"), "{output}");
+    // What launchd would only be asked is not planned.
+    assert!(!output.contains("print"), "{output}");
+}
+
+#[test]
+fn under_launchd_what_a_service_requires_is_started_before_it() {
+    let fixture = Fixture::under(
+        Flavour::Launchd,
+        &format!(
+            "{}{}{}",
+            service("a", "ros2 run demo talker", "requires = [\"c\"]\n"),
+            service("b", "ros2 run demo listener", ""),
+            service("c", "ros2 run demo once", ""),
+        ),
+    );
+    let bootstrap = |label: &str| {
+        format!(
+            "bootstrap system {}",
+            fixture.unit_file(&format!("{label}.service")).display()
+        )
+    };
+
+    // Written after `c`, which it requires: started after it. A service
+    // named that is not among them changes nothing.
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    assert_eq!(
+        vec![
+            bootstrap("c").as_str(),
+            bootstrap("a").as_str(),
+            bootstrap("b").as_str()
+        ],
+        fixture
+            .changes_from(0)
+            .into_iter()
+            .filter(|call| call.starts_with("bootstrap"))
+            .collect::<Vec<_>>()
+    );
 }

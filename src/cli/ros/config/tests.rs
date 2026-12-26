@@ -221,7 +221,7 @@ fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
     let text = "# Services as systemd units, turned from ros2_services.yaml.\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\n";
     let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
     assert_eq!(
-        "unknown field `service`, expected one of `submodules`, `systemd`, `default`, `services`",
+        "unknown field `service`, expected one of `submodules`, `systemd`, `launchd`, `default`, `services`",
         error.message
     );
     assert_eq!(text.rfind("service"), error.offset);

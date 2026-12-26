@@ -30,7 +30,7 @@ use crate::cli::completions::engine::matching::closest;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::colcon::sources::package_name;
 use crate::cli::ros::config::edit::{self, Entry};
-use crate::cli::ros::config::{Workspace, is_unit_name};
+use crate::cli::ros::config::{Flavour, Workspace, is_unit_name};
 use crate::cli::ros::inspect::distro::Generation;
 use crate::cli::ros::inspect::introspect::{self, Argument, Package};
 use crate::cli::ros::terminal::prompt::{self, Prompts};
@@ -162,7 +162,7 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
     // The wizard ends in `rbm update`, which is root's business: settled before
     // the first question, since it would have to start over as root.
     if update {
-        super::require_root(options, shell, "add -u")?;
+        super::require_root(options, shell, "add -u", Flavour::machine())?;
     }
     // Nothing is asked under `--yes`, so nobody would say which package.
     if choices.yes && target.is_none() && !all_packages {
