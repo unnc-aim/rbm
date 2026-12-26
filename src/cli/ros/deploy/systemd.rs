@@ -222,11 +222,47 @@ impl<'a> Systemd<'a> {
         if units.is_empty() {
             return Ok(Vec::new());
         }
-        let properties = format!("--property={STATE_PROPERTIES}");
-        let mut arguments = vec!["show", "--no-pager", &properties, "--"];
-        arguments.extend(as_text(units));
+        let arguments = show_arguments(units);
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         let output = self.run(&self.systemctl, &arguments)?;
         Ok(parse_states(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// The same, asked on the side before anything is changed, to find the
+    /// units that are as a command wants them already. `None` where there is
+    /// nothing to go by, as on a dry run, where nothing is run, or where
+    /// systemd cannot be asked: what follows then runs as it would have.
+    pub fn known(&self, units: &[String]) -> Option<Vec<UnitState>> {
+        if units.is_empty() || self.dry_run {
+            return None;
+        }
+        let arguments = show_arguments(units);
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        self.announce(&self.systemctl, &arguments);
+        let output = Command::new(&self.systemctl)
+            .args(arguments.iter().map(OsStr::new))
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| parse_states(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// `units` in two: those that are not as `settled` wants them, which are
+    /// a command's work, and those that are already. What systemd told
+    /// nothing of is work too, as where nothing could be asked at all.
+    pub fn split(
+        &self,
+        units: &[String],
+        settled: fn(&UnitState) -> bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let known = self.known(units).unwrap_or_default();
+        units.iter().cloned().partition(|unit| {
+            !known
+                .iter()
+                .any(|state| &state.id == unit && settled(state))
+        })
     }
 
     /// `systemctl status` on the user's terminal, with `lines` log lines.
@@ -262,6 +298,19 @@ impl<'a> Systemd<'a> {
 
 fn as_text(units: &[String]) -> Vec<&str> {
     units.iter().map(String::as_str).collect()
+}
+
+/// The arguments of `systemctl show` for `units`: every property rbm reads,
+/// and the separator that keeps a unit name from being read as an option.
+fn show_arguments(units: &[String]) -> Vec<String> {
+    let mut arguments = vec![
+        "show".to_string(),
+        "--no-pager".to_string(),
+        format!("--property={STATE_PROPERTIES}"),
+        "--".to_string(),
+    ];
+    arguments.extend(units.iter().cloned());
+    arguments
 }
 
 /// Why a program of systemd's could not be run. A machine without systemd,
@@ -415,6 +464,23 @@ mod tests {
         assert_eq!(
             "journalctl --unit a --lines 200",
             command_line(Path::new("journalctl"), &["--unit", "a", "--lines", "200"])
+        );
+    }
+
+    #[test]
+    fn the_state_of_every_unit_is_asked_in_one_call() {
+        assert_eq!(
+            [
+                "show",
+                "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState,UnitFileState,Description",
+                "--",
+                "a.service",
+                "b.service"
+            ]
+            .map(String::from)
+            .to_vec(),
+            show_arguments(&["a.service".to_string(), "b.service".to_string()])
         );
     }
 

@@ -130,12 +130,13 @@ fn the_commands_go_on_with_the_workspaces_that_are_there() {
     assert!(units.join("base.service").is_file());
     assert!(units.join("driver.service").is_file());
 
-    // One of them by name, wherever it is declared.
+    // One of them by name, wherever it is declared. What systemd knows is
+    // asked first, as everywhere a service may be as asked already.
     std::fs::write(&log, "").unwrap();
     let started = run(&workspace, Some(&systemctl), &["start", "driver"]);
     assert!(started.status.success(), "{}", text_of(&started));
     assert_eq!(
-        "start -- driver.service\n",
+        "show --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description -- driver.service\nstart -- driver.service\n",
         std::fs::read_to_string(&log).unwrap()
     );
 
@@ -181,5 +182,249 @@ fn a_service_of_one_that_is_not_there_is_still_not_found() {
         stderr(&named).contains("the services are: base, driver"),
         "{}",
         stderr(&named)
+    );
+}
+
+/// A stand-in for `systemctl` that answers `show` for `base.service` alone:
+/// it runs, and is enabled on boot. Of the rest it says nothing, as of a unit
+/// that is not loaded.
+fn answering_systemctl(temp: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp.join("answering");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+[ "$1" = show ] || exit 0
+for unit in "$@"; do
+  case "$unit" in
+    base.service)
+      printf 'Id=base.service\nDescription=Base unit\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n\n'
+      ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn status_says_what_the_services_do_as_json() {
+    let (temp, workspace, _units, _log) = workspace();
+    let systemctl = answering_systemctl(temp.path());
+
+    let status = run(&workspace, Some(&systemctl), &["status", "--json"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    // What is wrong with the family is still said, on stderr, out of the way.
+    assert_eq!(warnings(&workspace), stderr(&status));
+    let broken = workspace.join("broken/rbm.toml").display().to_string();
+    let driver = workspace.join("src/driver_ws").display().to_string();
+    let ws = workspace.display();
+    assert_eq!(
+        format!(
+            r#"{{
+  "summary": {{
+    "services": 2,
+    "active": 1,
+    "inactive": 1,
+    "failed": 0,
+    "changing": 0
+  }},
+  "workspace": "{ws}",
+  "services": [
+    {{
+      "name": "base",
+      "unit": "base.service",
+      "from": "{ws}/rbm.toml",
+      "description": null,
+      "command": "a",
+      "state": "active",
+      "sub_state": "running",
+      "unit_file_state": "enabled",
+      "start": "auto",
+      "stop": "auto",
+      "enable": true,
+      "requires": [],
+      "hint": null
+    }},
+    {{
+      "name": "driver",
+      "unit": "driver.service",
+      "from": "{driver}/rbm.toml",
+      "description": null,
+      "command": "b",
+      "state": "missing",
+      "sub_state": null,
+      "unit_file_state": null,
+      "start": "auto",
+      "stop": "auto",
+      "enable": true,
+      "requires": [],
+      "hint": "run `rbm apply`"
+    }}
+  ],
+  "workspaces": [
+    {{
+      "directory": "{ws}",
+      "file": "{ws}/rbm.toml",
+      "own": true,
+      "submodules": [
+        {{
+          "path": "src/driver_ws",
+          "directory": "{driver}",
+          "state": "workspace"
+        }},
+        {{
+          "path": "nowhere/deep",
+          "directory": "{ws}/nowhere/deep",
+          "state": "missing"
+        }},
+        {{
+          "path": "broken",
+          "directory": "{ws}/broken",
+          "state": "unreadable",
+          "error": "{broken}:1:15: unclosed array, expected `]`"
+        }}
+      ]
+    }},
+    {{
+      "directory": "{driver}",
+      "file": "{driver}/rbm.toml",
+      "own": false,
+      "submodules": []
+    }}
+  ]
+}}
+"#
+        ),
+        stdout(&status)
+    );
+
+    // From inside the one below: it is the workspace now, and the rest of the
+    // family follows it.
+    let inside = workspace.join("src/driver_ws/src");
+    std::fs::create_dir_all(&inside).unwrap();
+    let status = run(&inside, Some(&systemctl), &["status", "--json"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let shown = stdout(&status);
+    assert!(
+        shown.contains(&format!("\"workspace\": \"{driver}\",")),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "\"directory\": \"{ws}\",\n      \"file\": \"{ws}/rbm.toml\",\n      \"own\": false,"
+        )),
+        "{shown}"
+    );
+
+    // The full `systemctl status` is for a terminal: the two do not go together.
+    let refused = run(
+        &workspace,
+        Some(&systemctl),
+        &["status", "--json", "--long"],
+    );
+    assert_eq!(Some(2), refused.status.code());
+    assert!(
+        stderr(&refused).contains("cannot be used with"),
+        "{}",
+        stderr(&refused)
+    );
+
+    // Every unit of rbm's on the machine: what systemd says of each, and the
+    // file it came from. Whatever the machine has of its own comes with it,
+    // so only this one is looked for.
+    let units = temp.path().join("units");
+    std::fs::create_dir_all(&units).unwrap();
+    std::fs::write(
+        units.join("base.service"),
+        "# Managed by rbm from /gone/rbm.toml\n[Unit]\nDescription=Base unit\n",
+    )
+    .unwrap();
+    let machine = run(
+        &workspace,
+        Some(&systemctl),
+        &["status", "--json", "--machine"],
+    );
+    assert!(machine.status.success(), "{}", stderr(&machine));
+    let shown = stdout(&machine);
+    let base = "\"from\": \"/gone/rbm.toml\",\n      \"description\": \"Base unit\",\n      \"command\": null,\n      \"state\": \"active\",\n      \"sub_state\": \"running\",\n      \"unit_file_state\": \"enabled\",\n      \"start\": null,\n      \"stop\": null,\n      \"enable\": null,\n      \"requires\": null,\n      \"hint\": null\n";
+    assert!(shown.contains(base), "{base}\n{shown}");
+    assert!(!shown.contains("\"workspace\":"), "{shown}");
+    assert!(!shown.contains("\"workspaces\":"), "{shown}");
+}
+
+#[test]
+fn submodule_status_says_what_is_registered_as_json() {
+    let (_temp, workspace, _units, _log) = workspace();
+
+    let shown = run(&workspace, None, &["submodule", "status", "--json"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let ws = workspace.display().to_string();
+    let driver = workspace.join("src/driver_ws").display().to_string();
+    let broken = workspace.join("broken/rbm.toml").display().to_string();
+    assert_eq!(
+        format!(
+            r#"{{
+  "workspace": "{ws}",
+  "file": "{ws}/rbm.toml",
+  "submodules": [
+    {{
+      "path": "src/driver_ws",
+      "directory": "{driver}",
+      "state": "workspace",
+      "services": [
+        "driver"
+      ],
+      "submodules": []
+    }},
+    {{
+      "path": "nowhere/deep",
+      "directory": "{ws}/nowhere/deep",
+      "state": "missing"
+    }},
+    {{
+      "path": "broken",
+      "directory": "{ws}/broken",
+      "state": "unreadable",
+      "error": "{broken}:1:15: unclosed array, expected `]`"
+    }}
+  ]
+}}
+"#
+        ),
+        stdout(&shown)
+    );
+    assert_eq!("", stderr(&shown));
+
+    // One of them by path, by the file options after the subcommand.
+    let one = run(
+        &workspace,
+        None,
+        &["submodule", "status", "--json", "src/driver_ws"],
+    );
+    assert!(one.status.success(), "{}", stderr(&one));
+    assert_eq!(
+        format!(
+            r#"{{
+  "workspace": "{ws}",
+  "file": "{ws}/rbm.toml",
+  "submodules": [
+    {{
+      "path": "src/driver_ws",
+      "directory": "{driver}",
+      "state": "workspace",
+      "services": [
+        "driver"
+      ],
+      "submodules": []
+    }}
+  ]
+}}
+"#
+        ),
+        stdout(&one)
     );
 }

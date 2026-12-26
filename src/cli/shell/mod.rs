@@ -274,6 +274,14 @@ impl Shell {
         let _ = result.flush();
     }
 
+    /// A result as one JSON document, over several lines, for a tool to read.
+    pub fn result_json(&self, value: &impl serde::Serialize) {
+        match serde_json::to_string_pretty(value) {
+            Ok(json) => self.result_raw(&format!("{json}\n")),
+            Err(error) => self.error(format!("could not write the result as JSON: {error}")),
+        }
+    }
+
     pub fn result_status(
         &self,
         status: impl std::fmt::Display,

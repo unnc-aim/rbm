@@ -190,6 +190,79 @@ impl From<&Plan> for Switches {
     }
 }
 
+/// What the wizard of `rbm add` would ask, answered on the command line
+/// instead, for a package that is named. What is left out is asked for, unless
+/// `--yes` takes the default.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Choices {
+    /// Run the package by this launch file, as `--list` names it
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "target",
+        conflicts_with = "run",
+        display_order = OWN + 4
+    )]
+    pub launch: Option<String>,
+    /// Run the package by this executable, as `--list` names it
+    #[arg(
+        long,
+        value_name = "EXECUTABLE",
+        requires = "target",
+        display_order = OWN + 5
+    )]
+    pub run: Option<String>,
+    /// A value for a launch argument, as ROS takes it on its command line
+    #[arg(
+        long,
+        value_name = "NAME:=VALUE",
+        action = clap::ArgAction::Append,
+        requires = "target",
+        conflicts_with = "run",
+        display_order = OWN + 6
+    )]
+    pub argument: Vec<String>,
+    /// A parameter for the node, as ROS 2 takes it on its command line
+    #[arg(
+        long,
+        value_name = "KEY:=VALUE",
+        action = clap::ArgAction::Append,
+        requires = "run",
+        display_order = OWN + 7
+    )]
+    pub param: Vec<String>,
+    /// A parameter file of the package, for the node
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "run",
+        display_order = OWN + 8
+    )]
+    pub params_file: Option<String>,
+    /// The name of the unit, in place of the one rbm works out
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "target",
+        display_order = OWN + 9
+    )]
+    pub name: Option<String>,
+    /// What the service does, as systemd shows it
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "target",
+        display_order = OWN + 10
+    )]
+    pub description: Option<String>,
+    /// Overwrite a service of that name that is in the file already
+    #[arg(long, display_order = OWN + 11)]
+    pub replace: bool,
+    /// Ask nothing: the first way to run it, and the defaults for the rest
+    #[arg(short, long, display_order = OWN + 12)]
+    pub yes: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Create rbm.toml for the workspace in the current directory
@@ -315,6 +388,9 @@ pub enum Commands {
         /// Show every unit rbm manages on this machine, whichever file declares it
         #[arg(long, display_order = OWN + 1)]
         machine: bool,
+        /// Print the services as one JSON document, for a tool to read
+        #[arg(long, conflicts_with = "long", display_order = OWN + 2)]
+        json: bool,
         #[command(flatten)]
         scope: Scope,
     },
@@ -376,8 +452,20 @@ pub enum Commands {
         /// Run `rbm update` afterwards
         #[arg(short, long, display_order = OWN + 2)]
         update: bool,
+        /// Print what could be added, with the launch files, executables and arguments of each package, as JSON
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "all_packages", "update", "launch", "run", "argument", "param", "params_file",
+                "name", "description", "replace", "yes"
+            ],
+            display_order = OWN + 3
+        )]
+        list: bool,
         #[command(flatten)]
         scope: Scope,
+        #[command(flatten)]
+        choices: Choices,
     },
 
     /// Build with colcon: the packages the named services run, or the whole workspace
@@ -605,6 +693,9 @@ pub enum SubmoduleCommand {
         /// Registered directories to show, by their path from this workspace
         #[arg(value_name = "PATH", add = super::completions::submodule_completer())]
         paths: Vec<String>,
+        /// Print the directories as one JSON document, nested as they are registered, for a tool to read
+        #[arg(long, display_order = OWN)]
+        json: bool,
         #[command(flatten)]
         scope: Scope,
     },

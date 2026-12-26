@@ -51,7 +51,7 @@ fn workspace() -> (TempDir, Workspace) {
 fn status_shows_the_tree_as_git_does() {
     let (_temp, workspace) = workspace();
     let (shell, _human, result) = captured_shell();
-    status::run(&shell, &workspace, &[]).unwrap();
+    status::run(&shell, &workspace, &[], false).unwrap();
     let broken = workspace
         .directory
         .join("broken/rbm.toml")
@@ -76,14 +76,14 @@ fn status_keeps_what_a_path_names_and_the_way_down_to_it() {
 
     // A path from the workspace, as deep as it goes, and the way down to it.
     let nested = ["perception/src/driver_ws".to_string()];
-    status::run(&shell, &workspace, &nested).unwrap();
+    status::run(&shell, &workspace, &nested, false).unwrap();
     assert_eq!(
         " perception (vision, detection)\n   perception/src/driver_ws (driver)\n",
         result.text()
     );
 
     // One that is not there says what is, and what might have been meant.
-    let error = status::run(&shell, &workspace, &["percept".to_string()]).unwrap_err();
+    let error = status::run(&shell, &workspace, &["percept".to_string()], false).unwrap_err();
     assert!(
         error.message().contains("there is no submodule 'percept'"),
         "{}",
@@ -108,14 +108,93 @@ fn a_workspace_with_nothing_registered_says_so() {
     let workspace = Workspace::open(&temp.path().join("rbm.toml")).unwrap();
     let (shell, _human, result) = captured_shell();
 
-    status::run(&shell, &workspace, &[]).unwrap();
+    status::run(&shell, &workspace, &[], false).unwrap();
     assert_eq!("No submodules registered\n", result.text());
+    // As JSON, the tree is there and empty.
+    result.clear();
+    status::run(&shell, &workspace, &[], true).unwrap();
+    let directory = workspace.directory.display();
+    assert_eq!(
+        format!(
+            "{{\n  \"workspace\": \"{directory}\",\n  \"file\": \"{directory}/rbm.toml\",\n  \"submodules\": []\n}}\n"
+        ),
+        result.text()
+    );
     // Naming one anyway is refused, with how to get one.
-    let error = status::run(&shell, &workspace, &["x".to_string()]).unwrap_err();
+    let error = status::run(&shell, &workspace, &["x".to_string()], false).unwrap_err();
     assert_eq!(
         Some("it registers none; `rbm submodule add PATH` registers one"),
         error.help_text()
     );
+}
+
+#[test]
+fn json_nests_what_each_one_registers_and_says_what_is_wrong_with_the_rest() {
+    let (_temp, workspace) = workspace();
+    let (shell, _human, result) = captured_shell();
+    let root = workspace.directory.display().to_string();
+    let broken = format!("{root}/broken/rbm.toml:1:15: unclosed array, expected `]`");
+
+    status::run(&shell, &workspace, &[], true).unwrap();
+    assert_eq!(
+        format!(
+            r#"{{
+  "workspace": "{root}",
+  "file": "{root}/rbm.toml",
+  "submodules": [
+    {{
+      "path": "perception",
+      "directory": "{root}/perception",
+      "state": "workspace",
+      "services": [
+        "vision",
+        "detection"
+      ],
+      "submodules": [
+        {{
+          "path": "src/driver_ws",
+          "directory": "{root}/perception/src/driver_ws",
+          "state": "workspace",
+          "services": [
+            "driver"
+          ],
+          "submodules": []
+        }}
+      ]
+    }},
+    {{
+      "path": "nowhere/deep",
+      "directory": "{root}/nowhere/deep",
+      "state": "missing"
+    }},
+    {{
+      "path": "broken",
+      "directory": "{root}/broken",
+      "state": "unreadable",
+      "error": "{broken}"
+    }}
+  ]
+}}
+"#
+        ),
+        result.text()
+    );
+
+    // A path keeps what it names, with the way down to it.
+    result.clear();
+    status::run(
+        &shell,
+        &workspace,
+        &["perception/src/driver_ws".to_string()],
+        true,
+    )
+    .unwrap();
+    assert!(
+        result.text().contains(r#""path": "src/driver_ws""#),
+        "{}",
+        result.text()
+    );
+    assert!(!result.text().contains("nowhere/deep"), "{}", result.text());
 }
 
 #[test]

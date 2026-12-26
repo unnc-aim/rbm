@@ -313,12 +313,21 @@ fn system_install_without_root_is_rejected_with_guidance() {
     if stdout(&uid).trim() == "0" {
         return;
     }
+    let home = tempfile::tempdir().expect("private home");
 
-    let output = rbm()
+    let output = in_home(&mut rbm(), home.path())
         .args(["set", "completion", "install", "--global"])
         .output()
         .expect("run rbm");
 
+    // Where this machine has rbm's completion in place already, there is
+    // nothing for root to write: said so, and no password asked for.
+    if output.status.success() {
+        let text = stderr(&output);
+        assert!(text.contains("Unchanged"), "stderr was: {text}");
+        assert!(!text.contains("Installed"), "stderr was: {text}");
+        return;
+    }
     assert_eq!(Some(101), output.status.code());
     assert!(output.stdout.is_empty());
     // Cargo's shape: the failure, a blank line, then plain `help: ...`.
@@ -444,6 +453,54 @@ fn user_install_writes_files_and_startup_hooks_for_the_selected_shells() {
             "{expected} missing from:\n{report}"
         );
     }
+}
+
+#[test]
+fn an_install_again_finds_the_completion_in_place_already() {
+    let (temp, _) = sandbox_with_rbm_on_path();
+    let home = temp.path();
+    let shells: Vec<&str> = ALL_SHELLS.iter().map(|(shell, ..)| *shell).collect();
+    assert!(install_for(home, &shells, &[]).status.success());
+
+    // Again, with one file read-only: nothing is written, as that file cannot
+    // be, and each file is said to be unchanged.
+    let bash = home.join(".local/share/bash-completion/completions/rbm");
+    readonly(&bash, true);
+    let again = install_for(home, &shells, &[]);
+    assert!(again.status.success(), "stderr was: {}", stderr(&again));
+    let report = stderr(&again);
+    for (shell, ..) in ALL_SHELLS {
+        assert!(
+            report.contains(&format!("Unchanged {shell} completion")),
+            "stderr was: {report}"
+        );
+    }
+    for absent in ["Installed", "Updated", "open a new"] {
+        assert!(!report.contains(absent), "{absent} in:\n{report}");
+    }
+
+    // One that differs is written again, and only that one.
+    readonly(&bash, false);
+    fs::write(&bash, "# mine\n").expect("another script");
+    let mixed = install_for(home, &shells, &[]);
+    assert!(mixed.status.success(), "stderr was: {}", stderr(&mixed));
+    assert!(
+        stderr(&mixed).contains("Installed bash completion"),
+        "stderr was: {}",
+        stderr(&mixed)
+    );
+    assert!(
+        stderr(&mixed).contains("Unchanged zsh completion"),
+        "stderr was: {}",
+        stderr(&mixed)
+    );
+}
+
+/// Make the file read-only, or writable again.
+fn readonly(path: &Path, on: bool) {
+    let mut permissions = fs::metadata(path).expect("file mode").permissions();
+    permissions.set_readonly(on);
+    fs::set_permissions(path, permissions).expect("change the file mode");
 }
 
 #[test]

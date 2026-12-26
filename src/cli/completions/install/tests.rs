@@ -147,6 +147,15 @@ fn staged_system_install_and_uninstall_round_trip() {
         human.text()
     );
 
+    // Again: the file is as this install writes it, and nothing is written.
+    human.clear();
+    install(&target, CompletionShell::Bash, false, &shell).unwrap();
+    assert!(
+        human.text().contains("Unchanged bash completion"),
+        "{}",
+        human.text()
+    );
+
     uninstall(&target, CompletionShell::Bash, &shell).unwrap();
     assert!(!expected.exists());
 }

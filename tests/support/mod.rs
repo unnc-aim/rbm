@@ -28,16 +28,46 @@ pub fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
-/// A `systemctl` that only writes down what it was asked, in `log`.
+/// A `systemctl` that only writes down what it was asked, in `log`. Asked
+/// what it knows of units, it answers what the file `systemctl.states` beside
+/// the log says, as [`states_of`] writes it, and nothing where there is none:
+/// no unit is known then, and every command runs as it would on a machine
+/// that cannot say.
 pub fn fake_systemctl(directory: &Path, log: &Path) {
     let path = directory.join("systemctl");
+    let states = states_file(log);
     std::fs::write(
         &path,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in show) if [ -f '{}' ]; then cat '{}'; fi;; esac\n",
+            log.display(),
+            states.display(),
+            states.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(log, "").unwrap();
+}
+
+/// Where the stand-in for `systemctl` reads what it knows of units from.
+pub fn states_file(log: &Path) -> PathBuf {
+    log.with_extension("states")
+}
+
+/// What `systemctl show` says of units, each as `(unit, active, enabled)`,
+/// where `active` is `active`, `inactive` or `failed`, and `enabled` is
+/// `enabled`, `disabled` or empty for a unit it does not know.
+pub fn states_of(units: &[(&str, &str, &str)]) -> String {
+    units
+        .iter()
+        .map(|(unit, active, enabled)| {
+            let loaded = if enabled.is_empty() { "not-found" } else { "loaded" };
+            format!(
+                "Id={unit}\nDescription={unit}\nLoadState={loaded}\nActiveState={active}\nSubState=dead\nUnitFileState={enabled}\n\n"
+            )
+        })
+        .collect()
 }
 
 /// Run `rbm` in `directory` under a pseudo-terminal, with `variables` in its

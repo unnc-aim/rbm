@@ -95,7 +95,7 @@ The names complete on Tab, with or without `.service`. A whole-workspace `update
 In `rbm`:
 
 - No `sudo` goes in front. Typed in a terminal, a command that deploys asks for the password itself and goes on. From a script, where nobody could answer, it stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with.
-- The password is asked for only once what needs no root is done, so a wrong file or a wrong name is told first. A `--dry-run` changes nothing and needs no root at all, and neither does `prune` with nothing to prune.
+- The password is asked for only once what needs no root is done, so a wrong file or a wrong name is told first. A `--dry-run` changes nothing and needs no root at all, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
 - `logs` and `status --long` read the journal of the machine, which only root and the group `systemd-journal` may: where this account may not, the password is asked for the same way, instead of a hint from `journalctl` and no lines.
 - A config file, or a shell startup file, that only root may write is written as root too: the password is asked for before the first question.
 - A file counts only when root, or the user who typed the command, owns it: nobody can put a service in a shared directory and wait for root to run it, as the old tool let them.

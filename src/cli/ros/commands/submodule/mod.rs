@@ -24,14 +24,20 @@ pub(super) fn run(
     let workspace = super::selected(options, shell)?;
     match command {
         // Without a subcommand it is the one that only looks.
-        None => status::run(shell, &workspace, &[]),
-        Some(SubmoduleCommand::Status { paths, .. }) => status::run(shell, &workspace, paths),
+        None => status::run(shell, &workspace, &[], false),
+        Some(SubmoduleCommand::Status { paths, json, .. }) => {
+            status::run(shell, &workspace, paths, *json)
+        }
         Some(SubmoduleCommand::Add { paths, .. }) => add::run(options, shell, workspace, paths),
         Some(SubmoduleCommand::Remove { paths, .. }) => {
             remove::run(options, shell, &workspace, paths)
         }
     }
 }
+
+/// What a workspace registers, each directory with what stands in it, as
+/// `status --json` lists them.
+pub(super) use status::{Registered, registered};
 
 /// Whether two paths name the same directory below a workspace: `x`, `./x`
 /// and `x/` are one, whichever way the file spells them.
@@ -70,7 +76,7 @@ pub(super) fn unknown(workspace: &Workspace, given: &str) -> CliError {
     )
 }
 
-/// What stands in a directory a file registers, as `status` says of it.
+/// What stands in a directory a file registers, for what Tab offers with it.
 pub(in crate::cli) fn told(directory: &Path) -> String {
     status::told(directory)
 }

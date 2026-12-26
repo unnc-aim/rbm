@@ -41,12 +41,18 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             all_packages,
             external,
             update,
+            list,
+            choices,
             ..
         } => add::run(
-            target.as_deref(),
-            *all_packages,
-            *external,
-            *update,
+            add::Order {
+                target: target.as_deref(),
+                all_packages: *all_packages,
+                external: *external,
+                update: *update,
+                list: *list,
+                choices,
+            },
             options,
             shell,
         ),
@@ -111,8 +117,9 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             services,
             long,
             machine,
+            json,
             ..
-        } => status::run(options, shell, services, *long, *machine),
+        } => status::run(options, shell, services, *long, *machine, *json),
         Commands::Logs {
             services,
             recent,
@@ -297,6 +304,29 @@ fn changing<T>(
     plan: impl Fn(&Family) -> CliResult<T>,
     operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
 ) -> CliResult<()> {
+    changing_when(
+        options,
+        shell,
+        action,
+        requested,
+        plan,
+        |_, _| true,
+        operation,
+    )
+}
+
+/// As [`changing`], for a command that may find its work done: `for_root`
+/// says of the plan whether anything is left that needs root, and where
+/// nothing is, no password is asked for.
+fn changing_when<T>(
+    options: &Options,
+    shell: &Shell,
+    action: &str,
+    requested: &[String],
+    plan: impl Fn(&Family) -> CliResult<T>,
+    for_root: impl Fn(&Family, &T) -> bool,
+    operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
+) -> CliResult<()> {
     let family = locate(options, shell)?;
     let plan = plan(&family)?;
     // A file root would not run is told before the password, by the rule of
@@ -304,7 +334,9 @@ fn changing<T>(
     for workspace in &family.tree {
         config::trusted(&workspace.path)?;
     }
-    require_root(options, shell, action)?;
+    if for_root(&family, &plan) {
+        require_root(options, shell, action)?;
+    }
     let mut session = session(shell, options);
     session.chosen = !requested.is_empty();
     operation(&session, &family, plan)

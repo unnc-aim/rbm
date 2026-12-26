@@ -1151,3 +1151,534 @@ fn ros2_without_an_ament_index_is_said() {
         stderr(&output)
     );
 }
+
+fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// What a run said, on both of its channels.
+fn text_of(output: &std::process::Output) -> String {
+    format!("{}{}", stdout(output), stderr(output))
+}
+
+#[test]
+fn what_could_be_added_is_listed_as_json() {
+    let (_temp, ws, log) = workspace();
+    let output = support::rbm_run(&ws, &["add", "--list"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let demo = ws.join("install/demo/share/demo");
+    assert_eq!(
+        format!(
+            r#"{{
+  "workspace": "{ws}",
+  "file": "{ws}/rbm.toml",
+  "missing": [],
+  "packages": [
+    {{
+      "name": "demo",
+      "external": false,
+      "ways": [
+        {{
+          "how": "launch",
+          "target": "talker.launch.xml",
+          "command": "ros2 launch demo talker.launch.xml",
+          "name": "demo",
+          "description": "demo",
+          "in_file": false,
+          "source_scripts": null,
+          "arguments": [
+            {{
+              "name": "robot_name",
+              "default": "anymal_c",
+              "description": "the name of the robot"
+            }},
+            {{
+              "name": "period",
+              "default": null,
+              "description": "how long to wait, in seconds"
+            }}
+          ],
+          "error": null,
+          "config_files": []
+        }},
+        {{
+          "how": "run",
+          "target": "listener",
+          "command": "ros2 run demo listener",
+          "name": "demo-listener",
+          "description": "demo (listener)",
+          "in_file": false,
+          "source_scripts": null,
+          "arguments": [],
+          "error": null,
+          "config_files": [
+            "{demo}/config/params.yaml"
+          ]
+        }},
+        {{
+          "how": "run",
+          "target": "talker",
+          "command": "ros2 run demo talker",
+          "name": "demo-talker",
+          "description": "demo (talker)",
+          "in_file": false,
+          "source_scripts": null,
+          "arguments": [],
+          "error": null,
+          "config_files": [
+            "{demo}/config/params.yaml"
+          ]
+        }}
+      ]
+    }},
+    {{
+      "name": "toolbox",
+      "external": false,
+      "ways": [
+        {{
+          "how": "run",
+          "target": "toolbox",
+          "command": "ros2 run toolbox toolbox",
+          "name": "toolbox-toolbox",
+          "description": "toolbox (toolbox)",
+          "in_file": false,
+          "source_scripts": null,
+          "arguments": [],
+          "error": null,
+          "config_files": []
+        }}
+      ]
+    }}
+  ]
+}}
+"#,
+            ws = ws.display(),
+            demo = demo.display()
+        ),
+        stdout(&output)
+    );
+    // Of ROS only what the wizard would ask as well, and nothing of the file
+    // changed.
+    assert_eq!(
+        "launch demo talker.launch.xml --show-args\n",
+        std::fs::read_to_string(&log).unwrap()
+    );
+
+    // One package by name: that one alone.
+    let output = support::rbm_run(&ws, &["add", "--list", "toolbox"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown = stdout(&output);
+    assert!(shown.contains(r#""name": "toolbox""#), "{shown}");
+    assert!(!shown.contains("demo"), "{shown}");
+
+    // One that is not there is refused as the wizard refuses it, and nothing
+    // comes out.
+    let output = support::rbm_run(&ws, &["add", "--list", "nope"]);
+    assert_eq!(Some(101), output.status.code());
+    assert_eq!("", stdout(&output));
+    assert!(
+        stderr(&output).contains("package 'nope' is not installed in this workspace"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn with_yes_a_service_is_written_without_a_question() {
+    let (_temp, ws, log) = workspace();
+
+    // The launch file by name, with the argument that has no default given,
+    // and the one that has one left to the launch file.
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--launch",
+            "talker.launch.xml",
+            "--argument",
+            "period:=fast",
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(text.contains("Finished wrote 1 service(s) to"), "{text}");
+    for absent in [
+        "answer its questions",
+        "choose how to run it",
+        "Write them to the config?",
+        "unit_name",
+    ] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    assert_eq!(
+        commands_of(&ws),
+        ["ros2 launch demo talker.launch.xml period:=fast"]
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .ends_with(concat!(
+                "[[services]]\n",
+                "name = \"demo\"\n",
+                "command = \"ros2 launch demo talker.launch.xml period:=fast\"\n",
+                "description = \"demo\"\n",
+            )),
+        "{}",
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+    assert_eq!(
+        "launch demo talker.launch.xml --show-args\n",
+        std::fs::read_to_string(&log).unwrap()
+    );
+
+    // An executable by name, with the name and the description of the
+    // service said, and a parameter and the parameter file of the package.
+    let params = ws.join("install/demo/share/demo/config/params.yaml");
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--run",
+            "listener",
+            "--param",
+            "rate:=10",
+            "--params-file",
+            "params.yaml",
+            "--name",
+            "listener-node",
+            "--description",
+            "Listens to the talker",
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        commands_of(&ws),
+        [
+            "ros2 launch demo talker.launch.xml period:=fast".to_string(),
+            format!(
+                "ros2 run demo listener --ros-args -p rate:=10 --params-file {}",
+                params.display()
+            ),
+        ]
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .ends_with(&format!(
+                "name = \"listener-node\"\ncommand = \"ros2 run demo listener --ros-args -p rate:=10 --params-file {}\"\ndescription = \"Listens to the talker\"\n",
+                params.display()
+            )),
+        "{}",
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn with_yes_what_has_no_default_is_refused_and_nothing_is_written() {
+    let (_temp, ws, _log) = workspace();
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    let file = || std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // The argument `period` has no default, and nobody is there to give it.
+    let output = support::rbm_run(
+        &ws,
+        &["add", "demo", "--launch", "talker.launch.xml", "--yes"],
+    );
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("argument `period` of talker.launch.xml has no default"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: give it with `--argument period:=value`"),
+        "{text}"
+    );
+    assert_eq!(before, file());
+
+    // `--yes` without a package to add: nobody would say which one.
+    let output = support::rbm_run(&ws, &["add", "--yes"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output)
+            .contains("`--yes` needs a package: `rbm add PACKAGE --yes`, or `--all-packages`"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A way the package does not have, with what it does have.
+    let output = support::rbm_run(
+        &ws,
+        &["add", "demo", "--launch", "other.launch.xml", "--yes"],
+    );
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("there is no launch file 'other.launch.xml' in demo"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: the launch files are: talker.launch.xml"),
+        "{text}"
+    );
+    let output = support::rbm_run(&ws, &["add", "demo", "--run", "lister", "--yes"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output)
+            .contains("help: did you mean `listener`? the executables are: listener, talker"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A parameter file that is not the package's, and a parameter that is not
+    // `key:=value`.
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--run",
+            "listener",
+            "--params-file",
+            "other.yaml",
+            "--yes",
+        ],
+    );
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("`other.yaml` is not a parameter file of demo"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: the parameter files are: params.yaml"),
+        "{text}"
+    );
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add", "demo", "--run", "listener", "--param", "rate", "--yes",
+        ],
+    );
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("`--param rate` is not `name:=value`"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A name that cannot be one of a unit.
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add", "demo", "--run", "listener", "--name", "bad name", "--yes",
+        ],
+    );
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("`bad name` is not a name for a unit:"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(before, file());
+}
+
+#[test]
+fn with_yes_a_service_that_is_in_the_file_already_is_replaced_only_when_told_to() {
+    let (_temp, ws, _log) = workspace();
+    let file = || std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // The first way of `toolbox`, with every default.
+    let output = support::rbm_run(&ws, &["add", "toolbox", "--yes"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(commands_of(&ws), ["ros2 run toolbox toolbox"]);
+
+    // Under that name again: refused, as nobody said to overwrite it.
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--run",
+            "listener",
+            "--name",
+            "toolbox-toolbox",
+            "--yes",
+        ],
+    );
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("`toolbox-toolbox` is in the file already"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: pass `--replace` to overwrite it, or `--name` another"),
+        "{text}"
+    );
+    assert_eq!(commands_of(&ws), ["ros2 run toolbox toolbox"]);
+
+    // With `--replace`: what rbm works out is written, and whatever else the
+    // file says of the service stays.
+    std::fs::write(
+        ws.join("rbm.toml"),
+        format!("{}start = \"manual\"\n", file()),
+    )
+    .unwrap();
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--run",
+            "listener",
+            "--name",
+            "toolbox-toolbox",
+            "--description",
+            "Listens",
+            "--replace",
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        text_of(&output).contains("toolbox-toolbox, replacing what the file has"),
+        "{}",
+        text_of(&output)
+    );
+    assert!(
+        file().ends_with(concat!(
+            "name = \"toolbox-toolbox\"\n",
+            "command = \"ros2 run demo listener\"\n",
+            "description = \"Listens\"\n",
+            "start = \"manual\"\n",
+        )),
+        "{}",
+        file()
+    );
+}
+
+#[test]
+fn with_yes_every_package_takes_its_defaults() {
+    let (_temp, ws, _log) = beside_ros(true);
+    let file = || std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // `demo` has an argument without a default: the first refusal stops the
+    // run, with the file as it was.
+    let before = file();
+    let output = support::rbm_run(&ws, &["add", "--all-packages", "--external", "--yes"]);
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("argument `period` of talker.launch.xml has no default"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(before, file());
+
+    // Without that launch file every package takes its first way and its
+    // default name.
+    std::fs::remove_file(ws.join("install/demo/share/demo/launch/talker.launch.xml")).unwrap();
+    let output = support::rbm_run(&ws, &["add", "--all-packages", "--external", "--yes"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Finished wrote 3 service(s) to"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        commands_of(&ws),
+        [
+            "ros2 run demo listener",
+            "ros2 run toolbox toolbox",
+            "ros2 launch foxglove_bridge foxglove_bridge_launch.xml",
+        ]
+    );
+    let written = file();
+
+    // What is in the file already is passed over, with a note for each.
+    let output = support::rbm_run(&ws, &["add", "--all-packages", "--external", "--yes"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    for name in ["demo-listener", "toolbox-toolbox", "foxglove-bridge"] {
+        assert!(
+            text.contains(&format!("skipping {name}, which is in the file already")),
+            "{text}"
+        );
+    }
+    assert!(text.contains("nothing to add"), "{text}");
+    assert_eq!(written, file());
+
+    // With `--replace` they are written again.
+    let output = support::rbm_run(
+        &ws,
+        &["add", "--all-packages", "--external", "--replace", "--yes"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Finished wrote 3 service(s) to"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(written, file());
+}
+
+#[test]
+fn a_ros1_package_is_added_without_a_question_too() {
+    let (temp, ws, log) = ros1_workspace();
+
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add",
+            "demo",
+            "--launch",
+            "talker.launch",
+            "--argument",
+            "plain:=on",
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    // The two arguments that have defaults are left to the launch file.
+    assert_eq!(commands_of(&ws), ["roslaunch demo talker.launch plain:=on"]);
+    assert_eq!(
+        "list\n--ros-args demo talker.launch\n",
+        std::fs::read_to_string(&log).unwrap()
+    );
+
+    // `rosrun` takes no parameters on the command line of a node.
+    let output = support::rbm_run(
+        &ws,
+        &[
+            "add", "demo", "--run", "talker", "--param", "rate:=10", "--yes",
+        ],
+    );
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("`rosrun` takes no parameters"),
+        "{}",
+        stderr(&output)
+    );
+    drop(temp);
+}
+
+#[test]
+fn a_way_given_on_the_command_line_is_not_asked_for() {
+    let (_temp, ws, _log) = workspace();
+
+    // Without `--yes` the wizard asks the rest, here with nobody to answer;
+    // but not how to run it.
+    let output = support::rbm_run(&ws, &["add", "demo", "--run", "listener"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains("[demo] answer its questions, or take the defaults?"),
+        "{text}"
+    );
+    assert!(!text.contains("choose how to run it"), "{text}");
+    assert_eq!(commands_of(&ws), ["ros2 run demo listener"]);
+}

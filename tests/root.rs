@@ -7,10 +7,12 @@
 //! systemd, or where `sudo` was used already, the command is refused as
 //! before. What needs no root comes first, so that a wrong name is told
 //! without a password being asked for; a dry run needs no root at all, and
-//! neither does `prune` with nothing to prune. A file only root may write is
-//! asked for the same way, before the first question. As root none of this is
-//! asked for, so the tests of the password wait under root, where the command
-//! would only run.
+//! neither does a command that finds its work done: `prune` with nothing to
+//! prune, `install` with every unit file in place already, `uninstall` with
+//! none in place, and `start` with its kind when every service is as asked
+//! already. A file only root may write is asked for the same way, before the
+//! first question. As root none of this is asked for, so the tests of the
+//! password wait under root, where the command would only run.
 
 mod support;
 
@@ -68,6 +70,8 @@ struct Machine {
     tools: PathBuf,
     /// The `systemctl` the run as root gets.
     systemctl: PathBuf,
+    /// What that `systemctl` says it knows of units, once a test writes it.
+    states: PathBuf,
     /// What `sudo` was asked, when it was.
     asked: PathBuf,
 }
@@ -101,6 +105,7 @@ impl Machine {
         .unwrap();
         std::os::unix::fs::symlink(bin.join("sudo"), tools.join("sudo")).unwrap();
         let systemctl = bin.join("systemctl");
+        let states = temp.path().join("systemctl.states");
         let asked = temp.path().join("sudo.log");
         Self {
             _temp: temp,
@@ -110,6 +115,7 @@ impl Machine {
             bin,
             tools,
             systemctl,
+            states,
             asked,
         }
     }
@@ -117,6 +123,12 @@ impl Machine {
     /// The config of the workspace, as the tests name it on the command line.
     fn config(&self) -> &str {
         self.config.to_str().unwrap()
+    }
+
+    /// What systemd knows of `units` from now on, each as
+    /// `(unit, active, enabled)`.
+    fn systemd_says(&self, units: &[(&str, &str, &str)]) {
+        std::fs::write(&self.states, support::states_of(units)).unwrap();
     }
 
     /// `install` on the workspace, each word as it was typed.
@@ -477,6 +489,70 @@ fn prune_asks_for_root_only_once_something_is_found_to_prune() {
     assert!(machine.units.join("ghost.service").is_file(), "{shown}");
     assert_eq!(
         plan.map(String::from).to_vec(),
+        machine.what_sudo_was_asked()
+    );
+}
+
+#[test]
+fn install_and_uninstall_ask_for_root_only_with_something_to_do() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    let uninstall = ["--config", machine.config(), "uninstall"];
+
+    // No unit file in place: nothing to uninstall, said, and no password.
+    let shown = machine.on_a_terminal(&machine.workspace, &uninstall, None, &[]);
+    assert!(
+        shown.contains("note: nothing to uninstall: talker.service is not installed"),
+        "{shown}"
+    );
+    assert!(!machine.sudo_was_asked(), "{shown}");
+
+    // The first `install` asks for the password, and writes.
+    let shown = machine.on_a_terminal(&machine.workspace, &machine.command(), None, &[]);
+    assert!(shown.contains(NOTE), "{shown}");
+    assert!(machine.unit().is_file(), "{shown}");
+
+    // Again, the unit file is in place already: said, and no password.
+    std::fs::remove_file(&machine.asked).unwrap();
+    let shown = machine.on_a_terminal(&machine.workspace, &machine.command(), None, &[]);
+    assert!(shown.contains("Unchanged talker.service"), "{shown}");
+    assert!(shown.contains("1 unit file in place already"), "{shown}");
+    assert!(!shown.contains(NOTE), "{shown}");
+    assert!(!machine.sudo_was_asked(), "{shown}");
+
+    // Now there is something to uninstall.
+    let shown = machine.on_a_terminal(&machine.workspace, &uninstall, None, &[]);
+    assert!(shown.contains(NOTE), "{shown}");
+    assert!(!machine.unit().exists(), "{shown}");
+}
+
+#[test]
+fn start_asks_for_root_only_once_a_service_is_not_running_already() {
+    // Root is asked for no password, and needs no `sudo`.
+    if is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    let start = ["--config", machine.config(), "start"];
+
+    // systemd says `talker` runs: nothing to start, said, and no password.
+    machine.systemd_says(&[("talker.service", "active", "enabled")]);
+    let shown = machine.on_a_terminal(&machine.workspace, &start, None, &[]);
+    assert!(
+        shown.contains("note: nothing to start: talker.service is running already"),
+        "{shown}"
+    );
+    assert!(!machine.sudo_was_asked(), "{shown}");
+
+    // Down: the password comes first, as before.
+    machine.systemd_says(&[("talker.service", "inactive", "enabled")]);
+    let shown = machine.on_a_terminal(&machine.workspace, &start, None, &[]);
+    assert!(shown.contains(NOTE), "{shown}");
+    assert_eq!(
+        start.map(String::from).to_vec(),
         machine.what_sudo_was_asked()
     );
 }

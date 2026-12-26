@@ -9,25 +9,35 @@ use std::path::PathBuf;
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
 use crate::cli::ros::config::{self, Family, Unit};
+use crate::cli::ros::deploy::systemd::Systemd;
 use crate::cli::ros::deploy::{self, registry::Registry};
 use crate::cli::shell::Shell;
 
-use super::{changing, machine_directories, require_root, session};
+use super::{changing, changing_when, machine_directories, require_root, session};
 
-/// `install`: the unit files written, nothing started.
+/// `install`: the unit files written, nothing started. A unit file in place
+/// as the file describes it is left as it is, and said to be unchanged; where
+/// every one is, no password is asked for.
 pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(
+    changing_when(
         options,
         shell,
         "install",
         requested,
         |family| selected(family, requested),
+        |_, units| deploy::anything_to_write(units),
         |session, _family, units| {
             let installed = deploy::install(session, &units)?;
             if session.systemd.is_dry_run() {
                 return Ok(());
             }
             let count = installed.units.len();
+            // What was in place from an install before is said in the count.
+            let already = match installed.unchanged.len() {
+                0 => String::new(),
+                n if n == count => " already".to_string(),
+                n => format!(", {n} unchanged"),
+            };
             // What starts the same services again is `rbm apply` with their
             // names, those in place.
             let names: String = if requested.is_empty() {
@@ -42,7 +52,7 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
             session.shell.status(
                 "Finished",
                 format!(
-                    "{count} unit file{} in place, none started yet; `rbm apply{names}` starts {}",
+                    "{count} unit file{} in place{already}, none started yet; `rbm apply{names}` starts {}",
                     if count == 1 { "" } else { "s" },
                     if count == 1 { "it" } else { "them" }
                 ),
@@ -53,14 +63,19 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
 }
 
 /// `apply`: the unit files written, then every service brought up the way the
-/// file says.
+/// file says. One that is active, and enabled, so already is left alone; where
+/// nothing is left to do, no password is asked for.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(
+    changing_when(
         options,
         shell,
         "apply",
         requested,
         |family| selected(family, requested),
+        |_, units| {
+            let systemd = Systemd::new(shell, options.verbose, options.dry_run);
+            !deploy::settled(&systemd, units, options.all, !requested.is_empty())
+        },
         |session, _family, units| deploy::apply(session, &units),
     )
 }
@@ -78,14 +93,30 @@ pub(super) fn update(options: &Options, shell: &Shell, requested: &[String]) -> 
     )
 }
 
-/// `uninstall`: the services stopped, disabled and removed.
+/// `uninstall`: the services stopped, disabled and removed. One that is not
+/// installed, neither its unit file where rbm puts it nor anything systemd
+/// knows, is said so; where none is, no password is asked for.
 pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(
+    changing_when(
         options,
         shell,
         "uninstall",
         requested,
         |family| selected(family, requested),
+        |_, units| {
+            let kept = deploy::kept(units, options.all, !requested.is_empty());
+            let taken: Vec<Unit> = units
+                .iter()
+                .filter(|unit| !kept.contains(&unit.unit))
+                .cloned()
+                .collect();
+            !deploy::installed(
+                &Systemd::new(shell, options.verbose, options.dry_run),
+                &deploy::directories(&taken),
+                &taken,
+            )
+            .is_empty()
+        },
         |session, family, units| {
             let own: usize = family
                 .tree

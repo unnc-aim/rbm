@@ -22,7 +22,8 @@ use paths::InstallScope;
 use startup::{Hook, Removal, StartupFile};
 
 /// `rbm set completion install`: the scripts written for the shells selected,
-/// then the startup-file hooks.
+/// then the startup-file hooks. A script that is in place as this install
+/// would write it is left as it is and said to be unchanged.
 pub(super) fn install_command(
     scope: InstallScope,
     root: Option<PathBuf>,
@@ -30,17 +31,26 @@ pub(super) fn install_command(
     no_rc: bool,
     shell: &Shell,
 ) -> CliResult<()> {
-    need_root(
-        scope,
-        root.as_ref(),
-        shell,
-        "install",
-        "rerun it with sudo, or install for the current user only: `rbm set completion install --user`",
-    )?;
     let target = InstallTarget::resolve(scope, root)?;
     let hooks = hook_shells(&target, shells, no_rc);
-    for shell_kind in selected_or_all(shells) {
-        install(&target, shell_kind, hooks.contains(&shell_kind), shell)?;
+    let selected = selected_or_all(shells);
+    // Root is for the completion files alone, and only for those not in place
+    // already: a startup file is the user's own, whoever writes it.
+    let mut to_write = false;
+    for shell_kind in &selected {
+        to_write |= !target.holds(*shell_kind)?;
+    }
+    if to_write {
+        need_root(
+            scope,
+            target.root.as_ref(),
+            shell,
+            "install",
+            "rerun it with sudo, or install for the current user only: `rbm set completion install --user`",
+        )?;
+    }
+    for shell_kind in &selected {
+        install(&target, *shell_kind, hooks.contains(shell_kind), shell)?;
     }
     install_hooks(&target, &hooks, shell)
 }
@@ -149,6 +159,17 @@ impl InstallTarget {
 
     fn completion_path(&self, shell: CompletionShell) -> PathBuf {
         self.completion_directories(shell)[0].join(paths::file_name(shell))
+    }
+
+    /// Whether the completion file of `shell` is in place as this install would
+    /// write it.
+    fn holds(&self, shell: CompletionShell) -> CliResult<bool> {
+        let script = generate_registration(shell)?;
+        Ok(startup::holds(
+            &self.staged(&self.completion_path(shell)),
+            &script,
+            self.completion_owner(),
+        ))
     }
 
     /// The startup-file hooks an install of this scope needs for `shell`.
@@ -282,16 +303,18 @@ pub(super) fn install(
 ) -> CliResult<()> {
     let destination = target.staged(&target.completion_path(shell_kind));
     let script = generate_registration(shell_kind)?;
-    startup::write_text(&destination, &script, target.completion_owner())
-        .map_err(|error| write_failure(target, &destination, error))?;
-    shell.status(
-        "Installed",
-        format!(
-            "{} completion {}",
-            shell_kind.as_str(),
-            destination.display()
-        ),
+    let line = format!(
+        "{} completion {}",
+        shell_kind.as_str(),
+        destination.display()
     );
+    if startup::holds(&destination, &script, target.completion_owner()) {
+        shell.status("Unchanged", line);
+    } else {
+        startup::write_text(&destination, &script, target.completion_owner())
+            .map_err(|error| write_failure(target, &destination, error))?;
+        shell.status("Installed", line);
+    }
     activation_hint(target, shell_kind, hooked, shell);
     Ok(())
 }
@@ -427,11 +450,13 @@ pub(super) fn install_hooks(
             .map(|hook| hook.effect)
             .collect::<Vec<_>>()
             .join(", ");
+        let mut changed = false;
         for file in target.startup_files(*shell_kind, false) {
-            let changed = file
+            let updated = file
                 .upsert(&hooks)
                 .with_context(|| format!("failed to update {}", file.path().display()))?;
-            if changed {
+            changed |= updated;
+            if updated {
                 shell.status(
                     "Updated",
                     format!(
@@ -442,10 +467,13 @@ pub(super) fn install_hooks(
                 );
             }
         }
-        shell.note(format!(
-            "open a new {} to load the startup file changes",
-            shell_kind.as_str()
-        ));
+        // What was left as it is asks for no new shell.
+        if changed {
+            shell.note(format!(
+                "open a new {} to load the startup file changes",
+                shell_kind.as_str()
+            ));
+        }
     }
     Ok(())
 }

@@ -33,6 +33,16 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, workspace, log)
 }
 
+/// The unit files of both services in place, as an install leaves them: an
+/// `uninstall` takes down what is in place, and only that.
+fn in_place(temp: &tempfile::TempDir) {
+    let units = temp.path().join("units");
+    std::fs::create_dir_all(&units).unwrap();
+    for unit in ["a.service", "b.service"] {
+        std::fs::write(units.join(unit), "[Unit]\n").unwrap();
+    }
+}
+
 /// What `systemctl` was first asked: what was taken down.
 fn disabled(log: &Path) -> String {
     let calls = std::fs::read_to_string(log).unwrap();
@@ -54,6 +64,7 @@ fn a_question_on_a_terminal_is_answered_with_the_arrow_keys() {
     let question = Some("Uninstall their services as well?");
 
     // Enter takes the default, which here is yes: the submodule goes too.
+    in_place(&temp);
     let shown = on_a_terminal(&workspace, &variables, &["uninstall"], question, ENTER);
     assert!(
         shown.contains("Uninstall their services as well? yes"),
@@ -63,6 +74,7 @@ fn a_question_on_a_terminal_is_answered_with_the_arrow_keys() {
 
     // Down and Enter picks no: only what the workspace declares itself.
     std::fs::write(&log, "").unwrap();
+    in_place(&temp);
     let shown = on_a_terminal(
         &workspace,
         &variables,

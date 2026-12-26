@@ -3,15 +3,20 @@
 //! the family after a divider; `--machine` shows every unit of rbm's on this
 //! machine, grouped by the file it came from. The columns are as wide as
 //! their widest cell, and in a narrow terminal the right-hand ones are cut
-//! short.
+//! short. With `--json` the same services come as one document for a tool to
+//! read.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use serde::Serialize;
 
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
-use crate::cli::ros::config::{Family, Unit};
+use crate::cli::ros::commands::submodule;
+use crate::cli::ros::config::{Family, Policy, Unit, Workspace, stem};
 use crate::cli::ros::deploy;
-use crate::cli::ros::deploy::registry::Registry;
+use crate::cli::ros::deploy::registry::{Managed, Registry};
 use crate::cli::ros::deploy::systemd::{Systemd, UnitState};
 use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
@@ -23,10 +28,11 @@ pub(super) fn run(
     requested: &[String],
     long: bool,
     machine: bool,
+    json: bool,
 ) -> CliResult<()> {
     let systemd = Systemd::new(shell, options.verbose, false);
     if machine {
-        return machine_status(shell, options, &systemd, long);
+        return machine_status(shell, options, &systemd, long, json);
     }
     let family = locate(options, shell)?;
     let groups = shown(&family, requested)?;
@@ -35,7 +41,12 @@ pub(super) fn run(
         .flat_map(|(units, _)| units.iter().cloned())
         .collect();
     if units.is_empty() {
-        shell.result("No services found");
+        if json {
+            // Nothing runs yet, but the family is there to be told of.
+            shell.result_json(&document(Some(&family), &[], &[]));
+        } else {
+            shell.result("No services found");
+        }
         return Ok(());
     }
     let names: Vec<String> = units.iter().map(|unit| unit.unit.clone()).collect();
@@ -46,7 +57,11 @@ pub(super) fn run(
         return pass_on(systemd.status(&names, 100)?);
     }
     let states = systemd.show(&names)?;
-    render_status(shell, &groups, &states);
+    if json {
+        shell.result_json(&document(Some(&family), &units, &states));
+    } else {
+        render_status(shell, &groups, &states);
+    }
     Ok(())
 }
 
@@ -75,59 +90,367 @@ fn shown(family: &Family, requested: &[String]) -> CliResult<Vec<(Vec<Unit>, Opt
     Ok(groups)
 }
 
+/// What a service is doing, as the label of its line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Active,
+    Changing,
+    Failed,
+    Inactive,
+    /// The unit file is not in place.
+    Missing,
+}
+
+impl State {
+    /// From what systemd says of `unit`; a unit it does not know is not
+    /// installed.
+    fn of(unit: &str, states: &[UnitState]) -> Self {
+        match known(unit, states).map(|state| state.active_state.as_str()) {
+            Some("active") => Self::Active,
+            Some("failed") => Self::Failed,
+            Some("activating" | "reloading" | "deactivating") => Self::Changing,
+            Some(_) => Self::Inactive,
+            None => Self::Missing,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Changing => "CHANGING",
+            Self::Failed => "FAILED",
+            Self::Inactive => "INACTIVE",
+            Self::Missing => "MISSING",
+        }
+    }
+
+    fn style(self) -> StatusStyle {
+        match self {
+            Self::Active => StatusStyle::Success,
+            Self::Changing => StatusStyle::Warning,
+            Self::Failed | Self::Missing => StatusStyle::Error,
+            Self::Inactive => StatusStyle::Muted,
+        }
+    }
+
+    /// As `--json` names it.
+    fn as_json(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Changing => "changing",
+            Self::Failed => "failed",
+            Self::Inactive => "inactive",
+            Self::Missing => "missing",
+        }
+    }
+
+    /// What to do about it, where there is something.
+    fn hint(self) -> Option<&'static str> {
+        (self == Self::Missing).then_some("run `rbm apply`")
+    }
+}
+
+/// What systemd says of a unit that is installed.
+fn known<'a>(unit: &str, states: &'a [UnitState]) -> Option<&'a UnitState> {
+    states
+        .iter()
+        .find(|state| state.id == unit)
+        .filter(|state| state.load_state != "not-found")
+}
+
 /// What systemd says of a unit, and how to show it: its state, what became of
 /// its unit file, and its description.
 fn state_of<'a>(
     unit: &str,
     states: &'a [UnitState],
 ) -> (&'static str, StatusStyle, &'a str, &'a str) {
-    let known = states
-        .iter()
-        .find(|state| state.id == unit)
-        .filter(|state| state.load_state != "not-found");
-    let Some(state) = known else {
+    let state = State::of(unit, states);
+    let Some(known) = known(unit, states) else {
         return (
-            "MISSING",
-            StatusStyle::Error,
+            state.label(),
+            state.style(),
             "not installed",
             "run `rbm apply`",
         );
     };
     // What became of the unit file, as against a unit that is not installed.
-    let file = match state.unit_file_state.as_str() {
+    let file = match known.unit_file_state.as_str() {
         "enabled" => "installed, enabled",
         "disabled" => "installed, disabled",
         "" => "-",
         other => other,
     };
-    let (label, style) = match state.active_state.as_str() {
-        "active" => ("ACTIVE", StatusStyle::Success),
-        "failed" => ("FAILED", StatusStyle::Error),
-        "activating" | "reloading" | "deactivating" => ("CHANGING", StatusStyle::Warning),
-        _ => ("INACTIVE", StatusStyle::Muted),
-    };
-    (label, style, file, state.description.as_str())
+    (
+        state.label(),
+        state.style(),
+        file,
+        known.description.as_str(),
+    )
+}
+
+/// The counts of the first line of the text, as `--json` writes them.
+#[derive(Debug, Serialize)]
+struct Summary {
+    services: usize,
+    active: usize,
+    inactive: usize,
+    failed: usize,
+    changing: usize,
+}
+
+impl Summary {
+    fn of(states: impl Iterator<Item = State>) -> Self {
+        let mut summary = Self {
+            services: 0,
+            active: 0,
+            inactive: 0,
+            failed: 0,
+            changing: 0,
+        };
+        for state in states {
+            summary.services += 1;
+            match state {
+                State::Active => summary.active += 1,
+                State::Changing => summary.changing += 1,
+                State::Failed => summary.failed += 1,
+                State::Inactive | State::Missing => summary.inactive += 1,
+            }
+        }
+        summary
+    }
+}
+
+/// What the services are doing, as `--json` writes it.
+#[derive(Debug, Serialize)]
+struct Status {
+    summary: Summary,
+    /// The workspace the command ran on; left out with `--machine`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<PathBuf>,
+    /// In the order of the text: this workspace's tree first, then the rest of
+    /// the family.
+    services: Vec<Service>,
+    /// Every workspace of the family with the directories it registers; left
+    /// out with `--machine`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces: Option<Vec<Block>>,
+}
+
+/// One service as `--json` writes it: what its file says, then what systemd
+/// says of its unit.
+#[derive(Debug, Serialize)]
+struct Service {
+    /// The name it is called by on the command line.
+    name: String,
+    /// The unit file.
+    unit: String,
+    /// The `rbm.toml` that declares it.
+    from: PathBuf,
+    description: Option<String>,
+    command: Option<String>,
+    /// `active`, `changing`, `failed`, `inactive` or `missing`.
+    state: &'static str,
+    /// What systemd says beyond the state, as `running` or `dead`; `None`
+    /// when the unit is not installed.
+    sub_state: Option<String>,
+    /// `enabled`, `disabled` or `static`, as systemd says of the unit file;
+    /// `None` when there is none.
+    unit_file_state: Option<String>,
+    /// `auto` or `manual`: whether the commands that take no names start it.
+    start: Option<Policy>,
+    /// `auto` or `manual`: whether they stop it.
+    stop: Option<Policy>,
+    /// Whether the file has it start on boot.
+    enable: Option<bool>,
+    /// The units that must be up first.
+    requires: Option<Vec<String>>,
+    /// What to do about a unit that is not installed.
+    hint: Option<&'static str>,
+}
+
+impl Service {
+    /// A service with everything its file says, and what systemd says of its
+    /// unit.
+    fn of(unit: &Unit, states: &[UnitState]) -> Self {
+        let state = State::of(&unit.unit, states);
+        let known = known(&unit.unit, states);
+        Self {
+            name: unit.name.clone(),
+            unit: unit.unit.clone(),
+            from: unit.origin.clone(),
+            description: unit.description.clone(),
+            command: Some(unit.command.clone()),
+            state: state.as_json(),
+            sub_state: known.map(|known| known.sub_state.clone()),
+            unit_file_state: known.and_then(|known| {
+                (!known.unit_file_state.is_empty()).then(|| known.unit_file_state.clone())
+            }),
+            start: Some(unit.start),
+            stop: Some(unit.stop),
+            enable: Some(unit.enable),
+            requires: Some(unit.requires.clone()),
+            hint: state.hint(),
+        }
+    }
+
+    /// A unit rbm wrote, with what systemd says of it: the file it came from,
+    /// and nothing of what that file says.
+    fn managed(managed: &Managed, states: &[UnitState]) -> Self {
+        let state = State::of(&managed.unit, states);
+        let known = known(&managed.unit, states);
+        Self {
+            name: stem(&managed.unit).to_string(),
+            unit: managed.unit.clone(),
+            from: managed.origin.clone(),
+            description: known.map(|known| known.description.clone()),
+            command: None,
+            state: state.as_json(),
+            sub_state: known.map(|known| known.sub_state.clone()),
+            unit_file_state: known.and_then(|known| {
+                (!known.unit_file_state.is_empty()).then(|| known.unit_file_state.clone())
+            }),
+            start: None,
+            stop: None,
+            enable: None,
+            requires: None,
+            hint: state.hint(),
+        }
+    }
+}
+
+/// A workspace of the family as `--json` writes it, with the directories it
+/// registers.
+#[derive(Debug, Serialize)]
+struct Block {
+    directory: PathBuf,
+    /// Its `rbm.toml`.
+    file: PathBuf,
+    /// Whether it is the workspace the command ran on.
+    own: bool,
+    /// Its entries in `submodules`, with what stands in each.
+    submodules: Vec<submodule::Registered>,
+}
+
+impl Block {
+    fn of(workspace: &Workspace, own: bool) -> Self {
+        Self {
+            directory: workspace.directory.clone(),
+            file: workspace.path.clone(),
+            own,
+            submodules: workspace
+                .file
+                .submodules
+                .iter()
+                .map(|path| submodule::registered(&workspace.directory, path))
+                .collect(),
+        }
+    }
+}
+
+/// The services with what systemd says of them, and every workspace of the
+/// family that declares one of them; all of them when none is declared, as
+/// nothing runs yet.
+fn document(family: Option<&Family>, units: &[Unit], states: &[UnitState]) -> Status {
+    let declared: HashSet<PathBuf> = units.iter().map(|unit| unit.origin.clone()).collect();
+    let workspaces = family
+        .into_iter()
+        .flat_map(|family| family.tree.iter().chain(&family.others))
+        .filter(|workspace| declared.is_empty() || declared.contains(&workspace.key()))
+        .map(|workspace| Block::of(workspace, workspace.key() == family.unwrap().own.key()))
+        .collect();
+    Status {
+        summary: Summary::of(units.iter().map(|unit| State::of(&unit.unit, states))),
+        workspace: family.map(|family| family.own.directory.clone()),
+        services: units.iter().map(|unit| Service::of(unit, states)).collect(),
+        workspaces: family.map(|_| workspaces),
+    }
+}
+
+/// Every unit rbm manages on this machine, grouped by the file it came from.
+fn machine_status(
+    shell: &Shell,
+    options: &Options,
+    systemd: &Systemd,
+    long: bool,
+    json: bool,
+) -> CliResult<()> {
+    let registry = Registry::read(&machine_directories(options, shell)?);
+    if registry.all().is_empty() {
+        if json {
+            shell.result_json(&Status {
+                summary: Summary::of(std::iter::empty()),
+                workspace: None,
+                services: Vec::new(),
+                workspaces: None,
+            });
+        } else {
+            shell.result("No services found");
+        }
+        return Ok(());
+    }
+    let names: Vec<String> = registry
+        .all()
+        .iter()
+        .map(|managed| managed.unit.clone())
+        .collect();
+    if long {
+        require_journal(shell, "status --long")?;
+        return pass_on(systemd.status(&names, 100)?);
+    }
+    let states = systemd.show(&names)?;
+    if json {
+        shell.result_json(&Status {
+            summary: Summary::of(names.iter().map(|unit| State::of(unit, &states))),
+            workspace: None,
+            services: registry
+                .all()
+                .iter()
+                .map(|managed| Service::managed(managed, &states))
+                .collect(),
+            workspaces: None,
+        });
+        return Ok(());
+    }
+    let summary = Summary::of(names.iter().map(|unit| State::of(unit, &states)));
+    let color = shell.result_color();
+    shell.result(format!(
+        "Services: {}, Active: {}, Inactive: {}, Failed: {}",
+        color.cyan_bold(&summary.services.to_string()),
+        color.green_bold(&summary.active.to_string()),
+        color.dim(&summary.inactive.to_string()),
+        color.red_bold(&summary.failed.to_string())
+    ));
+    shell.result_list_separator();
+    let mut list = ResultList::new();
+    let mut origin: Option<&std::path::Path> = None;
+    for managed in registry.all() {
+        if origin != Some(managed.origin.as_path()) {
+            list.group(managed.origin.clone());
+            origin = Some(managed.origin.as_path());
+        }
+        let (state, style, file, description) = state_of(&managed.unit, &states);
+        list.entry(state, &managed.unit, style, &[file, description]);
+    }
+    shell.result_list(&list);
+    Ok(())
 }
 
 /// The services with their state, in the layout of `mmr instance list`: this
 /// workspace's group first, then the rest of the family after a divider.
 fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states: &[UnitState]) {
-    let count = |label: &str| {
+    let summary = Summary::of(
         groups
             .iter()
             .flat_map(|(units, _)| units.iter())
-            .filter(|unit| state_of(&unit.unit, states).0 == label)
-            .count()
-    };
-    let (active, changing, failed) = (count("ACTIVE"), count("CHANGING"), count("FAILED"));
-    let total: usize = groups.iter().map(|(units, _)| units.len()).sum();
+            .map(|unit| State::of(&unit.unit, states)),
+    );
     let color = shell.result_color();
     shell.result(format!(
         "Services: {}, Active: {}, Inactive: {}, Failed: {}",
-        color.cyan_bold(&total.to_string()),
-        color.green_bold(&active.to_string()),
-        color.dim(&(total - active - failed - changing).to_string()),
-        color.red_bold(&failed.to_string())
+        color.cyan_bold(&summary.services.to_string()),
+        color.green_bold(&summary.active.to_string()),
+        color.dim(&summary.inactive.to_string()),
+        color.red_bold(&summary.failed.to_string())
     ));
     shell.result_list_separator();
     let mut list = ResultList::new();
@@ -145,66 +468,12 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
     shell.result_list(&list);
 }
 
-/// Every unit rbm manages on this machine, grouped by the file it came from.
-fn machine_status(
-    shell: &Shell,
-    options: &Options,
-    systemd: &Systemd,
-    long: bool,
-) -> CliResult<()> {
-    let registry = Registry::read(&machine_directories(options, shell)?);
-    if registry.all().is_empty() {
-        shell.result("No services found");
-        return Ok(());
-    }
-    let names: Vec<String> = registry
-        .all()
-        .iter()
-        .map(|managed| managed.unit.clone())
-        .collect();
-    if long {
-        require_journal(shell, "status --long")?;
-        return pass_on(systemd.status(&names, 100)?);
-    }
-    let states = systemd.show(&names)?;
-    let color = shell.result_color();
-    let (active, failed) = (
-        names
-            .iter()
-            .filter(|unit| state_of(unit, &states).0 == "ACTIVE")
-            .count(),
-        names
-            .iter()
-            .filter(|unit| state_of(unit, &states).0 == "FAILED")
-            .count(),
-    );
-    shell.result(format!(
-        "Services: {}, Active: {}, Inactive: {}, Failed: {}",
-        color.cyan_bold(&names.len().to_string()),
-        color.green_bold(&active.to_string()),
-        color.dim(&(names.len() - active - failed).to_string()),
-        color.red_bold(&failed.to_string())
-    ));
-    shell.result_list_separator();
-    let mut list = ResultList::new();
-    let mut origin: Option<&Path> = None;
-    for managed in registry.all() {
-        if origin != Some(managed.origin.as_path()) {
-            list.group(managed.origin.clone());
-            origin = Some(managed.origin.as_path());
-        }
-        let (state, style, file, description) = state_of(&managed.unit, &states);
-        list.entry(state, &managed.unit, style, &[file, description]);
-    }
-    shell.result_list(&list);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use crate::cli::ros::deploy;
+    use crate::cli::ros::deploy::registry::Managed;
     use crate::cli::ros::deploy::systemd::UnitState;
     use crate::cli::ros::deploy::tests::Fixture;
     use crate::cli::shell::DIVIDER;
@@ -296,6 +565,190 @@ mod tests {
                 "  [01] [INACTIVE] <infantry-chassis.service> installed, disabled  ROS2 Infantry Chassis Controller\n",
                 "  [02] [MISSING]  <listener.service>         not installed        run `rbm apply`\n",
             ),
+            result.text()
+        );
+    }
+
+    /// A workspace with one service that starts only when named and one that
+    /// needs another, which registers a directory without a file.
+    fn nested() -> (tempfile::TempDir, Family) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("ws");
+        std::fs::create_dir_all(root.join("nowhere")).unwrap();
+        std::fs::write(
+            root.join("rbm.toml"),
+            concat!(
+                "submodules = [\"nowhere\"]\n\n",
+                "[[services]]\nname = \"chassis\"\ncommand = \"a\"\nrequires = [\"power\"]\nstart = \"manual\"\n\n",
+                "[[services]]\nname = \"power\"\ncommand = \"b\"\nstop = \"manual\"\nenable = false\n",
+            ),
+        )
+        .unwrap();
+        let family = Family::from(Workspace::open(&root.join("rbm.toml")).unwrap()).unwrap();
+        (temp, family)
+    }
+
+    #[test]
+    fn json_says_of_each_service_what_its_file_says_and_what_systemd_does() {
+        let (_temp, family) = nested();
+        let (shell, _human, result) = captured_shell();
+        let units = deploy::units(&family.tree);
+
+        // chassis is activating, power is not installed.
+        let states = vec![unit(
+            "chassis.service",
+            "loaded",
+            "activating",
+            "enabled",
+            "Chassis",
+        )];
+        shell.result_json(&document(Some(&family), &units, &states));
+
+        let directory = family.own.directory.display().to_string();
+        assert_eq!(
+            format!(
+                r#"{{
+  "summary": {{
+    "services": 2,
+    "active": 0,
+    "inactive": 1,
+    "failed": 0,
+    "changing": 1
+  }},
+  "workspace": "{directory}",
+  "services": [
+    {{
+      "name": "chassis",
+      "unit": "chassis.service",
+      "from": "{directory}/rbm.toml",
+      "description": null,
+      "command": "a",
+      "state": "changing",
+      "sub_state": "running",
+      "unit_file_state": "enabled",
+      "start": "manual",
+      "stop": "auto",
+      "enable": true,
+      "requires": [
+        "power.service"
+      ],
+      "hint": null
+    }},
+    {{
+      "name": "power",
+      "unit": "power.service",
+      "from": "{directory}/rbm.toml",
+      "description": null,
+      "command": "b",
+      "state": "missing",
+      "sub_state": null,
+      "unit_file_state": null,
+      "start": "auto",
+      "stop": "manual",
+      "enable": false,
+      "requires": [],
+      "hint": "run `rbm apply`"
+    }}
+  ],
+  "workspaces": [
+    {{
+      "directory": "{directory}",
+      "file": "{directory}/rbm.toml",
+      "own": true,
+      "submodules": [
+        {{
+          "path": "nowhere",
+          "directory": "{directory}/nowhere",
+          "state": "missing"
+        }}
+      ]
+    }}
+  ]
+}}
+"#
+            ),
+            result.text()
+        );
+    }
+
+    #[test]
+    fn json_of_the_machine_knows_the_units_and_not_their_files() {
+        let (shell, _human, result) = captured_shell();
+        let states = vec![unit(
+            "talker.service",
+            "loaded",
+            "active",
+            "enabled",
+            "ROS 2 demo: publishes Hello World",
+        )];
+        let managed = [
+            Managed {
+                unit: "talker.service".to_string(),
+                origin: PathBuf::from("/gone/rbm.toml"),
+            },
+            Managed {
+                unit: "listener.service".to_string(),
+                origin: PathBuf::from("/gone/rbm.toml"),
+            },
+        ];
+
+        shell.result_json(&Status {
+            summary: Summary::of(
+                managed
+                    .iter()
+                    .map(|managed| State::of(&managed.unit, &states)),
+            ),
+            workspace: None,
+            services: managed
+                .iter()
+                .map(|managed| Service::managed(managed, &states))
+                .collect(),
+            workspaces: None,
+        });
+
+        assert_eq!(
+            r#"{
+  "summary": {
+    "services": 2,
+    "active": 1,
+    "inactive": 1,
+    "failed": 0,
+    "changing": 0
+  },
+  "services": [
+    {
+      "name": "talker",
+      "unit": "talker.service",
+      "from": "/gone/rbm.toml",
+      "description": "ROS 2 demo: publishes Hello World",
+      "command": null,
+      "state": "active",
+      "sub_state": "running",
+      "unit_file_state": "enabled",
+      "start": null,
+      "stop": null,
+      "enable": null,
+      "requires": null,
+      "hint": null
+    },
+    {
+      "name": "listener",
+      "unit": "listener.service",
+      "from": "/gone/rbm.toml",
+      "description": null,
+      "command": null,
+      "state": "missing",
+      "sub_state": null,
+      "unit_file_state": null,
+      "start": null,
+      "stop": null,
+      "enable": null,
+      "requires": null,
+      "hint": "run `rbm apply`"
+    }
+  ]
+}
+"#,
             result.text()
         );
     }

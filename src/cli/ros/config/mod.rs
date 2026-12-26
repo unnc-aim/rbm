@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use uzers::os::unix::UserExt;
 
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cli::error::{CliError, CliResult};
 
@@ -134,7 +134,7 @@ pub struct Service {
 }
 
 /// Whether a service takes part in the commands that take no service names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Policy {
     #[default]
