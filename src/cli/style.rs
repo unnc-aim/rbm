@@ -8,8 +8,10 @@
 //! - clap paints the titles of its help with [`HEADER`] and [`USAGE`], what the
 //!   user types with [`LITERAL`], what they fill in with [`PLACEHOLDER`], and
 //!   its errors with [`ERROR`], [`VALID`] and [`INVALID`].
+//! - the name of rbm over the help page, and the line under it, use [`LOGO`],
+//!   the one color of rbm's own logo.
 
-use anstyle::{AnsiColor, Effects, Style};
+use anstyle::{AnsiColor, Effects, RgbColor, Style};
 
 /// Status verbs and the titles of a help page: bright green and bold.
 pub const HEADER: Style = AnsiColor::BrightGreen.on_default().effects(Effects::BOLD);
@@ -38,6 +40,11 @@ pub const VALID: Style = LITERAL;
 /// What clap marks as rejected.
 pub const INVALID: Style = WARN;
 
+/// The name of rbm over the help page: the color of the gear in the logo of
+/// rbm, `#d34516`, whatever the colors of the terminal are. A terminal without
+/// so many colors takes the nearest of its own.
+pub const LOGO: Style = RgbColor(211, 69, 22).on_default();
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +57,12 @@ mod tests {
         assert_eq!("\x1b[1m\x1b[33m", WARN.render().to_string());
         assert_eq!("\x1b[1m\x1b[96m", LITERAL.render().to_string());
         assert_eq!("\x1b[36m", PLACEHOLDER.render().to_string());
+    }
+
+    #[test]
+    fn the_logo_is_the_color_of_the_logo() {
+        // 211, 69, 22 is #d34516, as the file of the logo has it.
+        assert_eq!("\x1b[38;2;211;69;22m", LOGO.render().to_string());
+        assert_eq!("\x1b[0m", LOGO.render_reset().to_string());
     }
 }

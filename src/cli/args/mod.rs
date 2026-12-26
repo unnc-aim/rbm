@@ -979,8 +979,11 @@ fn top_level_help(color: clap::ColorChoice) -> String {
         format!("{}", super::style::HEADER.render_reset())
     };
     let logo = super::logo::over(ABOUT, color);
+    // A blank line over the picture and under its line. clap takes one empty
+    // line off the top of a page, as what a section left unused, so two make
+    // the one over the picture.
     format!(
-        "{logo}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
+        "\n\n{logo}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
     )
 }
 
