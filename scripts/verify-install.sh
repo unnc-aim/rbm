@@ -33,8 +33,12 @@ fail() {
   exit 1
 }
 
-# Run a shell the way a user opens it, with the private home.
-shell() {
+# Run a command as the user of the private home: with their PATH, and without
+# the variables that would send the installer or a shell to another user's
+# configuration. The image of GitHub's runner exports XDG_CONFIG_HOME, which
+# rbm follows: an install.sh that kept it put the fish completion where the
+# runner's own fish looks, and the new fish, started without it, found nothing.
+as_user() {
   local program="$1"
   shift
   env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
@@ -53,7 +57,7 @@ for target in bash zsh fish; do
     continue
   }
   echo "=== $target: install.sh --user, then a new $target"
-  HOME="$home" SHELL="$(command -v "$target")" \
+  as_user env "SHELL=$(command -v "$target")" \
     bash "$release/install.sh" --user --yes --shell "$target" >/dev/null
   [[ -x "$home/.local/bin/rbm" ]] || fail "install.sh did not install the binary"
 
@@ -65,14 +69,14 @@ for target in bash zsh fish; do
   case "$target" in
     bash)
       for mode in --login -i; do
-        found="$(shell bash "$mode" -c 'command -v rbm' 2>/dev/null | tail -n 1)"
+        found="$(as_user bash "$mode" -c 'command -v rbm' 2>/dev/null | tail -n 1)"
         [[ "$found" == "$home/.local/bin/rbm" ]] ||
           fail "bash $mode did not find rbm through the startup file (got: $found)"
       done
       ;;
     zsh | fish)
       # shellcheck disable=SC2016 # the code runs in the other shell
-      found="$(shell "$target" -c 'command -v rbm' 2>/dev/null | tail -n 1)" || true
+      found="$(as_user "$target" -c 'command -v rbm' 2>/dev/null | tail -n 1)" || true
       [[ "$found" == "$home/.local/bin/rbm" ]] ||
         fail "$target did not find rbm through the startup file (got: $found)"
       ;;
@@ -80,14 +84,13 @@ for target in bash zsh fish; do
   echo "ok: $target finds rbm"
 
   echo "=== $target: complete in a new $target by pressing Tab"
-  env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
-    HOME="$home" PATH="$BASE_PATH" "$HERE/verify-completion.sh" "$target" "$target"
+  as_user "$HERE/verify-completion.sh" "$target" "$target"
   echo "ok: $target"
 
   echo "=== $target: uninstall.sh"
   # The scope it was installed with: without it, uninstall.sh would go for a
   # system-wide rbm of this machine before the one in the private home.
-  HOME="$home" bash "$release/uninstall.sh" --user --yes >/dev/null 2>&1
+  as_user bash "$release/uninstall.sh" --user --yes >/dev/null 2>&1
   [[ ! -e "$home/.local/bin/rbm" ]] || fail "uninstall.sh left the binary behind"
   leftovers="$(find "$home" -name '*rbm*' -not -path "$home/.local" 2>/dev/null)"
   [[ -z "$leftovers" ]] || fail "uninstall.sh left files behind: $leftovers"
