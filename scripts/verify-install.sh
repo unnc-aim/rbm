@@ -8,9 +8,6 @@
 # Runs as a plain user on Linux and on macOS, with whatever of bash, zsh, and
 # fish is installed. It needs no root and touches nothing outside a temporary
 # directory, so it is safe on a developer machine and in CI.
-#
-# Set RBM_TEST_BASH to another bash binary, such as a build of Apple's bash
-# 3.2, to run install.sh and uninstall.sh with that interpreter.
 set -euo pipefail
 
 BINARY="${1:?path to a runnable rbm binary required}"
@@ -36,11 +33,12 @@ fail() {
   exit 1
 }
 
-# The interpreter the installer scripts are run with.
-INSTALL_BASH="${RBM_TEST_BASH:-bash}"
-
-# Run a shell the way a user opens it, with the private home.
-shell() {
+# Run a command as the user of the private home: with their PATH, and without
+# the variables that would send the installer or a shell to another user's
+# configuration. The image of GitHub's runner exports XDG_CONFIG_HOME, which
+# rbm follows: an install.sh that kept it put the fish completion where the
+# runner's own fish looks, and the new fish, started without it, found nothing.
+as_user() {
   local program="$1"
   shift
   env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
@@ -59,24 +57,26 @@ for target in bash zsh fish; do
     continue
   }
   echo "=== $target: install.sh --user, then a new $target"
-  HOME="$home" SHELL="$(command -v "$target")" \
-    "$INSTALL_BASH" "$release/install.sh" --user --yes --shell "$target" >/dev/null
+  as_user env "SHELL=$(command -v "$target")" \
+    bash "$release/install.sh" --user --yes --shell "$target" >/dev/null
   [[ -x "$home/.local/bin/rbm" ]] || fail "install.sh did not install the binary"
 
-  # The user's own configuration runs compinit later than ~/.zshenv.
-  [[ "$target" != zsh ]] || echo 'autoload -Uz compinit && compinit' >"$home/.zshrc"
+  # The user's own configuration runs compinit later than ~/.zshenv. The -u
+  # skips its security audit: CI images open /usr/share, where the completion
+  # of zsh itself lives, to every user, and compinit would stop with a question.
+  [[ "$target" != zsh ]] || echo 'autoload -Uz compinit && compinit -u' >"$home/.zshrc"
 
   case "$target" in
     bash)
       for mode in --login -i; do
-        found="$(shell bash "$mode" -c 'command -v rbm' 2>/dev/null | tail -n 1)"
+        found="$(as_user bash "$mode" -c 'command -v rbm' 2>/dev/null | tail -n 1)"
         [[ "$found" == "$home/.local/bin/rbm" ]] ||
           fail "bash $mode did not find rbm through the startup file (got: $found)"
       done
       ;;
     zsh | fish)
       # shellcheck disable=SC2016 # the code runs in the other shell
-      found="$(shell "$target" -c 'command -v rbm' 2>/dev/null | tail -n 1)" || true
+      found="$(as_user "$target" -c 'command -v rbm' 2>/dev/null | tail -n 1)" || true
       [[ "$found" == "$home/.local/bin/rbm" ]] ||
         fail "$target did not find rbm through the startup file (got: $found)"
       ;;
@@ -84,12 +84,13 @@ for target in bash zsh fish; do
   echo "ok: $target finds rbm"
 
   echo "=== $target: complete in a new $target by pressing Tab"
-  env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
-    HOME="$home" PATH="$BASE_PATH" "$HERE/verify-completion.sh" "$target" "$target"
+  as_user "$HERE/verify-completion.sh" "$target" "$target"
   echo "ok: $target"
 
   echo "=== $target: uninstall.sh"
-  HOME="$home" "$INSTALL_BASH" "$release/uninstall.sh" --yes >/dev/null 2>&1
+  # The scope it was installed with: without it, uninstall.sh would go for a
+  # system-wide rbm of this machine before the one in the private home.
+  as_user bash "$release/uninstall.sh" --user --yes >/dev/null 2>&1
   [[ ! -e "$home/.local/bin/rbm" ]] || fail "uninstall.sh left the binary behind"
   leftovers="$(find "$home" -name '*rbm*' -not -path "$home/.local" 2>/dev/null)"
   [[ -z "$leftovers" ]] || fail "uninstall.sh left files behind: $leftovers"

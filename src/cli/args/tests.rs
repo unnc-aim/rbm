@@ -2,13 +2,16 @@ use std::path::Path;
 
 use super::*;
 
-fn completions(arguments: &[&str]) -> Result<CompletionsCommand, clap::Error> {
-    let mut all = vec!["rbm", "completions"];
+fn completion(arguments: &[&str]) -> Result<CompletionCommand, clap::Error> {
+    let mut all = vec!["rbm", "set", "completion"];
     all.extend(arguments);
     let cli = parse_from(all)?;
-    // The only subcommand today; revisit when more top-level commands exist.
-    let Commands::Completions { command } = cli.command else {
-        panic!("expected the completions command")
+    let Commands::Set {
+        command: Some(SetCommand::Completion { command }),
+        ..
+    } = cli.command
+    else {
+        panic!("expected the completion command")
     };
     Ok(command)
 }
@@ -21,22 +24,22 @@ fn generate_accepts_supported_shells_only() {
         ("fish", CompletionShell::Fish),
     ] {
         assert!(matches!(
-            completions(&["generate", input]).unwrap(),
-            CompletionsCommand::Generate { shell } if shell == expected
+            completion(&["generate", input]).unwrap(),
+            CompletionCommand::Generate { shell } if shell == expected
         ));
     }
-    assert!(completions(&["generate", "tcsh"]).is_err());
-    assert!(completions(&["generate"]).is_err());
+    assert!(completion(&["generate", "tcsh"]).is_err());
+    assert!(completion(&["generate"]).is_err());
 }
 
 #[test]
 fn install_scope_flags_conflict_and_root_stages_either_scope() {
-    assert!(completions(&["install", "--global", "--user"]).is_err());
-    assert!(completions(&["uninstall", "--global", "--user"]).is_err());
+    assert!(completion(&["install", "--global", "--user"]).is_err());
+    assert!(completion(&["uninstall", "--global", "--user"]).is_err());
 
     assert!(matches!(
-        completions(&["install", "--global", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
-        CompletionsCommand::Install {
+        completion(&["install", "--global", "--root", "/tmp/stage", "--shell", "zsh"]).unwrap(),
+        CompletionCommand::Install {
             shell,
             global: true,
             user: false,
@@ -45,8 +48,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell == vec![CompletionShell::Zsh] && path == Path::new("/tmp/stage")
     ));
     assert!(matches!(
-        completions(&["install", "--user"]).unwrap(),
-        CompletionsCommand::Install {
+        completion(&["install", "--user"]).unwrap(),
+        CompletionCommand::Install {
             shell,
             global: false,
             user: true,
@@ -55,8 +58,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell.is_empty()
     ));
     assert!(matches!(
-        completions(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
-        CompletionsCommand::Uninstall {
+        completion(&["uninstall", "--user", "--root", "/tmp/stage", "--no-rc"]).unwrap(),
+        CompletionCommand::Uninstall {
             shell,
             global: false,
             user: true,
@@ -65,8 +68,8 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
         } if shell.is_empty() && path == Path::new("/tmp/stage")
     ));
     assert!(matches!(
-        completions(&["uninstall", "--global"]).unwrap(),
-        CompletionsCommand::Uninstall {
+        completion(&["uninstall", "--global"]).unwrap(),
+        CompletionCommand::Uninstall {
             shell,
             global: true,
             user: false,
@@ -78,14 +81,14 @@ fn install_scope_flags_conflict_and_root_stages_either_scope() {
 
 #[test]
 fn the_shell_option_is_repeatable_and_keeps_the_given_order() {
-    let CompletionsCommand::Install { shell, .. } =
-        completions(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
+    let CompletionCommand::Install { shell, .. } =
+        completion(&["install", "--shell", "fish", "-s", "bash"]).unwrap()
     else {
         panic!("install expected");
     };
     assert_eq!(vec![CompletionShell::Fish, CompletionShell::Bash], shell);
     // An unknown shell is rejected rather than silently ignored.
-    assert!(completions(&["install", "--shell", "tcsh"]).is_err());
+    assert!(completion(&["install", "--shell", "tcsh"]).is_err());
 }
 
 #[test]
@@ -115,7 +118,8 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
     for arguments in [
         vec!["rbm", "--user", "set"],
         vec!["rbm", "-c", "x.toml", "set", "--global"],
-        vec!["rbm", "--global", "completions", "install"],
+        vec!["rbm", "--global", "set", "completion", "install"],
+        vec!["rbm", "--user", "set", "build"],
     ] {
         let cli = parse_from(arguments.clone()).unwrap();
         let error = Options::from(&cli).expect_err("a command without a file");
@@ -133,12 +137,15 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
     // only read, and `start` and its kind ask nothing `--force` could answer.
     for arguments in [
         vec!["rbm", "add", "--force"],
+        vec!["rbm", "build", "--force"],
         vec!["rbm", "list", "--all"],
         vec!["rbm", "status", "--dry-run"],
         vec!["rbm", "set", "--all"],
         vec!["rbm", "logs", "--force"],
         vec!["rbm", "start", "--force"],
         vec!["rbm", "prune", "--all"],
+        vec!["rbm", "submodule", "status", "--force"],
+        vec!["rbm", "submodule", "--force"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");
@@ -151,9 +158,177 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "start", "-a", "-d"],
         vec!["rbm", "prune", "-f", "-d", "--global"],
         vec!["rbm", "add", "-c", "x.toml", "--all-packages"],
+        vec!["rbm", "build", "-d", "--user", "talker"],
+        vec!["rbm", "submodule", "add", "-f", "-d", "perception"],
+        vec!["rbm", "submodule", "remove", "-f", "perception", "--user"],
     ] {
         parse_from(arguments.clone()).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
     }
+}
+
+#[test]
+fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
+    // Everything after `--` belongs to colcon, whatever it looks like: rbm's own
+    // options are read before it only.
+    let cli = parse_from([
+        "rbm",
+        "build",
+        "-d",
+        "--user",
+        "talker",
+        "driver",
+        "--",
+        "--dry-run",
+        "--force",
+        "--packages-skip",
+        "x",
+    ])
+    .unwrap();
+    let Commands::Build {
+        services,
+        colcon,
+        scope,
+        plan,
+    } = cli.command
+    else {
+        panic!("expected the build command")
+    };
+    assert_eq!(["talker", "driver"], services.as_slice());
+    assert_eq!(
+        ["--dry-run", "--force", "--packages-skip", "x"],
+        colcon.as_slice()
+    );
+    assert!(scope.user && plan.dry_run);
+}
+
+#[test]
+fn the_commands_over_the_units_take_the_services_by_name() {
+    fn named(command: &str) -> (Vec<String>, bool) {
+        let cli = parse_from(["rbm", command, "chassis.service", "driver", "--dry-run"]).unwrap();
+        let (services, dry_run) = match cli.command {
+            Commands::Install {
+                services, switches, ..
+            }
+            | Commands::Apply {
+                services, switches, ..
+            }
+            | Commands::Update {
+                services, switches, ..
+            }
+            | Commands::Uninstall {
+                services, switches, ..
+            } => (services, switches.dry_run),
+            _ => panic!("a command over the units"),
+        };
+        (services, dry_run)
+    }
+
+    // By unit or without the suffix, as many as named, with the switches of
+    // the command beside them; `i` is `install`.
+    for command in ["install", "i", "apply", "update", "uninstall"] {
+        let (services, dry_run) = named(command);
+        assert_eq!(vec!["chassis.service", "driver"], services, "{command}");
+        assert!(dry_run, "{command}");
+    }
+}
+
+#[test]
+fn submodule_takes_its_file_before_or_after_its_subcommand() {
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+
+    // Without a subcommand it is `status`, on the file named before it.
+    assert!(options(&["rbm", "--user", "submodule"]).user);
+    assert!(
+        options(&["rbm", "-c", "x.toml", "submodule"])
+            .config
+            .is_some()
+    );
+    // After the subcommand too, on either side of it, and winning over one
+    // given before it.
+    assert!(options(&["rbm", "submodule", "status", "--global"]).global);
+    assert!(
+        options(&["rbm", "submodule", "-c", "x.toml", "status"])
+            .config
+            .is_some()
+    );
+    let both = options(&["rbm", "--user", "submodule", "add", "-c", "x.toml"]);
+    assert_eq!(Some(Path::new("x.toml")), both.config.as_deref());
+    assert!(!both.user);
+    assert!(options(&["rbm", "submodule", "remove", "perception", "-d"]).dry_run);
+
+    // Nothing to take out is not a command.
+    assert!(parse_from(["rbm", "submodule", "remove"]).is_err());
+}
+
+#[test]
+fn the_completion_is_a_subcommand_of_set() {
+    // Without one of its own, it is not a command.
+    let error = parse_from(["rbm", "set", "completion"]).expect_err("refused");
+    assert_eq!(2, error.exit_code());
+
+    // Its options are its own: the file options do not reach it.
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+    let scoped = options(&["rbm", "set", "completion", "install", "--user"]);
+    assert!(!scoped.user && !scoped.global);
+}
+
+#[test]
+fn set_build_takes_the_options_of_colcon_build() {
+    fn build(arguments: &[&str]) -> Result<(BuildSettings, bool, bool), clap::Error> {
+        let mut all = vec!["rbm", "set", "build"];
+        all.extend(arguments);
+        let Commands::Set {
+            command:
+                Some(SetCommand::Build {
+                    settings,
+                    global,
+                    plan,
+                }),
+            ..
+        } = parse_from(all)?.command
+        else {
+            panic!("expected `set build`")
+        };
+        Ok((settings, global, plan.dry_run))
+    }
+
+    // A flag stands alone for on, and takes off; its `--global` and `-d` are
+    // its own.
+    let (settings, global, dry_run) = build(&[
+        "--symlink-install",
+        "--merge-install",
+        "off",
+        "--continue-on-error=off",
+        "--global",
+        "-d",
+    ])
+    .unwrap();
+    assert_eq!(Some(Switch::On), settings.symlink_install);
+    assert_eq!(Some(Switch::Off), settings.merge_install);
+    assert_eq!(Some(Switch::Off), settings.continue_on_error);
+    assert!(global && dry_run);
+
+    // What takes a word takes off too, and what starts with a dash.
+    let (settings, global, _) = build(&[
+        "--executor",
+        "sequential",
+        "--parallel-workers",
+        "4",
+        "--cmake-args",
+        "-DA=1 --DB=2",
+    ])
+    .unwrap();
+    assert_eq!(Some(Executor::Sequential), settings.executor);
+    assert_eq!(Some("4".to_string()), settings.parallel_workers);
+    assert_eq!(
+        Some("-DA=1 --DB=2".to_string()),
+        settings.cmake_args,
+        "read up to the end"
+    );
+    assert_eq!(None, settings.cmake_target);
+    assert!(!global);
+    // An executor colcon does not have is refused.
+    assert!(build(&["--executor", "bogus"]).is_err());
 }
 
 #[test]
@@ -162,7 +337,8 @@ fn rejects_unknown_color_choice() {
         "rbm",
         "--color",
         "rainbow",
-        "completions",
+        "set",
+        "completion",
         "generate",
         "bash",
     ])
@@ -176,7 +352,8 @@ fn quiet_and_verbose_conflict() {
         "rbm",
         "--quiet",
         "--verbose",
-        "completions",
+        "set",
+        "completion",
         "generate",
         "bash",
     ])
@@ -230,11 +407,7 @@ fn a_command_answers_to_its_short_form_as_to_its_name() {
         ("ls", "list", "--machine"),
         ("st", "status", "--long"),
         ("log", "logs", "--recent"),
-        ("up", "apply", "--dry-run"),
-        ("down", "uninstall", "--force"),
-        ("on", "start", "--all"),
-        ("off", "stop", "--dry-run"),
-        ("cycle", "restart", "--dry-run"),
+        ("i", "install", "--dry-run"),
     ] {
         let by_short = parse_from(["rbm", short]).unwrap();
         // A message calls the command by its name, whichever way it was given.

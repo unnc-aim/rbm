@@ -14,14 +14,16 @@ use anyhow::Context;
 use crate::cli::args::CompletionShell;
 use crate::cli::completions::{Account, Environment};
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::shell::{Shell, StatusStyle};
 
 use super::engine::scripts::generate_registration;
 use paths::InstallScope;
 use startup::{Hook, Removal, StartupFile};
 
-/// `rbm completions install`: the scripts written for the shells selected,
-/// then the startup-file hooks.
+/// `rbm set completion install`: the scripts written for the shells selected,
+/// then the startup-file hooks. A script that is in place as this install
+/// would write it is left as it is and said to be unchanged.
 pub(super) fn install_command(
     scope: InstallScope,
     root: Option<PathBuf>,
@@ -31,13 +33,29 @@ pub(super) fn install_command(
 ) -> CliResult<()> {
     let target = InstallTarget::resolve(scope, root)?;
     let hooks = hook_shells(&target, shells, no_rc);
-    for shell_kind in selected_or_all(shells) {
-        install(&target, shell_kind, hooks.contains(&shell_kind), shell)?;
+    let selected = selected_or_all(shells);
+    // Root is for the completion files alone, and only for those not in place
+    // already: a startup file is the user's own, whoever writes it.
+    let mut to_write = false;
+    for shell_kind in &selected {
+        to_write |= !target.holds(*shell_kind)?;
+    }
+    if to_write {
+        need_root(
+            scope,
+            target.root.as_ref(),
+            shell,
+            "install",
+            "rerun it with sudo, or install for the current user only: `rbm set completion install --user`",
+        )?;
+    }
+    for shell_kind in &selected {
+        install(&target, *shell_kind, hooks.contains(shell_kind), shell)?;
     }
     install_hooks(&target, &hooks, shell)
 }
 
-/// `rbm completions uninstall`.
+/// `rbm set completion uninstall`.
 pub(super) fn uninstall_command(
     scope: InstallScope,
     root: Option<PathBuf>,
@@ -45,6 +63,13 @@ pub(super) fn uninstall_command(
     no_rc: bool,
     shell: &Shell,
 ) -> CliResult<()> {
+    need_root(
+        scope,
+        root.as_ref(),
+        shell,
+        "uninstall",
+        "rerun it with sudo",
+    )?;
     let target = InstallTarget::resolve(scope, root)?;
     for shell_kind in selected_or_all(shells) {
         uninstall(&target, shell_kind, shell)?;
@@ -136,6 +161,17 @@ impl InstallTarget {
         self.completion_directories(shell)[0].join(paths::file_name(shell))
     }
 
+    /// Whether the completion file of `shell` is in place as this install would
+    /// write it.
+    fn holds(&self, shell: CompletionShell) -> CliResult<bool> {
+        let script = generate_registration(shell)?;
+        Ok(startup::holds(
+            &self.staged(&self.completion_path(shell)),
+            &script,
+            self.completion_owner(),
+        ))
+    }
+
     /// The startup-file hooks an install of this scope needs for `shell`.
     fn hooks(&self, shell: CompletionShell) -> Vec<Hook> {
         let home = &self.account.home;
@@ -218,6 +254,30 @@ pub(super) fn hook_shells(
         .collect()
 }
 
+/// The directories of the system are root's to change, unless the tree is
+/// staged for a package. `help` says what to do instead.
+fn need_root(
+    scope: InstallScope,
+    staged: Option<&PathBuf>,
+    shell: &Shell,
+    action: &str,
+    help: &str,
+) -> CliResult<()> {
+    if scope == InstallScope::System && staged.is_none() {
+        root::require(
+            shell,
+            CliError::with_help(
+                format!(
+                    "`rbm set completion {action} --global` changes the system directories, which needs root"
+                ),
+                help,
+            ),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {
     if global {
         return InstallScope::System;
@@ -225,7 +285,7 @@ pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {
     if user {
         return InstallScope::User;
     }
-    if startup::is_root() {
+    if is_root() {
         InstallScope::System
     } else {
         InstallScope::User
@@ -243,16 +303,18 @@ pub(super) fn install(
 ) -> CliResult<()> {
     let destination = target.staged(&target.completion_path(shell_kind));
     let script = generate_registration(shell_kind)?;
-    startup::write_text(&destination, &script, target.completion_owner())
-        .map_err(|error| write_failure(target, &destination, error))?;
-    shell.status(
-        "Installed",
-        format!(
-            "{} completion {}",
-            shell_kind.as_str(),
-            destination.display()
-        ),
+    let line = format!(
+        "{} completion {}",
+        shell_kind.as_str(),
+        destination.display()
     );
+    if startup::holds(&destination, &script, target.completion_owner()) {
+        shell.status("Unchanged", line);
+    } else {
+        startup::write_text(&destination, &script, target.completion_owner())
+            .map_err(|error| write_failure(target, &destination, error))?;
+        shell.status("Installed", line);
+    }
     activation_hint(target, shell_kind, hooked, shell);
     Ok(())
 }
@@ -297,7 +359,7 @@ fn write_failure(target: &InstallTarget, path: &Path, error: io::Error) -> CliEr
                         "writing {} was denied; installing system-wide completions requires root",
                         path.display()
                     ),
-                    "rerun with sudo, or install for the current user only: `rbm completions install --user`",
+                    "rerun with sudo, or install for the current user only: `rbm set completion install --user`",
                 );
             }
             io::ErrorKind::ReadOnlyFilesystem => {
@@ -364,7 +426,7 @@ fn activation_hint(
                     // The file is in place for later; only the hook is missing.
                     shell.note(
                         "zsh is not installed here; after installing it, rerun \
-                         `rbm completions install` to add its startup-file hook",
+                         `rbm set completion install` to add its startup-file hook",
                     );
                 }
             }
@@ -388,11 +450,13 @@ pub(super) fn install_hooks(
             .map(|hook| hook.effect)
             .collect::<Vec<_>>()
             .join(", ");
+        let mut changed = false;
         for file in target.startup_files(*shell_kind, false) {
-            let changed = file
+            let updated = file
                 .upsert(&hooks)
                 .with_context(|| format!("failed to update {}", file.path().display()))?;
-            if changed {
+            changed |= updated;
+            if updated {
                 shell.status(
                     "Updated",
                     format!(
@@ -403,10 +467,13 @@ pub(super) fn install_hooks(
                 );
             }
         }
-        shell.note(format!(
-            "open a new {} to load the startup file changes",
-            shell_kind.as_str()
-        ));
+        // What was left as it is asks for no new shell.
+        if changed {
+            shell.note(format!(
+                "open a new {} to load the startup file changes",
+                shell_kind.as_str()
+            ));
+        }
     }
     Ok(())
 }

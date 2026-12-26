@@ -37,6 +37,20 @@ pub fn config_file_completer() -> clap_complete::engine::ArgValueCompleter {
     values::config_file_completer()
 }
 
+/// The directory completer, for `--root`.
+pub fn directory_completer() -> clap_complete::engine::ArgValueCompleter {
+    values::directory_completer()
+}
+
+/// Whether a candidate is the value of an argument, rather than an option or
+/// a command: clap lists those under the heading they are shown in, and tags
+/// a value with the argument it belongs to.
+fn is_value(candidate: &clap_complete::engine::CompletionCandidate) -> bool {
+    candidate
+        .get_tag()
+        .is_some_and(|tag| !matches!(tag.to_string().as_str(), "Options" | "Commands"))
+}
+
 /// A candidate on its way to a shell, with the help that was attached to it.
 struct Shown {
     value: String,
@@ -88,6 +102,18 @@ fn complete(shell: &str) -> clap::error::Result<()> {
             .map_err(io_error);
     }
 
+    // bash names the word being completed; the other scripts leave it to
+    // the last one, which it always is.
+    let mut index = std::env::var("_CLAP_COMPLETE_INDEX")
+        .ok()
+        .and_then(|index| index.parse().ok())
+        .unwrap_or(arguments.len() - 1);
+    // bash breaks `--rmw=cyclonedds` at the `=`, and names the value alone as
+    // the word being completed.
+    let attached = (shell == "bash")
+        .then(|| rejoin(&mut arguments, &mut index))
+        .flatten();
+
     let typed = arguments
         .last()
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -109,23 +135,31 @@ fn complete(shell: &str) -> clap::error::Result<()> {
             .map_err(io_error);
     }
 
-    // bash names the word being completed; the other scripts leave it to
-    // the last one, which it always is.
-    let index = std::env::var("_CLAP_COMPLETE_INDEX")
-        .ok()
-        .and_then(|index| index.parse().ok())
-        .unwrap_or(arguments.len() - 1);
-    let candidates =
-        clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?;
+    // After the `--` of `rbm build` everything goes to colcon, and clap cannot
+    // tell the services from the options of colcon there: the word is answered
+    // from what colcon takes.
+    let candidates = match values::to_colcon(&arguments) {
+        Some(candidates) => candidates,
+        None => {
+            clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?
+        }
+    };
+    // Where a value belongs, as after `rbm start` or after `--rmw`, only values
+    // are offered, known before the matching by what they are tagged with: the
+    // services and nothing else, and what `--rmw` takes, whatever was typed.
+    // An option started by hand is completed as one; and where no value
+    // belongs, options stand beside the subcommands, as Cargo lists them.
+    let mut candidates = candidates;
+    if candidates.iter().any(is_value) && !typed.starts_with('-') {
+        candidates.retain(is_value);
+    }
     let mut shown = matching::ranked(candidates.into_iter().map(Shown::from), &typed);
-    // Options are offered where a value belongs only when nothing else fits
-    // there, so that `rbm start <Tab>` shows the services and nothing else.
-    if !typed.starts_with('-')
-        && shown
-            .iter()
-            .any(|candidate| !candidate.value.starts_with('-'))
-    {
-        shown.retain(|candidate| !candidate.value.starts_with('-'));
+    if let Some(prefix) = attached {
+        // The value is what bash puts after the `=`: the option stays as typed.
+        shown.retain(|candidate| candidate.value.starts_with(&prefix));
+        for candidate in &mut shown {
+            candidate.value.replace_range(..prefix.len(), "");
+        }
     }
 
     let stdout = std::io::stdout();
@@ -156,6 +190,29 @@ fn complete(shell: &str) -> clap::error::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Put an option and its value back together, as bash hands them to rbm: its
+/// completion breaks `--rmw=cy` at the `=` and sends `--rmw`, `=` and `cy` as
+/// three words, the last of them the one being completed. clap wants the word
+/// whole, so the three become one at `index`, which moves to it. What is
+/// returned is the part before the value, `--rmw=`: clap answers whole words,
+/// and bash replaces the value alone.
+fn rejoin(arguments: &mut Vec<std::ffi::OsString>, index: &mut usize) -> Option<String> {
+    let option = arguments.get(index.checked_sub(2)?)?;
+    let equals = arguments.get(*index - 1)?;
+    let value = arguments.get(*index)?;
+    let option = option.to_string_lossy();
+    if equals != "=" || !option.starts_with('-') {
+        return None;
+    }
+    let prefix = format!("{option}=");
+    let mut whole = std::ffi::OsString::from(prefix.clone());
+    whole.push(value);
+    arguments.drain(*index - 2..=*index);
+    arguments.insert(*index - 2, whole);
+    *index -= 2;
+    Some(prefix)
 }
 
 fn io_error(error: std::io::Error) -> clap::error::Error {

@@ -25,16 +25,20 @@ use std::path::{Path, PathBuf};
 use uzers::os::unix::UserExt;
 
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cli::error::{CliError, CliResult};
 
 /// The conventional file name, looked for in the current directory and above.
 pub const FILE_NAME: &str = "rbm.toml";
-/// The file of the whole machine, which `--global` selects.
-pub const SYSTEM_FILE: &str = "/etc/rbm.toml";
+/// The file of the whole machine, which `--global` selects: in a directory of
+/// its own under `/etc`.
+pub const SYSTEM_FILE: &str = "/etc/rbm/rbm.toml";
 /// Where systemd keeps units, unless a file names another directory.
 pub const DEFAULT_UNIT_DIR: &str = "/etc/systemd/system";
+/// The shell a service runs with when its account says nothing usable, or
+/// says `nologin`.
+pub(crate) const BASH: &str = "/bin/bash";
 /// The unit type every service becomes.
 const SUFFIX: &str = ".service";
 
@@ -48,13 +52,12 @@ pub struct File {
     pub submodules: Vec<PathBuf>,
     #[serde(default)]
     pub systemd: Systemd,
-    /// How the services of this file run, unless a service says otherwise.
+    /// What every service of the file takes, its variables included, unless
+    /// the service says otherwise.
     #[serde(default)]
-    pub runtime: Runtime,
-    /// Environment variables for the services of this file.
+    pub default: Defaults,
+    /// The services of the file, a `[[services]]` table each.
     #[serde(default)]
-    pub environment: IndexMap<String, Variable>,
-    #[serde(default, rename = "service")]
     pub services: Vec<Service>,
 }
 
@@ -66,10 +69,11 @@ pub struct Systemd {
     pub wanted_by: Option<String>,
 }
 
-/// Identity, restart policy and setup scripts shared by the services of a file.
+/// The identity, the restart policy, the source scripts and the variables the
+/// services of a file share, until one of them says otherwise.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Runtime {
+pub struct Defaults {
     pub user: Option<String>,
     pub group: Option<String>,
     pub home: Option<PathBuf>,
@@ -77,9 +81,13 @@ pub struct Runtime {
     pub restart: Option<String>,
     pub restart_sec: Option<Variable>,
     /// Scripts a shell sources before it runs the command.
-    pub setup: Option<Vec<String>>,
+    pub source_scripts: Option<Vec<String>>,
+    /// Variables for every service, as `environment = { KEY = "value" }` or
+    /// as `environment.KEY = "value"` on lines of their own.
+    pub environment: IndexMap<String, Variable>,
 }
 
+/// One service. It runs where its file is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
@@ -88,32 +96,30 @@ pub struct Service {
     pub command: String,
     #[serde(default)]
     pub description: Option<String>,
-    /// Where the service runs, and where relative `setup` paths start. The
-    /// directory of the file when left out.
-    #[serde(default)]
-    pub dir: Option<PathBuf>,
     /// Units that must be up first; services of the same file.
     #[serde(default)]
     pub requires: Vec<String>,
-    /// Lines for the `[Service]` section as systemd takes them.
+    /// Settings of the `[Service]` section of the unit, as systemd takes
+    /// them: a line each, in the order written.
     #[serde(default)]
-    pub options: Vec<String>,
+    pub options: IndexMap<String, Variable>,
     #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
     pub home: Option<PathBuf>,
-    /// Replaces the `setup` of `[runtime]` for this service.
+    /// Replaces the `source_scripts` of `[default]` for this service.
     #[serde(default)]
-    pub setup: Option<Vec<String>>,
-    /// Variables in addition to `[environment]`, or in place of its values.
+    pub source_scripts: Option<Vec<String>>,
+    /// Variables in addition to those of `[default]`, or in place of their
+    /// values.
     #[serde(default)]
     pub environment: IndexMap<String, Variable>,
-    /// `Restart=` of this unit, in place of what `[runtime]` says.
+    /// `Restart=` of this unit, in place of what `[default]` says.
     #[serde(default)]
     pub restart: Option<String>,
-    /// `RestartSec=` of this unit, in place of what `[runtime]` says.
+    /// `RestartSec=` of this unit, in place of what `[default]` says.
     #[serde(default)]
     pub restart_sec: Option<Variable>,
     /// `manual`: started only when named, and not on boot.
@@ -128,7 +134,7 @@ pub struct Service {
 }
 
 /// Whether a service takes part in the commands that take no service names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Policy {
     #[default]
@@ -136,7 +142,7 @@ pub enum Policy {
     Manual,
 }
 
-/// An environment variable as written: a string, an integer or a boolean.
+/// A variable or a setting as written: a string, an integer or a boolean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable(pub String);
 
@@ -184,14 +190,16 @@ pub struct Unit {
     pub name: String,
     pub command: String,
     pub description: Option<String>,
+    /// Where the service runs: the directory of its file.
     pub directory: PathBuf,
     pub requires: Vec<String>,
-    pub options: Vec<String>,
+    /// The settings of the `[Service]` section, each a `Key=value` line.
+    pub options: Vec<(String, String)>,
     pub user: String,
     pub group: Option<String>,
     pub home: Option<PathBuf>,
     pub shell: PathBuf,
-    pub setup: Vec<PathBuf>,
+    pub source_scripts: Vec<PathBuf>,
     pub environment: Vec<(String, String)>,
     pub restart: String,
     pub restart_sec: String,
@@ -266,11 +274,12 @@ impl Workspace {
     }
 
     pub fn parse(directory: &Path, path: &Path, text: &str) -> Result<Workspace, ConfigError> {
-        let document: toml_edit::DocumentMut = text
-            .parse()
-            .map_err(|error: toml_edit::TomlError| refused(text, error.message(), error.span()))?;
+        // With the place of every key and value, so that an error of the reader
+        // points at the one it stops at.
+        let document = toml_edit::Document::parse(text.to_owned())
+            .map_err(|error: toml_edit::TomlError| refused(error.message(), error.span()))?;
         let file: File = toml_edit::de::from_document::<File>(document)
-            .map_err(|error: toml_edit::de::Error| refused(text, error.message(), error.span()))?;
+            .map_err(|error: toml_edit::de::Error| refused(error.message(), error.span()))?;
         let mut workspace = Workspace {
             directory: directory.to_path_buf(),
             path: path.to_path_buf(),
@@ -336,17 +345,31 @@ impl Workspace {
                     length: 0,
                 });
             }
-            if service.options.iter().any(|line| line.trim().is_empty()) {
+            if let Some(key) = service.options.keys().find(|key| !is_setting_name(key)) {
                 return Err(ConfigError {
-                    message: format!("{}: options must not contain empty lines", service.name),
+                    message: format!("{key} is not the name of a setting"),
                     offset: None,
                     length: 0,
                 });
             }
-            for script in service.setup.iter().flatten() {
+            if let Some((key, _)) = service
+                .options
+                .iter()
+                .find(|(_, value)| value.0.contains('\n'))
+            {
+                return Err(ConfigError {
+                    message: format!(
+                        "{}: the value of `{key}` must fit on one line",
+                        service.name
+                    ),
+                    offset: None,
+                    length: 0,
+                });
+            }
+            for script in service.source_scripts.iter().flatten() {
                 if script.trim().is_empty() {
                     return Err(ConfigError {
-                        message: format!("{}: setup scripts must not be empty", service.name),
+                        message: format!("{}: source scripts must not be empty", service.name),
                         offset: None,
                         length: 0,
                     });
@@ -397,16 +420,21 @@ impl Workspace {
 impl File {
     /// What only shows when the file is read as a whole.
     fn check(&self, path: &Path) -> Result<(), ConfigError> {
-        for script in self.runtime.setup.iter().flatten() {
+        for script in self.default.source_scripts.iter().flatten() {
             if script.trim().is_empty() {
                 return Err(ConfigError {
-                    message: "setup scripts must not be empty".to_string(),
+                    message: "source scripts must not be empty".to_string(),
                     offset: None,
                     length: 0,
                 });
             }
         }
-        if let Some(key) = self.environment.keys().find(|key| !is_variable_name(key)) {
+        if let Some(key) = self
+            .default
+            .environment
+            .keys()
+            .find(|key| !is_variable_name(key))
+        {
             return Err(ConfigError {
                 message: format!("{key} is not a variable name"),
                 offset: None,
@@ -484,10 +512,10 @@ impl Workspace {
     }
 
     /// The scripts every service of the file sources by default, absolute.
-    pub fn setup(&self) -> Vec<PathBuf> {
+    pub fn source_scripts(&self) -> Vec<PathBuf> {
         self.file
-            .runtime
-            .setup
+            .default
+            .source_scripts
             .as_deref()
             .unwrap_or(&[])
             .iter()
@@ -512,30 +540,18 @@ impl Workspace {
             .collect()
     }
 
-    /// Fill a service in from the defaults of the file and the machine.
+    /// Fill a service in from the defaults of the file and the machine. It
+    /// runs where its file is, and its account is the one named, or whoever
+    /// runs rbm: the user who asked for root when root runs it.
     pub fn resolve(&self, service: &Service) -> Unit {
-        let runtime = &self.file.runtime;
+        let defaults = &self.file.default;
         let user = service
             .user
             .as_deref()
-            .or(runtime.user.as_deref())
-            .unwrap_or("root")
-            .to_string();
-        let directory = service
-            .dir
-            .as_deref()
-            .map(|dir| self.directory.join(dir))
-            .unwrap_or_else(|| self.directory.clone());
-        let setup = service
-            .setup
-            .as_deref()
-            .or(runtime.setup.as_deref())
-            .unwrap_or(&[])
-            .iter()
-            .map(|script| directory.join(script))
-            .collect();
-        let mut environment: IndexMap<String, String> = self
-            .file
+            .or(defaults.user.as_deref())
+            .map_or_else(invoking_user, String::from);
+        let account = uzers::get_user_by_name(&user);
+        let mut environment: IndexMap<String, String> = defaults
             .environment
             .iter()
             .map(|(key, value)| (key.clone(), value.0.clone()))
@@ -551,36 +567,45 @@ impl Workspace {
             name: stem(&service.name).to_string(),
             command: service.command.clone(),
             description: service.description.clone(),
-            directory,
+            directory: self.directory.clone(),
             requires: service.requires.clone(),
-            options: service.options.clone(),
+            options: service
+                .options
+                .iter()
+                .map(|(key, value)| (key.clone(), value.0.clone()))
+                .collect(),
             group: service
                 .group
                 .as_deref()
-                .or(runtime.group.as_deref())
-                .map(String::from),
+                .or(defaults.group.as_deref())
+                .map(String::from)
+                .or_else(|| account.as_ref().and_then(group_of)),
             home: service
                 .home
                 .clone()
-                .or_else(|| runtime.home.clone())
-                .or_else(|| {
-                    uzers::get_user_by_name(&user).map(|user| PathBuf::from(user.home_dir()))
-                }),
-            shell: runtime
-                .shell
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("/bin/bash")),
-            setup,
+                .or_else(|| defaults.home.clone())
+                .or_else(|| account.as_ref().map(|user| PathBuf::from(user.home_dir()))),
+            shell: defaults.shell.clone().unwrap_or_else(|| {
+                shell_of(account.as_ref().map(|user| PathBuf::from(user.shell())))
+            }),
+            source_scripts: service
+                .source_scripts
+                .as_deref()
+                .or(defaults.source_scripts.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|script| self.directory.join(script))
+                .collect(),
             environment: environment.into_iter().collect(),
             restart: filled(
-                service.restart.as_deref().or(runtime.restart.as_deref()),
+                service.restart.as_deref().or(defaults.restart.as_deref()),
                 "on-failure",
             ),
             restart_sec: filled(
                 service
                     .restart_sec
                     .as_ref()
-                    .or(runtime.restart_sec.as_ref())
+                    .or(defaults.restart_sec.as_ref())
                     .map(|value| value.0.as_str()),
                 "3",
             ),
@@ -774,6 +799,55 @@ fn filled(setting: Option<&str>, default: &str) -> String {
         .to_string()
 }
 
+/// The account a service runs as when neither it nor `[default]` names one:
+/// whoever runs rbm, and the user who asked for root when root runs it.
+fn invoking_user() -> String {
+    std::env::var_os("SUDO_USER")
+        .filter(|_| uzers::get_effective_uid() == 0)
+        .and_then(|name| uzers::get_user_by_name(&name))
+        .or_else(|| uzers::get_user_by_uid(uzers::get_effective_uid()))
+        .map(|user| user.name().to_string_lossy().into_owned())
+        .unwrap_or_else(|| uzers::get_effective_uid().to_string())
+}
+
+/// The primary group of an account, by name.
+fn group_of(user: &uzers::User) -> Option<String> {
+    uzers::get_group_by_gid(user.primary_group_id())
+        .map(|group| group.name().to_string_lossy().into_owned())
+}
+
+/// The shell that runs the command of a service when neither it nor
+/// `[default]` names one: the login shell of its account when the line of a
+/// unit can be written for it, and bash otherwise.
+fn shell_of(login: Option<PathBuf>) -> PathBuf {
+    login
+        .filter(|shell| dialect_of(shell).is_some())
+        .unwrap_or_else(|| PathBuf::from(BASH))
+}
+
+/// How a shell reads the line a unit runs, by the name of its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    /// Bash and Zsh, which read `source`.
+    Source,
+    /// The POSIX shells, Dash as `/bin/sh` among them, which read `.` only.
+    Dot,
+    /// Fish: `source` too, and no parameter to hand a command on with.
+    Fish,
+}
+
+/// The dialect of a shell, by the name of its file; `None` for a shell the
+/// line cannot be written for, as a C shell is, or for no shell at all, as
+/// `nologin` is.
+pub(crate) fn dialect_of(shell: &Path) -> Option<Dialect> {
+    match shell.file_name().and_then(|name| name.to_str())? {
+        "bash" | "zsh" => Some(Dialect::Source),
+        "sh" | "dash" | "ash" | "ksh" | "ksh93" | "mksh" | "posh" | "yash" => Some(Dialect::Dot),
+        "fish" => Some(Dialect::Fish),
+        _ => None,
+    }
+}
+
 /// A workspace, the submodules it registers and the files above it.
 #[derive(Debug, Clone)]
 pub struct Family {
@@ -823,6 +897,16 @@ fn is_variable_name(key: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
+/// Whether `key` can name a setting of a unit, as systemd names them:
+/// letters and digits, starting with a letter.
+fn is_setting_name(key: &str) -> bool {
+    let mut characters = key.chars();
+    characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && characters.all(|character| character.is_ascii_alphanumeric())
+}
+
 /// The directory above `directory`, unless it is on another filesystem: a
 /// workspace does not continue onto a drive that is not mounted.
 fn parent_on_the_same_filesystem(directory: &Path) -> Option<&Path> {
@@ -831,30 +915,15 @@ fn parent_on_the_same_filesystem(directory: &Path) -> Option<&Path> {
     (device(directory).is_none_or(|current| device(parent) == Some(current))).then_some(parent)
 }
 
-/// An error of the parser, with the place in `text` it is about. An error
-/// about a value says which one even when it does not say where, so the first
-/// word in quotes is looked for.
-fn refused(text: &str, message: &str, span: Option<std::ops::Range<usize>>) -> ConfigError {
-    let message = first_line(message);
-    let offset = span
-        .as_ref()
-        .map(|span| span.start)
-        .or_else(|| message.split('`').nth(1).and_then(|word| text.find(word)));
+/// An error of the parser or of the reader, with the place in the file it is
+/// about: the key or the value it stops at, the header of a service that lacks
+/// a field.
+fn refused(message: &str, span: Option<std::ops::Range<usize>>) -> ConfigError {
     ConfigError {
-        message,
-        length: offset.map_or(0, |offset| {
-            span.map_or_else(|| word_length(text, offset), |span| span.end - span.start)
-        }),
-        offset,
+        message: first_line(message),
+        offset: span.as_ref().map(|span| span.start),
+        length: span.as_ref().map_or(0, |span| span.end - span.start),
     }
-}
-
-/// The length of the quoted word found at `offset`.
-fn word_length(text: &str, offset: usize) -> usize {
-    text[offset..]
-        .chars()
-        .take_while(|character| !matches!(character, '"' | '\'' | ' ' | '=' | '\n'))
-        .count()
 }
 
 fn first_line(message: &str) -> String {
@@ -886,17 +955,16 @@ fn excerpt(text: &str, offset: usize, length: usize) -> String {
 
 /// Whether root may run what the file at `path` says. Under sudo a file is
 /// only taken from root or from the user who asked for root: anyone else could
-/// put a service in a shared directory and wait for it to be started.
+/// put a service in a shared directory and wait for it to be started. Without
+/// root the user of the moment is the one about to ask, as before a dry run or
+/// a password: the file is judged by the same rule, and refused first.
 pub fn trusted(path: &Path) -> CliResult<()> {
-    let Some(user) = std::env::var_os("SUDO_USER").filter(|_| uzers::get_effective_uid() == 0)
-    else {
-        return Ok(());
-    };
-    let Some(user) = uzers::get_user_by_name(&user) else {
+    // Root on its own takes any file.
+    let Some((uid, name)) = asking_user(uzers::get_effective_uid()) else {
         return Ok(());
     };
     let owner = std::fs::metadata(path).ok().map(|metadata| metadata.uid());
-    if owner.is_none_or(|uid| uid == 0 || uid == user.uid()) {
+    if owner.is_none_or(|owner| owner == 0 || owner == uid) {
         return Ok(());
     }
     let owner = owner.and_then(|uid| {
@@ -908,11 +976,21 @@ pub fn trusted(path: &Path) -> CliResult<()> {
             path.display(),
             owner.as_deref().unwrap_or("another user")
         ),
-        format!(
-            "make the file root's or {}'s to use it",
-            user.name().to_string_lossy()
-        ),
+        format!("make the file root's or {name}'s to use it"),
     ))
+}
+
+/// The user a file has to belong to besides root: whoever ran `sudo` where
+/// root is acting for them, and anyone else themselves, as they are the one
+/// about to ask for root. `None` for root on its own, or where the password
+/// database has no name.
+fn asking_user(me: u32) -> Option<(u32, String)> {
+    let user = if me == 0 {
+        uzers::get_user_by_name(&std::env::var_os("SUDO_USER")?)
+    } else {
+        uzers::get_user_by_uid(me)
+    }?;
+    Some((user.uid(), user.name().to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]

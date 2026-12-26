@@ -28,9 +28,9 @@ cp "target/$TARGET/release/rbm" "dist/$ASSET/rbm"
 # A cross-built binary, such as an Intel Mac one, may not run where it was built.
 if "dist/$ASSET/rbm" --version >/dev/null 2>&1 && [[ ! -f dist/completions/rbm.bash ]]; then
   mkdir -p dist/completions
-  "dist/$ASSET/rbm" completions generate bash > dist/completions/rbm.bash
-  "dist/$ASSET/rbm" completions generate zsh > dist/completions/_rbm
-  "dist/$ASSET/rbm" completions generate fish > dist/completions/rbm.fish
+  "dist/$ASSET/rbm" set completion generate bash > dist/completions/rbm.bash
+  "dist/$ASSET/rbm" set completion generate zsh > dist/completions/_rbm
+  "dist/$ASSET/rbm" set completion generate fish > dist/completions/rbm.fish
 fi
 
 stage="$(mktemp -d "${TMPDIR:-/tmp}/rbm-release.XXXXXX")"
@@ -46,10 +46,11 @@ chmod 0644 "$stage/README.md" "$stage/LICENSE"
 # A reproducible archive: a fixed entry order, everything owned by root, the
 # release commit as timestamp, and no timestamp in the gzip header.
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
-  # `touch -t` is the one timestamp format GNU and BSD both read; the epoch is
-  # converted by whichever `date` syntax this system understands.
-  stamp="$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null ||
-    date -u -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
+  # `touch -t` is the one timestamp format GNU and BSD both read, by the time
+  # of this machine; the epoch is converted to it by whichever `date` syntax
+  # this system understands.
+  stamp="$(date -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null ||
+    date -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)"
   find "$stage" -exec touch -t "$stamp" {} +
 fi
 (

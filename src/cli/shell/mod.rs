@@ -1,4 +1,5 @@
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use clap::ValueEnum;
@@ -62,6 +63,9 @@ pub struct Shell {
     verbosity: Verbosity,
     human_is_terminal: bool,
     human_width: Option<usize>,
+    // The columns of the terminal the results go to, when that is one: a
+    // list is kept within them.
+    result_width: Option<usize>,
 }
 
 struct HumanWriter {
@@ -73,19 +77,24 @@ impl Shell {
     pub fn new(options: ShellOptions) -> Self {
         let stderr_is_terminal = std::io::stderr().is_terminal();
         let stdout_is_terminal = std::io::stdout().is_terminal();
-        let terminal_width = stderr_is_terminal
+        // A pseudo-terminal without a size, as a container gets one, has no
+        // columns to keep to.
+        let width = (stderr_is_terminal || stdout_is_terminal)
             .then(|| {
                 crossterm::terminal::size()
                     .ok()
                     .map(|(width, _)| width as usize)
             })
-            .flatten();
+            .flatten()
+            .filter(|&width| width > 0);
+        let of = |terminal: bool| if terminal { width } else { None };
 
         Self::with_writers(
             options,
             stderr_is_terminal,
             stdout_is_terminal,
-            terminal_width,
+            of(stderr_is_terminal),
+            of(stdout_is_terminal),
             Box::new(std::io::stderr()),
             Box::new(std::io::stdout()),
         )
@@ -96,6 +105,7 @@ impl Shell {
         human_is_terminal: bool,
         result_is_terminal: bool,
         human_width: Option<usize>,
+        result_width: Option<usize>,
         human: Box<dyn Write + Send>,
         result: Box<dyn Write + Send>,
     ) -> Self {
@@ -110,6 +120,7 @@ impl Shell {
             verbosity: options.verbosity,
             human_is_terminal,
             human_width,
+            result_width,
         }
     }
 
@@ -196,13 +207,8 @@ impl Shell {
     ) -> String {
         let status = status.to_string();
         let status = pad_left(&status, STATUS_WIDTH);
+        let status = styled(&self.human_color, &status, style);
         let message = message.to_string();
-        let status = match style {
-            StatusStyle::Success => self.human_color.green_bold(&status),
-            StatusStyle::Warning => self.human_color.yellow_bold(&status),
-            StatusStyle::Error => self.human_color.red_bold(&status),
-            StatusStyle::Muted => self.human_color.dim(&status),
-        };
         if message.is_empty() {
             status
         } else {
@@ -268,6 +274,14 @@ impl Shell {
         let _ = result.flush();
     }
 
+    /// A result as one JSON document, over several lines, for a tool to read.
+    pub fn result_json(&self, value: &impl serde::Serialize) {
+        match serde_json::to_string_pretty(value) {
+            Ok(json) => self.result_raw(&format!("{json}\n")),
+            Err(error) => self.error(format!("could not write the result as JSON: {error}")),
+        }
+    }
+
     pub fn result_status(
         &self,
         status: impl std::fmt::Display,
@@ -275,12 +289,7 @@ impl Shell {
         style: StatusStyle,
     ) {
         let status = pad_left(&status.to_string(), STATUS_WIDTH);
-        let status = match style {
-            StatusStyle::Success => self.result_color.green_bold(&status),
-            StatusStyle::Warning => self.result_color.yellow_bold(&status),
-            StatusStyle::Error => self.result_color.red_bold(&status),
-            StatusStyle::Muted => self.result_color.dim(&status),
-        };
+        let status = styled(&self.result_color, &status, style);
         let message = message.to_string();
         if message.is_empty() {
             self.result(status);
@@ -315,25 +324,20 @@ impl Shell {
         self.result("========================================================");
     }
 
-    pub fn result_list_entry(
-        &self,
-        index: usize,
-        state: &str,
-        reference: &str,
-        details: &str,
-        style: StatusStyle,
-    ) {
-        let state = match style {
-            StatusStyle::Success => self.result_color.green_bold(state),
-            StatusStyle::Warning => self.result_color.yellow_bold(state),
-            StatusStyle::Error => self.result_color.red_bold(state),
-            StatusStyle::Muted => self.result_color.dim(state),
-        };
-        let row = format!("  [{index:02}] [{state}] <{reference}>");
-        if details.is_empty() {
-            self.result(row);
-        } else {
-            self.result(format!("{row} {details}"));
+    /// The rows of a list, each column as wide as its widest cell. In a
+    /// terminal narrower than that, the columns are cut short from the right,
+    /// each ending in an ellipsis; without a terminal nothing is cut.
+    pub fn result_list(&self, list: &ResultList) {
+        let color = &self.result_color;
+        let columns = fitted(list.columns(), self.result_width);
+        for (index, entry) in list.entries.iter().enumerate() {
+            if index > 0 && entry.group {
+                self.result(color.dim(DIVIDER));
+            }
+            if let Some(from) = &entry.from {
+                self.result(color.dim(&format!("from {}", from.display())));
+            }
+            self.result(entry.line(index, &columns, color));
         }
     }
 
@@ -373,6 +377,209 @@ impl Shell {
 
     fn is_quiet(&self) -> bool {
         self.verbosity == Verbosity::Quiet
+    }
+}
+
+/// The line between two groups of a list.
+pub const DIVIDER: &str = "--------------------------------------------------------";
+
+// A column that cannot show an ellipsis in brackets is left out altogether.
+const LEAST: usize = 5;
+
+/// The rows of a list, for `Shell::result_list`.
+#[derive(Debug, Default)]
+pub struct ResultList {
+    entries: Vec<Entry>,
+    // Where the rows that follow come from, and that they are a group.
+    group: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    state: &'static str,
+    reference: String,
+    details: Vec<String>,
+    style: StatusStyle,
+    // The row starts a group of rows that come from another file.
+    group: bool,
+    from: Option<PathBuf>,
+}
+
+/// A column of a list: how wide its cells are and the spaces before them.
+#[derive(Debug, Clone, Copy)]
+struct Column {
+    width: usize,
+    gap: usize,
+}
+
+impl ResultList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The rows that follow come from another file: under a divider and
+    /// `from` it.
+    pub fn group(&mut self, from: PathBuf) {
+        self.group = Some(from);
+    }
+
+    /// A row: the state in brackets, colored by `style`; the reference in
+    /// angle brackets; then the details, each a column of its own.
+    pub fn entry(
+        &mut self,
+        state: &'static str,
+        reference: &str,
+        style: StatusStyle,
+        details: &[&str],
+    ) {
+        let from = self.group.take();
+        self.entries.push(Entry {
+            state,
+            reference: reference.to_string(),
+            details: details.iter().map(|detail| detail.to_string()).collect(),
+            style,
+            group: from.is_some(),
+            from,
+        });
+    }
+
+    /// Every column as wide as its widest cell.
+    fn columns(&self) -> Vec<Column> {
+        let rows = &self.entries;
+        let widest =
+            |cell: fn(&Entry) -> &str| rows.iter().map(|row| cell(row).width()).max().unwrap_or(0);
+        // The index in two digits at least, with the indent of every row before it.
+        let digits = rows.len().saturating_sub(1).to_string().len().max(2);
+        let mut columns = vec![
+            Column {
+                width: digits + 2,
+                gap: 2,
+            },
+            Column {
+                width: widest(|row| row.state) + 2,
+                gap: 1,
+            },
+            Column {
+                width: widest(|row| &row.reference) + 2,
+                gap: 1,
+            },
+        ];
+        let details = rows.iter().map(|row| row.details.len()).max().unwrap_or(0);
+        for position in 0..details {
+            columns.push(Column {
+                width: rows
+                    .iter()
+                    .filter_map(|row| row.details.get(position))
+                    .map(|detail| detail.width())
+                    .max()
+                    .unwrap_or(0),
+                gap: if position == 0 { 1 } else { 2 },
+            });
+        }
+        columns
+    }
+}
+
+/// What a cell of a row says, the brackets around it if any, and its style.
+struct Cell<'a> {
+    text: &'a str,
+    brackets: Option<(&'static str, &'static str)>,
+    style: Option<StatusStyle>,
+}
+
+impl Entry {
+    /// The row as text, every cell cut or padded to its column.
+    fn line(&self, index: usize, columns: &[Column], color: &ColorText) -> String {
+        let index = format!("{index:0width$}", width = columns[0].width - 2);
+        let fixed = [
+            Cell {
+                text: &index,
+                brackets: Some(("[", "]")),
+                style: None,
+            },
+            Cell {
+                text: self.state,
+                brackets: Some(("[", "]")),
+                style: Some(self.style),
+            },
+            Cell {
+                text: &self.reference,
+                brackets: Some(("<", ">")),
+                style: None,
+            },
+        ];
+        let details = self.details.iter().map(|detail| Cell {
+            text: detail,
+            brackets: None,
+            style: None,
+        });
+        let mut line = String::new();
+        for (column, cell) in columns.iter().zip(fixed.into_iter().chain(details)) {
+            if column.width == 0 {
+                continue;
+            }
+            line.push_str(&" ".repeat(column.gap));
+            // The room the text has: what its brackets take is not its.
+            let brackets = 2 * usize::from(cell.brackets.is_some());
+            let text = fit_message(cell.text, column.width - brackets);
+            // A styled cell is padded by the width of its text: the color
+            // codes take no room on the terminal.
+            let padding = " ".repeat(column.width - brackets - text.width());
+            let text = match cell.style {
+                Some(style) => styled(color, &text, style),
+                None => text,
+            };
+            match cell.brackets {
+                Some((open, close)) => {
+                    line.push_str(open);
+                    line.push_str(&text);
+                    line.push_str(close);
+                }
+                None => line.push_str(&text),
+            }
+            line.push_str(&padding);
+        }
+        line.trim_end().to_string()
+    }
+}
+
+/// The columns within the `width` columns of a terminal, from the right: a
+/// column is cut short, and left out, only once every column after it is gone.
+fn fitted(mut columns: Vec<Column>, width: Option<usize>) -> Vec<Column> {
+    let Some(width) = width else {
+        return columns;
+    };
+    let taken = |column: &Column| (column.width > 0).then_some(column.width + column.gap);
+    if columns.iter().filter_map(taken).sum::<usize>() <= width {
+        return columns;
+    }
+    // What the columns before each one take; a column left out takes nothing.
+    let mut before = 0;
+    let mut left = Vec::with_capacity(columns.len());
+    for column in &columns {
+        left.push(before);
+        before += taken(column).unwrap_or(0);
+    }
+    // The index stays, whatever the terminal is like.
+    for (position, column) in columns.iter_mut().enumerate().skip(1).rev() {
+        let shown = width
+            .saturating_sub(left[position])
+            .saturating_sub(column.gap);
+        if column.width <= shown {
+            break;
+        }
+        column.width = if shown >= LEAST { shown } else { 0 };
+    }
+    columns
+}
+
+/// Text in the color of a style.
+fn styled(color: &ColorText, text: &str, style: StatusStyle) -> String {
+    match style {
+        StatusStyle::Success => color.green_bold(text),
+        StatusStyle::Warning => color.yellow_bold(text),
+        StatusStyle::Error => color.red_bold(text),
+        StatusStyle::Muted => color.dim(text),
     }
 }
 

@@ -35,29 +35,29 @@ mkdir -p "$work/robot/src" "$work/nested/sim"
 cat >"$work/rbm.toml" <<'EOF'
 submodules = ["robot", "nested/sim"]
 
-[[service]]
+[[services]]
 name = "base"
 command = "ros2 launch robot_bringup base.launch.py"
 description = "What every robot needs first"
 EOF
 cat >"$work/robot/rbm.toml" <<'EOF'
-[[service]]
+[[services]]
 name = "ros2-demo-talker"
 command = "ros2 launch demo_nodes_cpp talker.launch.xml"
 description = "ROS 2 demo talker"
 
-[[service]]
+[[services]]
 name = "ros2-demo-listener"
 command = "ros2 launch demo_nodes_cpp listener.launch.xml"
 description = "ROS 2 demo listener"
 
-[[service]]
+[[services]]
 name = "ros2-soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.xml"
 description = "SOEM bringup"
 EOF
 cat >"$work/nested/sim/rbm.toml" <<'EOF'
-[[service]]
+[[services]]
 name = "sim-world"
 command = "ros2 launch sim_bringup world.launch.xml"
 EOF
@@ -72,6 +72,10 @@ press() {
     cd "$directory"
     # systemd need not run here: a stand-in for systemctl answers every query
     # with nothing, so each service is reported as missing, by name.
+    # Ubuntu's /etc/zsh/zshrc runs compinit of its own, before ~/.zshrc, and
+    # stops with a question where zsh's directories look insecure, as on a CI
+    # image: the ~/.zshrc of the home is what is checked.
+    [[ "$shell" != zsh ]] || export skip_global_compinit=1
     env -u ZDOTDIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u BASH_ENV \
       HOME="$HOME" PATH="$PATH" TERM=xterm RBM_SYSTEMCTL="$true_program" \
       python3 "$HERE/press.py" "$shell" "$keys" || echo "press.py exited with status $?"
@@ -168,6 +172,43 @@ for shell in "${shells[@]}"; do
       fail "$shell: 'rbm status $listing' did not show '$item' (got:$output)"
   done
   echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm status $listing' offers ${offered[*]}"
+
+  # The values of an option that takes one, where more options used to be
+  # offered. The line is never run: `rbm set` writes the startup files.
+  output="$(press "$shell" "rbm set --rmw $listing" "$work" | tr '\n' ' ')"
+  for item in cyclonedds fastrtps; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm set --rmw $listing' did not show '$item' (got:$output)"
+  done
+  [[ "$output" != *--localhost-only* ]] ||
+    fail "$shell: 'rbm set --rmw $listing' offered an option (got:$output)"
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set --rmw $listing' offers what --rmw takes, and no option"
+
+  # What a workspace registers, by the command that shows it; and what
+  # `remove` takes, with its dry run, which changes nothing.
+  shows "$shell" 'rbm submodule stat<tab>' "$work" 'robot (' 'nested/sim (sim-world)'
+  shows "$shell" 'rbm submodule remove --dr<tab> ro<tab>' "$work" 'Planned unregister robot from'
+
+  # The subcommands of `rbm submodule`, and for `add` the directories below the
+  # workspace. The lines are never run.
+  output="$(press "$shell" "rbm submodule $listing" "$work" | tr '\n' ' ')"
+  for item in status add remove; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm submodule $listing' did not show '$item' (got:$output)"
+  done
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm submodule $listing' offers status, add and remove"
+  output="$(press "$shell" "rbm submodule add $listing" "$work" | tr '\n' ' ')"
+  for item in robot/src nested/sim; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm submodule add $listing' did not show '$item' (got:$output)"
+  done
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm submodule add $listing' offers the directories below"
+
+  # A value joined to its option by `=`, which bash hands over in pieces.
+  shows "$shell" 'rbm --color=nev<tab>help' "$work" 'Boot Manager for ROS projects'
+
+  # A subcommand of a subcommand, by its beginning; run without one of its own.
+  shows "$shell" 'rbm set co<tab>' "$work" 'rbm set completion' 'Usage: rbm set completion'
 done
 
 echo "ALL COMPLETION CHECKS PASSED${LABEL:+ for $LABEL}"

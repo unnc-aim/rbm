@@ -11,6 +11,15 @@ use super::unit_file_name;
 /// The comment that goes with a `submodules` list rbm writes itself.
 const SUBMODULES_NOTE: &str = "# Directories below this one that have an rbm.toml of their own, at any depth;\n# commands here cover them too.\n";
 
+/// The same comment as `rbm init` writes it, above the commented example.
+const TEMPLATE_NOTE: &str = "# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n";
+
+/// What tells that the comment above a `submodules` list is rbm's own.
+const OWN_NOTES: [&str; 2] = [SUBMODULES_NOTE, TEMPLATE_NOTE];
+
+/// The commented example a fresh file has where the list goes.
+const EXAMPLE_LINE: &str = "# submodules = [\"perception\", \"src/driver_ws\"]\n";
+
 /// Add `submodule` to the `submodules` of the file at `path`, creating the
 /// list when there is none. Whether anything was written.
 pub fn register_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
@@ -75,6 +84,116 @@ pub fn register_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Take `submodule` out of the `submodules` of the file at `path`. With the
+/// last one goes the list itself: where rbm's own comment stands above it, the
+/// commented example of a fresh file comes back in its place, and a list
+/// written by hand is simply gone. Whether anything was written.
+pub fn unregister_submodule(path: &Path, submodule: &str) -> io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    // The document as parsed keeps where everything is written, which the
+    // editable one lets go of.
+    let parsed: toml_edit::Document<&str> = toml_edit::Document::parse(text.as_str())
+        .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
+    let Some(item) = parsed.get("submodules") else {
+        return Ok(false);
+    };
+    let Item::Value(Value::Array(list)) = item else {
+        return Err(invalid(
+            path,
+            "`submodules` is not a list, so nothing can be removed from it",
+        ));
+    };
+    let Some(index) = list
+        .iter()
+        .position(|entry| entry.as_str() == Some(submodule))
+    else {
+        return Ok(false);
+    };
+    let Some((start, end)) = cut(&text, &parsed, list, index) else {
+        return Err(invalid(path, "`submodules` could not be found in the file"));
+    };
+    let mut written = String::with_capacity(text.len());
+    // With the last one goes the whole list: where rbm's own comment stands
+    // above it, the commented example comes back in its place.
+    let example = (list.len() == 1)
+        .then(|| {
+            OWN_NOTES
+                .iter()
+                .find(|note| text[..start].ends_with(*note))
+                .map(|_| EXAMPLE_LINE)
+        })
+        .flatten();
+    // Where nothing stands in for the list and a blank line follows it, one is
+    // left where its line was, not two, and none above what comes first in the
+    // file.
+    let whole = example.is_none() && list.len() == 1 && text[end..].starts_with('\n');
+    let start = if whole && text[..start].ends_with("\n\n") {
+        start - 1
+    } else {
+        start
+    };
+    let end = if whole && start == 0 { end + 1 } else { end };
+    written.push_str(&text[..start]);
+    if let Some(example) = example {
+        written.push_str(example);
+    }
+    written.push_str(&text[end..]);
+    written
+        .parse::<DocumentMut>()
+        .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
+    std::fs::write(path, written)?;
+    Ok(true)
+}
+
+/// What to cut out of `text` to take entry `index` out of `list`.
+fn cut(
+    text: &str,
+    parsed: &toml_edit::Document<&str>,
+    list: &toml_edit::Array,
+    index: usize,
+) -> Option<(usize, usize)> {
+    let value = list.get(index)?.span()?;
+    if list.len() == 1 {
+        // The whole list goes with it, from the line its key is on to the end
+        // of the line its last bracket is on.
+        let key = parsed.as_table().get_key_value("submodules")?.0;
+        return Some((
+            line_start(text, key.span()?.start),
+            line_end(text, list.span()?.end),
+        ));
+    }
+    match list.get(index + 1) {
+        // One with others after it: up to where the next one starts, which
+        // takes its comma, and any comment after it, along.
+        Some(next) => Some((value.start, next.span()?.start)),
+        // The last of several: back to the comma before it, or, when a comment
+        // stands above it, to the end of the line before, where that comment
+        // is; a comma of its own goes with it.
+        None => {
+            let previous = list.get(index - 1)?.span()?.end;
+            let between = &text[previous..value.start];
+            let start = if between.contains('#') {
+                line_start(text, value.start) - 1
+            } else {
+                previous + between.find(',')?
+            };
+            let end = value.end + usize::from(text[value.end..].starts_with(','));
+            Some((start, end))
+        }
+    }
+}
+
+/// Where the line that `offset` is on starts, and where it ends, its newline included.
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |newline| newline + 1)
+}
+
+fn line_end(text: &str, offset: usize) -> usize {
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |newline| offset + newline + 1)
+}
+
 /// The commented `submodules` line among the comments that open the file,
 /// when it is still there: where the line starts and ends.
 fn example(text: &str) -> Option<(usize, usize)> {
@@ -131,6 +250,9 @@ pub struct Entry {
     pub name: String,
     pub command: String,
     pub description: Option<String>,
+    /// Source scripts of the service's own, absolute. `None` leaves it to
+    /// `[default]`, and to whatever the file already says of it.
+    pub source_scripts: Option<Vec<String>>,
 }
 
 /// Add services to the file at `path`, or bring the ones already there up to
@@ -142,14 +264,14 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
         .parse()
         .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))?;
     let services = match document
-        .entry("service")
+        .entry("services")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
     {
         Item::ArrayOfTables(services) => services,
         _ => {
             return Err(invalid(
                 path,
-                "`service` is not a list, so no service can be added to it",
+                "`services` is not a list, so no service can be added to it",
             ));
         }
     };
@@ -162,13 +284,18 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
         });
         match existing {
             Some(table) if *replace => {
-                set(table, "name", &entry.name);
-                set(table, "command", &entry.command);
+                set(table, "name", toml_edit::value(&entry.name));
+                set(table, "command", toml_edit::value(&entry.command));
                 match &entry.description {
-                    Some(description) => set(table, "description", description),
+                    Some(description) => set(table, "description", toml_edit::value(description)),
                     None => {
                         table.remove("description");
                     }
+                }
+                // No source scripts of its own is not a decision when there are
+                // none: those the file has stay.
+                if let Some(scripts) = &entry.source_scripts {
+                    set(table, "source_scripts", list(scripts));
                 }
             }
             Some(_) => {}
@@ -181,6 +308,9 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
                 if let Some(description) = &entry.description {
                     table.insert("description", toml_edit::value(description));
                 }
+                if let Some(scripts) = &entry.source_scripts {
+                    table.insert("source_scripts", list(scripts));
+                }
                 services.push(table);
             }
         }
@@ -189,10 +319,14 @@ pub fn write_services(path: &Path, entries: &[(Entry, bool)]) -> io::Result<()> 
     Ok(())
 }
 
+/// A list of strings as a value of the file.
+fn list(values: &[String]) -> Item {
+    Item::Value(Value::Array(values.iter().map(String::as_str).collect()))
+}
+
 /// Give a key of a table a new value, keeping the comment at the end of its
 /// line.
-fn set(table: &mut Table, key: &str, value: &str) {
-    let fresh = toml_edit::value(value);
+fn set(table: &mut Table, key: &str, fresh: Item) {
     match table.get_mut(key) {
         Some(item) => {
             let decor = item.as_value().map(|old| old.decor().clone());
@@ -215,12 +349,14 @@ fn same_unit(first: &str, second: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use tempfile::TempDir;
 
     use super::*;
     use crate::cli::ros::config::Workspace;
 
-    const FILE: &str = "# The robot\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
+    const FILE: &str = "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n";
 
     #[test]
     fn registering_keeps_the_comments_and_the_layout() {
@@ -232,7 +368,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             format!(
-                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
+                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"perception\"]\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\" # as first written\ndescription = \"Brings it up\"\nstart = \"manual\"\n"
             ),
             text
         );
@@ -248,7 +384,7 @@ mod tests {
     }
 
     /// The file `rbm init` writes, around its settings.
-    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n# submodules = [\"perception\", \"src/driver_ws\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n";
+    const INIT: &str = "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\n# submodules = [\"perception\", \"src/driver_ws\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n";
 
     #[test]
     fn the_commented_example_of_a_fresh_file_is_filled_in_where_it_is() {
@@ -258,7 +394,7 @@ mod tests {
 
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
-            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
+            "# Services of this workspace as systemd units.\n#\n# Directories below this one that have an rbm.toml of their own, at any depth:\n# the commands run here cover them too.\nsubmodules = [\"driver\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n",
             std::fs::read_to_string(&path).unwrap()
         );
         // The next one joins the list that is there now.
@@ -278,35 +414,35 @@ mod tests {
         // The comment above the table stays with the table.
         std::fs::write(
             &path,
-            "# The robot\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\n\n# How the services run.\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
             format!(
-                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n# How the services run.\n[runtime]\nuser = \"ros\"\n"
+                "# The robot\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n# How the services run.\n[default]\nuser = \"ros\"\n"
             ),
             std::fs::read_to_string(&path).unwrap()
         );
 
         // Nothing but a table: a blank line opens the file.
-        std::fs::write(&path, "[runtime]\nuser = \"ros\"\n").unwrap();
+        std::fs::write(&path, "[default]\nuser = \"ros\"\n").unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
-            format!("{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[runtime]\nuser = \"ros\"\n"),
+            format!("{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[default]\nuser = \"ros\"\n"),
             std::fs::read_to_string(&path).unwrap()
         );
 
         // A plain key comes first: the list follows it, after a blank line.
         std::fs::write(
             &path,
-            "# The robot\nname = \"robot\"\n\n[runtime]\nuser = \"ros\"\n",
+            "# The robot\nname = \"robot\"\n\n[default]\nuser = \"ros\"\n",
         )
         .unwrap();
         assert!(register_submodule(&path, "driver").unwrap());
         assert_eq!(
             format!(
-                "# The robot\nname = \"robot\"\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[runtime]\nuser = \"ros\"\n"
+                "# The robot\nname = \"robot\"\n\n{SUBMODULES_NOTE}submodules = [\"driver\"]\n\n[default]\nuser = \"ros\"\n"
             ),
             std::fs::read_to_string(&path).unwrap()
         );
@@ -314,6 +450,128 @@ mod tests {
         // What is not a list is left alone, and said so.
         std::fs::write(&path, "submodules = 1\n").unwrap();
         assert!(register_submodule(&path, "driver").is_err());
+        assert_eq!("submodules = 1\n", std::fs::read_to_string(&path).unwrap());
+    }
+
+    #[test]
+    fn unregistering_keeps_the_others_as_they_were_written() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"src/driver_ws\",\n    \"planning\",\n]\n\n[default]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+
+        // One in the middle: its line goes whole, and the comment on the line
+        // before stays.
+        assert!(unregister_submodule(&path, "src/driver_ws").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n    \"planning\",\n]\n\n[default]\nuser = \"ros\"\n",
+            text()
+        );
+
+        // The last of several: back to the comma before it, and its own with it.
+        assert!(unregister_submodule(&path, "planning").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\", # seen\n]\n\n[default]\nuser = \"ros\"\n",
+            text()
+        );
+
+        // A comment above the last one is on the line of the one before: it
+        // stays, and the comma with it.
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n    \"driver\", # seen\n    \"planning\"\n]\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "planning").unwrap());
+        assert_eq!(
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n    \"driver\", # seen\n]\n",
+            text()
+        );
+
+        // Written on one line: the first, then the last.
+        std::fs::write(&path, "submodules = [\"a\", \"b\", \"c\"] # mine\n").unwrap();
+        assert!(unregister_submodule(&path, "a").unwrap());
+        assert_eq!("submodules = [\"b\", \"c\"] # mine\n", text());
+        assert!(unregister_submodule(&path, "c").unwrap());
+        assert_eq!("submodules = [\"b\"] # mine\n", text());
+
+        // One that is not there changes nothing, nor does a file with no list.
+        assert!(!unregister_submodule(&path, "a").unwrap());
+        std::fs::write(&path, "# nothing\n").unwrap();
+        assert!(!unregister_submodule(&path, "perception").unwrap());
+        assert_eq!("# nothing\n", text());
+    }
+
+    #[test]
+    fn the_last_one_leaves_the_example_under_the_comment_of_init() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+
+        // The file `rbm init` wrote, back as it was once the one registered
+        // in it is taken out.
+        std::fs::write(&path, INIT).unwrap();
+        register_submodule(&path, "driver").unwrap();
+        assert!(unregister_submodule(&path, "driver").unwrap());
+        assert_eq!(INIT, std::fs::read_to_string(&path).unwrap());
+
+        // The list rbm writes into a file that had no example: the example is
+        // put where the list was, under the comment that came with it.
+        std::fs::write(&path, "# The robot\n\n[default]\nuser = \"ros\"\n").unwrap();
+        register_submodule(&path, "driver").unwrap();
+        unregister_submodule(&path, "driver").unwrap();
+        assert_eq!(
+            format!("# The robot\n\n{SUBMODULES_NOTE}{EXAMPLE_LINE}\n[default]\nuser = \"ros\"\n"),
+            std::fs::read_to_string(&path).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_list_written_by_hand_is_gone_with_its_last_one() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+
+        std::fs::write(
+            &path,
+            "# The robot\n\nsubmodules = [\n    \"perception\",\n]\n\n[default]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "# The robot\n\n[default]\nuser = \"ros\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // A comment of its own above it stays.
+        std::fs::write(
+            &path,
+            "# Below this one.\nsubmodules = [\"perception\"] # mine\nname = \"robot\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "# Below this one.\nname = \"robot\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // The first line of the file: nothing is left above what follows.
+        std::fs::write(
+            &path,
+            "submodules = [\"perception\"]\n\n[default]\nuser = \"ros\"\n",
+        )
+        .unwrap();
+        assert!(unregister_submodule(&path, "perception").unwrap());
+        assert_eq!(
+            "[default]\nuser = \"ros\"\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+
+        // What is not a list is left alone, and said so.
+        std::fs::write(&path, "submodules = 1\n").unwrap();
+        assert!(unregister_submodule(&path, "perception").is_err());
         assert_eq!("submodules = 1\n", std::fs::read_to_string(&path).unwrap());
     }
 
@@ -326,6 +584,7 @@ mod tests {
             name: "vision".to_string(),
             command: "ros2 launch perception vision.launch.py name:=\"a b\"".to_string(),
             description: Some("Sees".to_string()),
+            source_scripts: None,
         };
 
         write_services(&path, &[(entry, false)]).unwrap();
@@ -333,12 +592,62 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             format!(
-                "{FILE}\n[[service]]\nname = \"vision\"\ncommand = 'ros2 launch perception vision.launch.py name:=\"a b\"'\ndescription = \"Sees\"\n"
+                "{FILE}\n[[services]]\nname = \"vision\"\ncommand = 'ros2 launch perception vision.launch.py name:=\"a b\"'\ndescription = \"Sees\"\n"
             ),
             text
         );
         let workspace = Workspace::open(&path).unwrap();
         assert_eq!(2, workspace.services().len());
+    }
+
+    #[test]
+    fn source_scripts_of_the_service_s_own_are_written_after_its_description() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let entry = Entry {
+            name: "bridge".to_string(),
+            command: "ros2 launch foxglove_bridge foxglove_bridge_launch.xml".to_string(),
+            description: Some("Bridge".to_string()),
+            source_scripts: Some(vec!["/opt/ros/jazzy/setup.bash".to_string()]),
+        };
+
+        write_services(&path, &[(entry.clone(), false)]).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.ends_with(concat!(
+                "[[services]]\n",
+                "name = \"bridge\"\n",
+                "command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n",
+                "description = \"Bridge\"\n",
+                "source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n",
+            )),
+            "{written}"
+        );
+        let workspace = Workspace::open(&path).unwrap();
+        assert_eq!(
+            vec![PathBuf::from("/opt/ros/jazzy/setup.bash")],
+            workspace.units()[1].source_scripts
+        );
+
+        // Written again without one, the source scripts the file has stay; with
+        // another, that one takes its place.
+        let bare = Entry {
+            source_scripts: None,
+            ..entry.clone()
+        };
+        write_services(&path, &[(bare, true)]).unwrap();
+        assert_eq!(written, std::fs::read_to_string(&path).unwrap());
+        let other = Entry {
+            source_scripts: Some(vec!["/opt/ros/humble/setup.bash".to_string()]),
+            ..entry
+        };
+        write_services(&path, &[(other, true)]).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("source_scripts = [\"/opt/ros/humble/setup.bash\"]\n")
+        );
     }
 
     #[test]
@@ -350,6 +659,7 @@ mod tests {
             name: "bringup.service".to_string(),
             command: "ros2 launch bringup bringup.launch.py".to_string(),
             description: None,
+            source_scripts: None,
         };
 
         // Declined: the file is left as it is.
@@ -359,8 +669,49 @@ mod tests {
         write_services(&path, &[(entry, true)]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            "# The robot\n\n[runtime]\nuser = \"ros\" # the robot's account\n\n[[service]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
+            "# The robot\n\n[default]\nuser = \"ros\" # the robot's account\n\n[[services]]\nname = \"bringup.service\"\ncommand = \"ros2 launch bringup bringup.launch.py\" # as first written\nstart = \"manual\"\n",
             text
         );
+    }
+
+    #[test]
+    fn a_table_over_several_lines_stays_as_written() {
+        // As TOML 1.1 allows: rbm reads it, and writes around it.
+        const FILE: &str = "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\n\n[[services]]\nname = \"bringup\"\ncommand = \"old command\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = -5,\n}\n";
+        const CHANGED: &str = "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\n\n[[services]]\nname = \"bringup\"\ncommand = \"new command\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = -5,\n}\n";
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let entry = |name: &str| Entry {
+            name: name.to_string(),
+            command: "new command".to_string(),
+            description: None,
+            source_scripts: None,
+        };
+
+        write_services(&path, &[(entry("bringup"), true), (entry("vision"), false)]).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            format!("{CHANGED}\n[[services]]\nname = \"vision\"\ncommand = \"new command\"\n"),
+            written
+        );
+        let unit = Workspace::open(&path).unwrap().units().remove(0);
+        assert_eq!(
+            vec![
+                ("CPUAffinity".to_string(), "1 2".to_string()),
+                ("Nice".to_string(), "-5".to_string()),
+            ],
+            unit.options
+        );
+
+        assert!(register_submodule(&path, "driver").unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("submodules = [\"driver\"]\n\n[default]\nenvironment = {\n"),
+            "{text}"
+        );
+        assert!(unregister_submodule(&path, "driver").unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(&written), "{text}");
     }
 }

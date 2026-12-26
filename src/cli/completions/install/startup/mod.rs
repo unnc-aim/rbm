@@ -20,7 +20,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use uzers::os::unix::UserExt;
@@ -123,11 +123,6 @@ fn login_shell(recorded: Option<PathBuf>) -> PathBuf {
                 .filter(is_absolute)
         })
         .unwrap_or_else(|| PathBuf::from("/bin/bash"))
-}
-
-/// Whether the process runs as root and may write the system directories.
-pub fn is_root() -> bool {
-    uzers::get_effective_uid() == 0
 }
 
 /// Shell code that rbm keeps in a startup file.
@@ -398,6 +393,16 @@ pub fn write_text(path: &Path, content: &str, owner: Option<Owner>) -> io::Resul
         std::os::unix::fs::chown(path, Some(owner.uid), Some(owner.gid))?;
     }
     Ok(())
+}
+
+/// Whether `path` holds `content` already, and is `owner`'s where one is
+/// given: as [`write_text`] would leave it, so that there is nothing to write.
+pub fn holds(path: &Path, content: &str, owner: Option<Owner>) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    read(path).is_ok_and(|text| text == content)
+        && owner.is_none_or(|owner| metadata.uid() == owner.uid && metadata.gid() == owner.gid)
 }
 
 fn create_directories(directory: &Path, owner: Option<Owner>) -> io::Result<()> {

@@ -10,25 +10,21 @@ submodules = ["perception"]
 [systemd]
 unit_dir = "/etc/systemd/system"
 
-[runtime]
+[default]
 user = "ros"
 home = "/home/ros"
-setup = ["/opt/ros/jazzy/setup.bash"]
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
+environment = { ROS_DOMAIN_ID = 42, RCUTILS_COLORIZED_OUTPUT = "0" }
 
-[environment]
-ROS_DOMAIN_ID = 42
-RCUTILS_COLORIZED_OUTPUT = "0"
-
-[[service]]
+[[services]]
 name = "talker"
 command = "ros2 launch demo_nodes_cpp talker.launch.xml"
 
-[[service]]
+[[services]]
 name = "listener.service"
 command = "ros2 run demo_nodes_cpp listener"
 user = "root"
-dir = "ws"
-setup = ["install/setup.bash"]
+source_scripts = ["install/setup.bash"]
 environment = { ROS_DOMAIN_ID = 7 }
 start = "manual"
 "#;
@@ -52,7 +48,7 @@ fn a_file_reads_with_its_defaults_and_its_services() {
     assert_eq!(Some(PathBuf::from("/home/ros")), units[0].home);
     assert_eq!(
         vec![PathBuf::from("/opt/ros/jazzy/setup.bash")],
-        units[0].setup
+        units[0].source_scripts
     );
     assert_eq!(
         vec![
@@ -67,10 +63,10 @@ fn a_file_reads_with_its_defaults_and_its_services() {
     assert_eq!("listener.service", units[1].unit);
     assert_eq!("listener", units[1].name);
     assert_eq!("root", units[1].user);
-    assert_eq!(root.path().join("ws"), units[1].directory);
+    assert_eq!(root.path(), units[1].directory);
     assert_eq!(
-        vec![root.path().join("ws/install/setup.bash")],
-        units[1].setup
+        vec![root.path().join("install/setup.bash")],
+        units[1].source_scripts
     );
     assert_eq!(
         vec![
@@ -83,15 +79,122 @@ fn a_file_reads_with_its_defaults_and_its_services() {
     assert_eq!(path, units[1].origin);
 }
 
+/// The account a service runs as when nobody names one: whoever runs rbm,
+/// and the user who asked for root when root runs it.
+fn invoking() -> uzers::User {
+    let sudo_user = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|_| uzers::get_effective_uid() == 0);
+    let uid = uzers::get_effective_uid();
+    match sudo_user {
+        Some(name) => uzers::get_user_by_name(&name),
+        None => uzers::get_user_by_uid(uid),
+    }
+    .expect("the user who runs the tests is known")
+}
+
+#[test]
+fn an_account_comes_from_the_service_from_the_default_or_from_whoever_runs_rbm() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\n\n\
+         [[services]]\nname = \"b\"\ncommand = \"b\"\nuser = \"root\"\nhome = \"/elsewhere\"\n\n\
+         [[services]]\nname = \"c\"\ncommand = \"c\"\nuser = \"no-such-user-rbm\"\n\n\
+         [[services]]\nname = \"d\"\ncommand = \"d\"\ngroup = \"staff\"\n",
+    );
+    let units = Workspace::open(&path).unwrap().units();
+
+    // Nothing named: whoever runs rbm, in their primary group, in their home,
+    // with their login shell when the line of a unit can be written for it.
+    let who = invoking();
+    let group = |user: &uzers::User| {
+        uzers::get_group_by_gid(user.primary_group_id())
+            .map(|group| group.name().to_string_lossy().into_owned())
+    };
+    assert_eq!(who.name().to_string_lossy(), units[0].user);
+    assert_eq!(group(&who), units[0].group);
+    assert_eq!(
+        Some(PathBuf::from(who.home_dir())),
+        units[0].home,
+        "the home of the password database, which systemd can read too"
+    );
+    assert_eq!(shell_of(Some(PathBuf::from(who.shell()))), units[0].shell);
+
+    // A named account brings its group and its shell, and the home named.
+    let root_user = uzers::get_user_by_name("root").expect("root is on every machine");
+    assert_eq!("root", units[1].user);
+    assert_eq!(group(&root_user), units[1].group);
+    assert_eq!(Some(PathBuf::from("/elsewhere")), units[1].home);
+    assert_eq!(
+        shell_of(Some(PathBuf::from(root_user.shell()))),
+        units[1].shell
+    );
+
+    // One without a record on this machine brings nothing, and loses nothing.
+    assert_eq!("no-such-user-rbm", units[2].user);
+    assert_eq!(
+        (None, None),
+        (units[2].group.clone(), units[2].home.clone())
+    );
+    assert_eq!(PathBuf::from(BASH), units[2].shell);
+
+    // A group of its own leaves the rest to the account.
+    assert_eq!(who.name().to_string_lossy(), units[3].user);
+    assert_eq!(Some("staff".to_string()), units[3].group);
+    assert_eq!(Some(PathBuf::from(who.home_dir())), units[3].home);
+}
+
+#[test]
+fn a_login_shell_is_taken_when_the_line_of_a_unit_can_be_written_for_it() {
+    // By the name of its file, wherever it is.
+    for (login, expected) in [
+        ("/bin/bash", Dialect::Source),
+        ("/usr/bin/zsh", Dialect::Source),
+        ("/bin/sh", Dialect::Dot),
+        ("/usr/bin/dash", Dialect::Dot),
+        ("/bin/ash", Dialect::Dot),
+        ("/usr/bin/fish", Dialect::Fish),
+    ] {
+        assert_eq!(Some(expected), dialect_of(Path::new(login)), "{login}");
+        assert_eq!(
+            PathBuf::from(login),
+            shell_of(Some(PathBuf::from(login))),
+            "{login}"
+        );
+    }
+
+    // No shell at all, or one of another family: bash stands in.
+    for login in [
+        "/usr/sbin/nologin",
+        "/bin/false",
+        "/bin/sync",
+        "/bin/tcsh",
+        "/bin/csh",
+        "/opt/ros/setup.bash",
+        "",
+    ] {
+        assert_eq!(None, dialect_of(Path::new(login)), "{login}");
+        assert_eq!(
+            PathBuf::from(BASH),
+            shell_of(Some(PathBuf::from(login))),
+            "{login}"
+        );
+    }
+    assert_eq!(PathBuf::from(BASH), shell_of(None));
+}
+
 #[test]
 fn a_broken_file_says_where_it_is_broken() {
-    let text = "[[service]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n";
+    let text = "[[services]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n";
     let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
     assert_eq!(
         "unknown variant `hand`, expected `auto` or `manual`",
         error.message
     );
-    assert_eq!(text.find("hand"), error.offset);
+    assert_eq!(text.find("\"hand\""), error.offset);
+    assert_eq!("\"hand\"".len(), error.length);
 
     // Read through `Workspace::open`, the error points at the line.
     let root = TempDir::new().unwrap();
@@ -101,42 +204,71 @@ fn a_broken_file_says_where_it_is_broken() {
     assert!(
         error
             .message()
-            .ends_with(":4:10: unknown variant `hand`, expected `auto` or `manual`"),
+            .ends_with(":4:9: unknown variant `hand`, expected `auto` or `manual`"),
         "{}",
         error.message()
     );
     assert!(
-        error.detail_text().unwrap().contains("^"),
+        error.detail_text().unwrap().contains("^^^^^^"),
         "{:?}",
         error.detail_text()
     );
 }
 
 #[test]
+fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
+    // A file of the earlier tool, whose first line names the key in a comment.
+    let text = "# Services as systemd units, turned from ros2_services.yaml.\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "unknown field `service`, expected one of `submodules`, `systemd`, `default`, `services`",
+        error.message
+    );
+    assert_eq!(text.rfind("service"), error.offset);
+    assert_eq!("service".len(), error.length);
+
+    // The same for a key of a service, named in the comments above it.
+    let text =
+        "# setup: scripts to source\n[[services]]\nname = \"a\"\ncommand = \"a\"\nsetup = []\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert!(error.message.starts_with("unknown field `setup`"));
+    assert_eq!(text.rfind("setup"), error.offset);
+}
+
+#[test]
+fn a_service_that_lacks_a_field_is_pointed_at_by_its_header() {
+    let text = "# name and command are needed\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[services]]\ncommand = \"b\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!("missing field `name`", error.message);
+    assert_eq!(text.rfind("[[services]]"), error.offset);
+    assert_eq!("[[services]]".len(), error.length);
+}
+
+#[test]
 fn a_file_is_refused_for_what_would_not_work() {
     for (text, expected) in [
         (
-            "[[service]]\nname = \"-x\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"-x\"\ncommand = \"a\"\n",
             "`-x` is not a unit name",
         ),
         (
-            "[[service]]\nname = \"a.timer\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"a.timer\"\ncommand = \"a\"\n",
             "a.timer is not a service unit",
         ),
         (
-            "[[service]]\nname = \"a\"\ncommand = \" \"\n",
+            "[[services]]\nname = \"a\"\ncommand = \" \"\n",
             "a: command must not be empty",
         ),
         (
-            "[[service]]\nname = \"a\"\ncommand = \"a\"\nrequires = [\"b\"]\n",
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nrequires = [\"b\"]\n",
             "a.service requires b, which is not defined",
         ),
         (
-            "[[service]]\nname = \"a\"\ncommand = \"a\"\n[[service]]\nname = \"a.service\"\ncommand = \"b\"\n",
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\n[[services]]\nname = \"a.service\"\ncommand = \"b\"\n",
             "a.service is defined twice",
         ),
         (
-            "[environment]\nnot-a-name = \"1\"\n",
+            "[default]\nenvironment = { not-a-name = \"1\" }\n",
             "not-a-name is not a variable name",
         ),
         (
@@ -144,6 +276,28 @@ fn a_file_is_refused_for_what_would_not_work() {
             "submodule `../other` is not a directory below /ws",
         ),
         ("unknown = 1\n", "unknown field `unknown`"),
+        // The keys of the earlier layout are refused, not read.
+        (
+            "[[service]]\nname = \"a\"\ncommand = \"a\"\n",
+            "unknown field `service`",
+        ),
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nsetup = []\ndir = \".\"\n",
+            "unknown field `setup`",
+        ),
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\ndir = \".\"\n",
+            "unknown field `dir`",
+        ),
+        ("[default]\nsetup = []\n", "unknown field `setup`"),
+        (
+            "[default]\nsource_scripts = [\" \"]\n",
+            "source scripts must not be empty",
+        ),
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nsource_scripts = [\"\"]\n",
+            "a: source scripts must not be empty",
+        ),
     ] {
         let error =
             Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
@@ -180,15 +334,15 @@ fn a_tree_follows_the_registered_submodules_and_notes_what_is_missing() {
     }
     write(
         &root.path().join("robot/rbm.toml"),
-        "submodules = [\"perception\", \"empty\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "submodules = [\"perception\", \"empty\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     );
     write(
         &root.path().join("robot/perception/rbm.toml"),
-        "[[service]]\nname = \"vision\"\ncommand = \"b\"\n",
+        "[[services]]\nname = \"vision\"\ncommand = \"b\"\n",
     );
     write(
         &root.path().join("lab/rbm.toml"),
-        "[[service]]\nname = \"sim\"\ncommand = \"c\"\nsubmodules = [\"../robot\"]\n",
+        "[[services]]\nname = \"sim\"\ncommand = \"c\"\nsubmodules = [\"../robot\"]\n",
     );
 
     let own = Workspace::open(&root.path().join("robot/rbm.toml")).unwrap();
@@ -213,9 +367,9 @@ fn a_service_sets_its_own_restart_and_delay() {
     let path = root.path().join(FILE_NAME);
     write(
         &path,
-        "[runtime]\nrestart = \"always\"\nrestart_sec = 3\n\
-         [[service]]\nname = \"a\"\ncommand = \"a\"\n\
-         [[service]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
+        "[default]\nrestart = \"always\"\nrestart_sec = 3\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n\
+         [[services]]\nname = \"b\"\ncommand = \"b\"\nrestart = \"on-abnormal\"\nrestart_sec = 10\n",
     );
     let units = Workspace::open(&path).unwrap().units();
 
@@ -230,12 +384,140 @@ fn a_service_sets_its_own_restart_and_delay() {
     );
 
     // With neither, systemd gets the defaults.
-    write(&path, "[[service]]\nname = \"a\"\ncommand = \"a\"\n");
+    write(&path, "[[services]]\nname = \"a\"\ncommand = \"a\"\n");
     let units = Workspace::open(&path).unwrap().units();
     assert_eq!(
         ("on-failure", "3"),
         (units[0].restart.as_str(), units[0].restart_sec.as_str())
     );
+}
+
+#[test]
+fn a_service_sets_the_service_section_through_a_table() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\n\
+         options = { CPUAffinity = \"1 2\", Nice = -5, PrivateTmp = true }\n",
+    );
+    let lines = vec![
+        ("CPUAffinity".to_string(), "1 2".to_string()),
+        ("Nice".to_string(), "-5".to_string()),
+        ("PrivateTmp".to_string(), "true".to_string()),
+    ];
+    let units = Workspace::open(&path).unwrap().units();
+    // Each setting a line, in the order written.
+    assert_eq!(lines, units[0].options);
+
+    // As tables of their own, which TOML reads the same: an `environment`
+    // too long for one line, and the settings under the service.
+    write(
+        &path,
+        "[default.environment]\nROS_DOMAIN_ID = 42\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n[services.options]\n\
+         CPUAffinity = \"1 2\"\nNice = -5\nPrivateTmp = true\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(
+        vec![("ROS_DOMAIN_ID".to_string(), "42".to_string())],
+        unit.environment
+    );
+
+    // A key has to be the name of a setting, and a value has to fit on a line.
+    for (options, expected) in [
+        (
+            "CPU-Affinity = \"1\"",
+            "CPU-Affinity is not the name of a setting",
+        ),
+        (
+            "CPUAffinity = \"1\\n2\"",
+            "a: the value of `CPUAffinity` must fit on one line",
+        ),
+    ] {
+        write(
+            &path,
+            &format!("[[services]]\nname = \"a\"\ncommand = \"a\"\noptions = {{ {options} }}\n"),
+        );
+        let error = Workspace::open(&path).unwrap_err();
+        assert!(
+            error.message().ends_with(&format!(": {expected}")),
+            "{}",
+            error.message()
+        );
+    }
+}
+
+#[test]
+fn a_table_reads_over_several_lines_whichever_way_toml_writes_one() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let lines = vec![
+        ("CPUAffinity".to_string(), "1 2".to_string()),
+        ("Nice".to_string(), "-5".to_string()),
+        ("PrivateTmp".to_string(), "true".to_string()),
+    ];
+    let environment = vec![
+        ("ROS_DOMAIN_ID".to_string(), "42".to_string()),
+        (
+            "RMW_IMPLEMENTATION".to_string(),
+            "rmw_cyclonedds_cpp".to_string(),
+        ),
+    ];
+
+    // Dotted keys, one on a line, which an editor that knows TOML 1.0 only
+    // takes as they are: the way `rbm init` writes them.
+    write(
+        &path,
+        "[default]\nenvironment.ROS_DOMAIN_ID = 42\n\
+         environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n\
+         options.CPUAffinity = \"1 2\"\noptions.Nice = -5\noptions.PrivateTmp = true\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(environment, unit.environment);
+
+    // TOML 1.1, which rbm reads too: an inline table or a list over several
+    // lines, with comments inside and a comma after the last entry.
+    write(
+        &path,
+        "[default]\nenvironment = {\n  ROS_DOMAIN_ID = 42,  # tells networks apart\n  \
+         RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\",\n}\nsource_scripts = [\n  \
+         \"/opt/ros/jazzy/setup.bash\",\n  \"install/setup.bash\",  # the workspace\n]\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\noptions = {\n  \
+         CPUAffinity = \"1 2\",\n  Nice = -5,\n  PrivateTmp = true,\n}\n",
+    );
+    let unit = Workspace::open(&path).unwrap().units().remove(0);
+    assert_eq!(lines, unit.options);
+    assert_eq!(environment, unit.environment);
+    assert_eq!(
+        vec![
+            PathBuf::from("/opt/ros/jazzy/setup.bash"),
+            root.path().join("install/setup.bash"),
+        ],
+        unit.source_scripts
+    );
+
+    // What is wrong inside one is pointed at: the value of `Nice`.
+    let text = "[[services]]\nname = \"a\"\ncommand = \"a\"\noptions = {\n  CPUAffinity = \"1 2\",\n  Nice = [1, 2],\n}\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "invalid type: sequence, expected a string, an integer or a boolean",
+        error.message
+    );
+    assert_eq!(text.rfind("[1, 2]"), error.offset);
+    assert_eq!("[1, 2]".len(), error.length);
+
+    // The two ways of writing a table are not mixed in one.
+    let text = "[default]\nenvironment = { ROS_DOMAIN_ID = 42 }\nenvironment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"\n";
+    let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+    assert_eq!(
+        "cannot extend value of type inline table with a dotted key",
+        error.message
+    );
+    assert_eq!(text.rfind("environment"), error.offset);
 }
 
 #[test]
@@ -253,21 +535,21 @@ fn a_submodule_sits_at_any_depth_and_brings_its_own() {
     // Two levels down, one written with a leading `./`, and one missing.
     write(
         &root.path().join("robot/rbm.toml"),
-        "submodules = [\"src/driver_ws\", \"./perception\", \"src/empty\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "submodules = [\"src/driver_ws\", \"./perception\", \"src/empty\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     );
     write(
         &root.path().join("robot/src/driver_ws/rbm.toml"),
-        "submodules = [\"src/vendored/bridge\"]\n[[service]]\nname = \"driver\"\ncommand = \"b\"\n",
+        "submodules = [\"src/vendored/bridge\"]\n[[services]]\nname = \"driver\"\ncommand = \"b\"\n",
     );
     write(
         &root
             .path()
             .join("robot/src/driver_ws/src/vendored/bridge/rbm.toml"),
-        "[[service]]\nname = \"bridge\"\ncommand = \"c\"\n",
+        "[[services]]\nname = \"bridge\"\ncommand = \"c\"\n",
     );
     write(
         &root.path().join("robot/perception/rbm.toml"),
-        "[[service]]\nname = \"vision\"\ncommand = \"d\"\n",
+        "[[services]]\nname = \"vision\"\ncommand = \"d\"\n",
     );
 
     let own = Workspace::open(&root.path().join("robot/rbm.toml")).unwrap();
@@ -343,7 +625,7 @@ fn a_workspace_is_taken_once_whatever_way_it_is_registered() {
     );
     write(
         &root.path().join("a/b/rbm.toml"),
-        "[[service]]\nname = \"x\"\ncommand = \"x\"\n",
+        "[[services]]\nname = \"x\"\ncommand = \"x\"\n",
     );
     // A symlink back to the top: following it would never end.
     std::os::unix::fs::symlink(root.path().join("a"), root.path().join("a/again")).unwrap();
@@ -368,15 +650,15 @@ fn the_family_adds_what_the_files_above_register() {
     }
     write(
         &root.path().join("robot/rbm.toml"),
-        "submodules = [\"perception\", \"driver\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "submodules = [\"perception\", \"driver\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     );
     write(
         &root.path().join("robot/perception/rbm.toml"),
-        "[[service]]\nname = \"vision\"\ncommand = \"b\"\n",
+        "[[services]]\nname = \"vision\"\ncommand = \"b\"\n",
     );
     write(
         &root.path().join("robot/driver/rbm.toml"),
-        "[[service]]\nname = \"chassis\"\ncommand = \"c\"\n",
+        "[[services]]\nname = \"chassis\"\ncommand = \"c\"\n",
     );
 
     // At the top: every registered workspace is acted on, none other.
@@ -414,11 +696,11 @@ fn a_service_that_two_of_them_declare_has_to_be_told_apart() {
     std::fs::create_dir_all(root.path().join("robot/perception")).unwrap();
     write(
         &root.path().join("robot/rbm.toml"),
-        "submodules = [\"perception\"]\n[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "submodules = [\"perception\"]\n[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     );
     write(
         &root.path().join("robot/perception/rbm.toml"),
-        "[[service]]\nname = \"bringup\"\ncommand = \"b\"\n",
+        "[[services]]\nname = \"bringup\"\ncommand = \"b\"\n",
     );
 
     let family =
@@ -465,7 +747,7 @@ fn the_config_is_found_from_the_current_directory_upwards() {
     fs::create_dir_all(root.path().join("ws/src/pkg")).unwrap();
     fs::write(
         root.path().join("ws/rbm.toml"),
-        "[[service]]\nname = \"a\"\ncommand = \"a\"\n",
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\n",
     )
     .unwrap();
     let found = Workspace::nearest(&root.path().join("ws/src/pkg")).unwrap();

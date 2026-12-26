@@ -7,11 +7,17 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const ENTER: &[u8] = b"\r";
 pub const DOWN: &[u8] = b"\x1b[B";
 pub const SPACE: &[u8] = b" ";
+pub const UP: &[u8] = b"\x1b[A";
+pub const PAGE_DOWN: &[u8] = b"\x1b[6~";
+pub const END: &[u8] = b"\x1b[F";
+pub const ESC: &[u8] = b"\x1b";
+pub const CTRL_C: &[u8] = b"\x03";
 
 /// Where a program is, when this machine has it at all.
 pub fn which(program: &str) -> Option<PathBuf> {
@@ -22,16 +28,46 @@ pub fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
-/// A `systemctl` that only writes down what it was asked, in `log`.
+/// A `systemctl` that only writes down what it was asked, in `log`. Asked
+/// what it knows of units, it answers what the file `systemctl.states` beside
+/// the log says, as [`states_of`] writes it, and nothing where there is none:
+/// no unit is known then, and every command runs as it would on a machine
+/// that cannot say.
 pub fn fake_systemctl(directory: &Path, log: &Path) {
     let path = directory.join("systemctl");
+    let states = states_file(log);
     std::fs::write(
         &path,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in show) if [ -f '{}' ]; then cat '{}'; fi;; esac\n",
+            log.display(),
+            states.display(),
+            states.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(log, "").unwrap();
+}
+
+/// Where the stand-in for `systemctl` reads what it knows of units from.
+pub fn states_file(log: &Path) -> PathBuf {
+    log.with_extension("states")
+}
+
+/// What `systemctl show` says of units, each as `(unit, active, enabled)`,
+/// where `active` is `active`, `inactive` or `failed`, and `enabled` is
+/// `enabled`, `disabled` or empty for a unit it does not know.
+pub fn states_of(units: &[(&str, &str, &str)]) -> String {
+    units
+        .iter()
+        .map(|(unit, active, enabled)| {
+            let loaded = if enabled.is_empty() { "not-found" } else { "loaded" };
+            format!(
+                "Id={unit}\nDescription={unit}\nLoadState={loaded}\nActiveState={active}\nSubState=dead\nUnitFileState={enabled}\n\n"
+            )
+        })
+        .collect()
 }
 
 /// Run `rbm` in `directory` under a pseudo-terminal, with `variables` in its
@@ -46,8 +82,41 @@ pub fn on_a_terminal(
     wait_for: Option<&str>,
     keys: &[u8],
 ) -> String {
+    plain(&String::from_utf8_lossy(
+        &on_the_terminal(directory, variables, arguments, wait_for, keys, None).bytes,
+    ))
+}
+
+/// What a run on a pseudo-terminal showed, and how it ended.
+pub struct Shown {
+    /// Every byte the terminal received, its escape sequences included.
+    pub bytes: Vec<u8>,
+    /// The exit status of `rbm`; `None` when `script` does not pass it on.
+    pub code: Option<i32>,
+}
+
+/// As [`on_a_terminal`], on a terminal of `size` rows by columns when given,
+/// as `"24 80"`: without one, it is of whatever size the terminal of the test
+/// has, which may be none. Returns what the terminal showed as it came.
+pub fn on_the_terminal(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+    wait_for: Option<&str>,
+    keys: &[u8],
+    size: Option<&str>,
+) -> Shown {
     let program = env!("CARGO_BIN_EXE_rbm");
-    let line = format!("{} {}", program, shell_words(arguments));
+    let line = match size {
+        Some(size) => {
+            let (rows, columns) = size.split_once(' ').expect("rows by columns");
+            format!(
+                "stty rows {rows} cols {columns} && exec {program} {}",
+                shell_words(arguments)
+            )
+        }
+        None => format!("{program} {}", shell_words(arguments)),
+    };
     // util-linux returns the exit status of the command with -e; the BSD
     // script of macOS has no such option.
     let util_linux = Command::new("script")
@@ -63,6 +132,7 @@ pub fn on_a_terminal(
     for (key, value) in variables {
         script.env(key, value);
     }
+    script.env("XDG_CACHE_HOME", cache());
     let mut child = script
         .current_dir(directory)
         .env("TERM", "xterm")
@@ -116,9 +186,28 @@ pub fn on_a_terminal(
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(stdin);
-    let _ = child.wait();
+    let status = child.wait();
     let _ = reader.join();
-    plain(&String::from_utf8_lossy(&shown.lock().unwrap()))
+    Shown {
+        bytes: shown.lock().unwrap().clone(),
+        // util-linux returns the status of the command; the BSD script of
+        // macOS has no such option.
+        code: util_linux
+            .then(|| status.ok())
+            .flatten()
+            .and_then(|status| status.code()),
+    }
+}
+
+/// What `rbm` keeps between runs, in a directory of the tests' own rather
+/// than in the cache of whoever runs them.
+fn cache() -> &'static Path {
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!("rbm-tests-{}.cache", std::process::id()));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    })
 }
 
 /// Words as a shell takes them: only quotes and backslashes need care here.
@@ -163,7 +252,95 @@ pub fn painted(codes: &[&str], text: &str) -> String {
 
 /// `rbm` as a command to run, to add to before it runs.
 pub fn program() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let mut program = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    program.env("XDG_CACHE_HOME", cache());
+    // What the shell of this test may name to be asked a password with: a
+    // command that needs no root must not reach it.
+    program.env_remove("SUDO_ASKPASS");
+    program
+}
+
+/// rbm under a pseudo-terminal that is not its controlling terminal: stdin,
+/// stdout and stderr are a terminal, as a tool that opens one for a command
+/// gives, but there is none for `sudo` to open as `/dev/tty`. Returns what
+/// the terminal showed, without its escape sequences. A process still running
+/// after a minute is stopped, and what it showed is returned.
+pub fn on_a_pty_without_a_terminal(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+) -> String {
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    // SAFETY: openpty writes the two descriptors; the rest are its defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(0, opened, "could not open a pseudo-terminal");
+
+    let mut command = program();
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .env("TERM", "xterm");
+    for (key, value) in variables {
+        command.env(key, value);
+    }
+    // SAFETY: called in the child between fork and exec, where only setsid
+    // and dup2 run, on the descriptors of this function.
+    unsafe {
+        command.pre_exec(move || {
+            // A session of its own, which no terminal controls; what the
+            // process reads and writes stays the pseudo-terminal.
+            libc::setsid();
+            for descriptor in 0..3 {
+                if libc::dup2(slave, descriptor) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    // SAFETY: the descriptor openpty gave, closed once, here.
+    unsafe { libc::close(slave) };
+
+    let (sent, received) = mpsc::channel();
+    // SAFETY: the descriptor openpty gave, closed by the file that takes it.
+    std::thread::spawn(move || {
+        let mut terminal = unsafe { std::fs::File::from_raw_fd(master) };
+        let mut bytes = Vec::new();
+        let _ = terminal.read_to_end(&mut bytes);
+        sent.send(bytes).ok();
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What is still on its way from a process that holds the terminal.
+    let bytes = received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    plain(&String::from_utf8_lossy(&bytes))
 }
 
 /// What a run printed on standard output.
@@ -178,12 +355,46 @@ pub fn stderr(output: &std::process::Output) -> String {
 
 /// Run `rbm` in `directory` with its input closed, as a script would.
 pub fn rbm_run(directory: &Path, arguments: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rbm"))
+    unattended()
         .args(arguments)
         .current_dir(directory)
         .stdin(Stdio::null())
         .output()
         .unwrap()
+}
+
+/// Run `rbm` in `directory` with `input` on standard input, as a script would
+/// answer it: a question comes numbered and takes its answer from there.
+pub fn rbm_answered(directory: &Path, input: &str, arguments: &[&str]) -> std::process::Output {
+    let mut command = unattended();
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// `rbm` in a session of its own, without a terminal to ask on even where
+/// this test has one: otherwise a question would wait for a key.
+fn unattended() -> Command {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = program();
+    // SAFETY: called in the child between fork and exec, where only `setsid`
+    // runs; should that fail, the terminal this test has is kept.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command
 }
 
 /// What `rbm` printed on standard output, with its input closed.

@@ -85,24 +85,37 @@ mod tests {
         std::fs::create_dir_all(&units).unwrap();
         std::fs::write(
             units.join("talker.service"),
-            "# Managed by rbm from /gone/robot/rbm.toml\n[Unit]\nDescription=t\n",
+            "[Unit]\nDescription=t\n\n# Managed by rbm from /gone/robot/rbm.toml\n# rbm checksum: 0000000000000000\n",
+        )
+        .unwrap();
+        // One rbm wrote before the end was written.
+        std::fs::write(
+            units.join("old.service"),
+            "# Managed by rbm from /gone/robot/rbm.toml\n[Unit]\nDescription=o\n",
         )
         .unwrap();
         std::fs::write(units.join("other.service"), "[Unit]\nDescription=o\n").unwrap();
         std::fs::write(units.join("notes.txt"), "not a unit\n").unwrap();
 
         let registry = Registry::read(&[units.clone(), root.path().join("missing")]);
+        let origin = PathBuf::from("/gone/robot/rbm.toml");
         assert_eq!(
-            vec![Managed {
-                unit: "talker.service".to_string(),
-                origin: PathBuf::from("/gone/robot/rbm.toml"),
-            }],
+            vec![
+                Managed {
+                    unit: "old.service".to_string(),
+                    origin: origin.clone(),
+                },
+                Managed {
+                    unit: "talker.service".to_string(),
+                    origin: origin.clone(),
+                },
+            ],
             registry.all()
         );
         assert_eq!(
-            vec!["talker.service".to_string()],
+            vec!["old.service".to_string(), "talker.service".to_string()],
             registry.from(Path::new("/gone/robot/rbm.toml"))
         );
-        assert_eq!(1, registry.orphaned().len());
+        assert_eq!(2, registry.orphaned().len());
     }
 }

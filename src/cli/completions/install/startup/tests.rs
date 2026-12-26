@@ -220,6 +220,29 @@ fn a_startup_file_behind_a_symlink_is_edited_at_its_target() {
 }
 
 #[test]
+fn a_file_is_in_place_only_as_write_text_would_leave_it() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("rbm");
+    assert!(!holds(&path, "script\n", None), "what is not there");
+
+    write_text(&path, "script\n", None).unwrap();
+    assert!(holds(&path, "script\n", None));
+    assert!(
+        !holds(&path, "another\n", None),
+        "another script is to be written"
+    );
+
+    // Written for someone: only theirs is in place.
+    let other = Owner { uid: 1, gid: 1 };
+    assert!(!holds(&path, "script\n", Some(other)));
+    let own = Owner {
+        uid: uzers::get_effective_uid(),
+        gid: uzers::get_effective_gid(),
+    };
+    assert!(holds(&path, "script\n", Some(own)));
+}
+
+#[test]
 fn current_account_resolves_to_a_real_home() {
     let account = current_account().unwrap();
     assert!(account.home.is_absolute(), "{}", account.home.display());

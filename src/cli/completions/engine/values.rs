@@ -6,9 +6,11 @@
 //! is read from the command line being completed, so `--config path` and
 //! `--user` work too.
 //!
-//! Matching is left generous here (prefix, substring, or in-order letters) and
-//! decided in [`super::matching::ranked`]: exact matches come first, and fuzzy
-//! ones only show up when nothing starts with what was typed.
+//! A completer offers everything it has, whatever was typed, and leaves the
+//! matching to [`super::matching::ranked`]: exact matches come first, and
+//! fuzzy ones only show up when nothing starts with what was typed. That is
+//! also how the engine knows a value belongs where nothing fitted, and keeps
+//! the options out of its place.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,88 @@ pub fn config_file_completer() -> ArgValueCompleter {
     }))
 }
 
+/// Directories, for an option that stages files under a root.
+pub fn directory_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(PathCompleter::dir())
+}
+
+/// What is registered below the selected workspace, for `rbm submodule
+/// status` and `remove`; the directories below it, for `add`.
+pub fn submodule_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(complete_submodule)
+}
+
+fn complete_submodule(_: &OsStr) -> Vec<CompletionCandidate> {
+    let words = line();
+    let Some(workspace) = selected(&words) else {
+        return Vec::new();
+    };
+    // `rbm submodule add` takes a directory below the workspace; the others
+    // take what the file registers.
+    let adding = words
+        .windows(2)
+        .any(|pair| pair[0].to_str() == Some("submodule") && pair[1].to_str() == Some("add"));
+    if adding {
+        directories(&workspace)
+    } else {
+        registered(&workspace)
+    }
+}
+
+/// The entries of the workspace's list, each with what stands in it.
+fn registered(workspace: &Workspace) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::submodule;
+    workspace
+        .file
+        .submodules
+        .iter()
+        .map(|entry| {
+            let told = submodule::told(&workspace.directory.join(entry));
+            CompletionCandidate::new(entry.to_string_lossy().into_owned())
+                .help(Some(StyledStr::from(told)))
+        })
+        .collect()
+}
+
+/// The directories below the workspace as typed from here, each with what
+/// stands in it.
+fn directories(workspace: &Workspace) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::submodule;
+    let here = std::env::current_dir().unwrap_or_else(|_| workspace.directory.clone());
+    submodule::below(workspace)
+        .into_iter()
+        .map(|directory| {
+            let told = if directory.join(FILE_NAME).is_file() {
+                submodule::told(&directory)
+            } else {
+                format!("no {FILE_NAME}")
+            };
+            CompletionCandidate::new(
+                relative_from(&here, &directory)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .help(Some(StyledStr::from(told)))
+        })
+        .collect()
+}
+
+/// `target` as a path from `base`, the way it would be typed at `base`.
+fn relative_from(base: &Path, target: &Path) -> PathBuf {
+    let shared = base
+        .components()
+        .zip(target.components())
+        .take_while(|(base, target)| base == target)
+        .count();
+    let mut path: PathBuf = base.components().skip(shared).map(|_| "..").collect();
+    path.extend(target.components().skip(shared));
+    // Here itself, which is a directory too.
+    if path.as_os_str().is_empty() {
+        return PathBuf::from(".");
+    }
+    path
+}
+
 pub fn service_completer() -> ArgValueCompleter {
     ArgValueCompleter::new(complete_services)
 }
@@ -33,7 +117,7 @@ pub fn service_completer() -> ArgValueCompleter {
 /// The services of the family, this workspace's first, each with what tells it
 /// apart: its description or its command, and the file it comes from when that
 /// is another one.
-pub fn complete_services(current: &OsStr) -> Vec<CompletionCandidate> {
+fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     let Some(family) = family() else {
         return Vec::new();
     };
@@ -41,9 +125,6 @@ pub fn complete_services(current: &OsStr) -> Vec<CompletionCandidate> {
     for workspace in family.members() {
         let elsewhere = !family.tree.iter().any(|own| own.key() == workspace.key());
         for unit in workspace.units() {
-            if !might_match(&unit.name, current) {
-                continue;
-            }
             let told = unit
                 .description
                 .clone()
@@ -57,6 +138,170 @@ pub fn complete_services(current: &OsStr) -> Vec<CompletionCandidate> {
         }
     }
     candidates
+}
+
+/// What the word being typed takes when it goes to colcon, after the `--` of
+/// `rbm build`: the options of `colcon build` that rbm knows, each with what it
+/// does; where one takes packages, the packages of the workspace; where one
+/// takes a word, those words. `None` everywhere else on a command line.
+///
+/// clap gets lost there: the services take as many words as are given, so it
+/// never comes to the options of colcon, and keeps asking for services. This
+/// reads the line itself, candidates unfiltered: [`super::matching::ranked`]
+/// does the matching, as for every completer.
+pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
+    use crate::cli::ros::colcon::{options, sources};
+    use options::Takes;
+    let escape = escape(line)?;
+    // The `--` itself being typed is the beginning of an option of rbm, which
+    // clap completes.
+    if escape + 1 == line.len() {
+        return None;
+    }
+    let passed = &line[escape + 1..];
+    let typed = passed.last()?.to_string_lossy().into_owned();
+    // bash breaks `--executor=pa` at the `=`; by now the word is whole again,
+    // and what is offered for it is made whole the same way.
+    let (typed, whole) = match typed.split_once('=') {
+        Some((option, value)) if option.starts_with('-') => {
+            (value.to_string(), Some(format!("{option}=")))
+        }
+        _ => (typed, None),
+    };
+    let takes = match &whole {
+        // An option written with its `=`: what it takes, and nothing for one
+        // that is not among those rbm knows.
+        Some(option) => {
+            options::named(option.trim_end_matches('=')).map_or(Takes::Text, |s| s.takes)
+        }
+        // An option started by hand is completed as one.
+        None if typed.starts_with('-') => return Some(every_option("")),
+        None => pending(&passed[..passed.len() - 1]),
+    };
+    let whole = whole.unwrap_or_default();
+    let values: Vec<String> = match takes {
+        // Nothing is said of what went wrong: a completion offers candidates only.
+        Takes::Packages => selected(line)
+            .map(|workspace| sources::packages(&workspace.directory))
+            .unwrap_or_default(),
+        Takes::OneOf(words) => words.iter().map(|word| word.to_string()).collect(),
+        // Nothing is pending, as after `--symlink-install`: the options again.
+        Takes::Nothing => return Some(every_option(&whole)),
+        Takes::Text => Vec::new(),
+    };
+    Some(
+        values
+            .into_iter()
+            .map(|value| CompletionCandidate::new(format!("{whole}{value}")))
+            .collect(),
+    )
+}
+
+/// The options of `colcon build`, each with what it does, as `whole` and
+/// itself.
+fn every_option(whole: &str) -> Vec<CompletionCandidate> {
+    crate::cli::ros::colcon::options::BUILD
+        .iter()
+        .map(|setting| {
+            CompletionCandidate::new(format!("{whole}{}", setting.name))
+                .help(Some(StyledStr::from(setting.help)))
+        })
+        .collect()
+}
+
+/// What the option before the word being typed takes: the last one given,
+/// while it still takes more.
+fn pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
+    use crate::cli::ros::colcon::options::{self, Takes};
+    let mut taking = Takes::Nothing;
+    for word in before {
+        let word = word.to_string_lossy();
+        // `--executor=parallel` carries its word along: it takes no second one.
+        let (word, carried) = match word.split_once('=') {
+            Some((option, _)) => (option, true),
+            None => (word.as_ref(), false),
+        };
+        match options::named(word) {
+            Some(setting) => {
+                taking = if carried && matches!(setting.takes, Takes::OneOf(_)) {
+                    Takes::Nothing
+                } else {
+                    setting.takes
+                }
+            }
+            // One word is all that `--executor` takes.
+            None if matches!(taking, Takes::OneOf(_)) => taking = Takes::Nothing,
+            None => {}
+        }
+    }
+    taking
+}
+
+/// Where the `--` of a `rbm build` on the line stands: everything after it
+/// goes to colcon.
+fn escape(line: &[OsString]) -> Option<usize> {
+    let mut words = line
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(at, word)| (at + 1, word.to_string_lossy()));
+    // The command is the first word that is neither an option nor the value of
+    // one: `--config`, `--color` and `-c` take a value, `-v` and `--user` none.
+    let takes_value = |word: &str, name: &str| {
+        word.strip_prefix(name)
+            .filter(|rest| rest.is_empty())
+            .is_some()
+    };
+    loop {
+        let (_, word) = words.next()?;
+        if ["--config", "--color", "-c"]
+            .iter()
+            .any(|name| takes_value(&word, name))
+        {
+            words.next();
+            continue;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
+        return (word == "build")
+            .then(|| words.find(|(_, word)| word == "--"))
+            .flatten()
+            .map(|(at, _)| at);
+    }
+}
+
+/// The packages `rbm add` offers: those of the workspace that have something
+/// to run, and with `--external` on the line what its source scripts bring in
+/// from elsewhere, after them. Each with where it is.
+pub fn package_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(complete_packages)
+}
+
+fn complete_packages(_: &OsStr) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::commands::add;
+    let words = line();
+    let Some(workspace) = selected(&words) else {
+        return Vec::new();
+    };
+    let external = words
+        .iter()
+        .any(|word| word == "--external" || word == "-e");
+    // Nothing is said of what went wrong: a completion offers candidates only.
+    let packages = add::found(&workspace, external)
+        .map(|found| found.runnable())
+        .unwrap_or_default();
+    packages
+        .into_iter()
+        .map(|package| {
+            let told = if package.is_under(&workspace.directory) {
+                "this workspace".to_string()
+            } else {
+                format!("from {}", package.prefix().display())
+            };
+            CompletionCandidate::new(package.name).help(Some(StyledStr::from(told)))
+        })
+        .collect()
 }
 
 /// Which file the command line being completed selects.
@@ -97,29 +342,35 @@ pub fn scoping(words: &[OsString]) -> Selection {
     selection
 }
 
-/// The family the command line being completed acts on.
-fn family() -> Option<Family> {
+/// The words of the command line being completed, after `--`.
+fn line() -> Vec<OsString> {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let words = match words.iter().position(|word| word == "--") {
-        Some(position) => &words[position + 1..],
-        None => &words[..0],
-    };
-    let workspace = match scoping(words) {
+    match words.iter().position(|word| word == "--") {
+        Some(position) => words[position + 1..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// The workspace the command line being completed selects.
+fn selected(words: &[OsString]) -> Option<Workspace> {
+    Some(match scoping(words) {
         Selection::Nearest => Workspace::nearest(&std::env::current_dir().ok()?).ok()?,
-        Selection::Config(path) => return Family::alone(Workspace::open(&path).ok()?).into(),
+        Selection::Config(path) => Workspace::open(&path).ok()?,
         Selection::Global => Workspace::open(Path::new(SYSTEM_FILE)).ok()?,
         Selection::User => {
             let account = crate::cli::completions::current_account().ok()?;
             Workspace::open(&account.home.join(FILE_NAME)).ok()?
         }
-    };
-    Family::from(workspace).ok()
+    })
 }
 
-/// Whether `candidate` could be what is being typed: it starts with it,
-/// contains it, or contains its letters in order.
-fn might_match(candidate: &str, current: &OsStr) -> bool {
-    super::matching::score(candidate, &current.to_string_lossy()) != super::matching::Match::None
+/// The family the command line being completed acts on.
+fn family() -> Option<Family> {
+    let words = line();
+    match scoping(&words) {
+        Selection::Config(_) => Family::alone(selected(&words)?).into(),
+        _ => Family::from(selected(&words)?).ok(),
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +409,123 @@ mod tests {
             Selection::User,
             scoping(&words("rbm --global --user start "))
         );
+    }
+
+    #[test]
+    fn a_directory_is_offered_as_it_would_be_typed_from_here() {
+        // Below the workspace, from below it, and from the workspace itself.
+        assert_eq!(
+            PathBuf::from("a/b"),
+            relative_from(Path::new("/w"), Path::new("/w/a/b"))
+        );
+        assert_eq!(
+            PathBuf::from("../a/b"),
+            relative_from(Path::new("/w/c"), Path::new("/w/a/b"))
+        );
+        assert_eq!(
+            PathBuf::from(".."),
+            relative_from(Path::new("/w/c"), Path::new("/w"))
+        );
+        assert_eq!(
+            PathBuf::from("."),
+            relative_from(Path::new("/w/c"), Path::new("/w/c"))
+        );
+    }
+
+    /// What a shell is offered after the `--` of `rbm build` on the line: the
+    /// candidates of [`to_colcon`], ranked by the last word as the engine does.
+    /// An empty last word is the one being typed.
+    fn colcon(line: &str) -> Option<Vec<String>> {
+        let words: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let typed = words.last()?.to_string_lossy().into_owned();
+        let candidates = to_colcon(&words)?;
+        Some(super::super::matching::ranked(
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.get_value().to_string_lossy().into_owned()),
+            &typed,
+        ))
+    }
+
+    #[test]
+    fn after_the_dash_dash_of_build_come_the_options_of_colcon() {
+        // In the order of the help page of colcon, and as options only.
+        let all = colcon("rbm build -- ").unwrap();
+        assert_eq!(45, all.len());
+        assert!(all.iter().all(|word| word.starts_with("--")), "{all:?}");
+        assert_eq!(vec!["--build-base", "--mixin"], vec![&all[0], &all[44]]);
+        // By the beginning typed, after a service, and again after an option
+        // that takes nothing more.
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm build talker -- --sy").unwrap()
+        );
+        assert_eq!(all, colcon("rbm build -- --symlink-install ").unwrap());
+        assert_eq!(all, colcon("rbm build -- --executor sequential ").unwrap());
+        // An option started by hand is completed as one, wherever it stands:
+        // the exact one first, then the others in the order of colcon.
+        let selecting = [
+            "--packages-select",
+            "--packages-select-by-dep",
+            "--packages-select-build-failed",
+            "--packages-select-test-failures",
+            "--packages-select-regex",
+        ];
+        assert_eq!(
+            selecting,
+            colcon("rbm build -- --cmake-args x --packages-select")
+                .unwrap()
+                .as_slice()
+        );
+        // A word that is no option fits nothing there.
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- zzz"));
+
+        // Elsewhere on a command line clap answers.
+        assert_eq!(None, colcon("rbm build --"));
+        assert_eq!(None, colcon("rbm build "));
+        assert_eq!(None, colcon("rbm status -- "));
+        // Whatever stands before the command.
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm -c ws/rbm.toml build --dry-run -- --sy").unwrap()
+        );
+        assert_eq!(
+            vec!["--symlink-install"],
+            colcon("rbm --color=never build -- --sy").unwrap()
+        );
+        assert_eq!(None, colcon("rbm -c build status -- "));
+    }
+
+    #[test]
+    fn an_option_of_colcon_is_followed_by_what_it_takes() {
+        assert_eq!(
+            vec!["parallel", "sequential"],
+            colcon("rbm build -- --executor ").unwrap()
+        );
+        assert_eq!(
+            vec!["sequential"],
+            colcon("rbm build -- --executor seq").unwrap()
+        );
+        // In the form bash hands over, in which the option and its value are
+        // one word again by then.
+        assert_eq!(
+            vec!["--executor=parallel"],
+            colcon("rbm build -- --executor=pa").unwrap()
+        );
+        // Its word given, on its own or with its `=`, an option comes next.
+        let next = colcon("rbm build -- --executor sequential --cmake-c").unwrap();
+        assert_eq!(
+            ["--cmake-clean-cache", "--cmake-clean-first"],
+            next.as_slice()
+        );
+        assert_eq!(
+            next,
+            colcon("rbm build -- --executor=parallel --cmake-c").unwrap()
+        );
+        // An option that takes anything else is left to be typed, as is one
+        // that rbm does not know.
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --build-base out "));
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --cmake-args=x"));
+        assert_eq!(Some(Vec::new()), colcon("rbm build -- --unknown=x"));
     }
 }

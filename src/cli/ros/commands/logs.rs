@@ -6,7 +6,7 @@ use crate::cli::ros::deploy::{self, systemd::Systemd};
 use crate::cli::shell::Shell;
 
 use super::lifecycle::named;
-use super::{locate, pass_on};
+use super::{locate, pass_on, require_journal};
 
 pub(super) fn run(
     options: &Options,
@@ -28,6 +28,7 @@ pub(super) fn run(
         shell.result("No services found");
         return Ok(());
     }
+    require_journal(shell, "logs")?;
     let systemd = Systemd::new(shell, options.verbose, options.dry_run);
     pass_on(systemd.journal(&units, lines, !recent)?)
 }

@@ -1,3 +1,6 @@
+use clap_complete::engine::ArgValueCompleter;
+
+use super::values::{domain_id_completer, localhost_only_completer, rmw_completer};
 use super::*;
 
 fn set(text: &str, assignments: &[(&str, &str)], syntax: Syntax) -> (String, Vec<Change>) {
@@ -167,4 +170,74 @@ fn values_are_checked_before_anything_is_written() {
     assert_eq!(None, value(resolve_rmw("zenoh")));
     assert_eq!(Some("1".to_string()), value(localhost_only("1")));
     assert_eq!(None, value(localhost_only("yes")));
+}
+
+/// The values a completer offers when nothing was typed.
+fn offered(completer: ArgValueCompleter) -> Vec<String> {
+    completer
+        .complete("".as_ref())
+        .iter()
+        .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn every_value_offered_on_tab_is_accepted() {
+    for name in offered(rmw_completer()) {
+        assert!(resolve_rmw(&name).is_ok(), "{name}");
+    }
+    for number in offered(domain_id_completer()) {
+        assert!(domain_id(&number).is_ok(), "{number}");
+    }
+    for number in offered(localhost_only_completer()) {
+        assert!(localhost_only(&number).is_ok(), "{number}");
+    }
+}
+
+#[test]
+fn the_default_of_a_bare_flag_is_reached_through_tab() {
+    for (completer, written, key) in [
+        (
+            rmw_completer(),
+            resolve_rmw as fn(&str) -> CliResult<String>,
+            "RMW_IMPLEMENTATION",
+        ),
+        (domain_id_completer(), domain_id, "ROS_DOMAIN_ID"),
+        (
+            localhost_only_completer(),
+            localhost_only,
+            "ROS_LOCALHOST_ONLY",
+        ),
+    ] {
+        let default = DEFAULTS
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| (*value).to_string())
+            .expect("a variable of the flags");
+        // `--rmw` is given a short name but writes the identifier it stands for.
+        let writes: Vec<String> = offered(completer)
+            .iter()
+            .filter_map(|value| written(value).ok())
+            .collect();
+        assert!(writes.contains(&default), "{key}: {}", writes.join(", "));
+    }
+}
+
+#[test]
+fn every_value_offered_on_tab_says_what_it_is() {
+    // zsh and fish show it next to the value.
+    for completer in [
+        rmw_completer(),
+        domain_id_completer(),
+        localhost_only_completer(),
+    ] {
+        for candidate in completer.complete("".as_ref()) {
+            let told = candidate.get_help().map(|help| help.to_string());
+            assert!(
+                told.as_deref().is_some_and(|told| !told.is_empty()),
+                "{}",
+                candidate.get_value().to_string_lossy()
+            );
+        }
+    }
 }

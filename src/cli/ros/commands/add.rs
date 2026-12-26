@@ -1,17 +1,33 @@
 //! The `add` wizard: finding what a workspace can run, and writing it into
 //! its `rbm.toml`.
 //!
-//! The packages of the workspace are looked into through the ROS 2 command
-//! line, after the setup scripts of the file were sourced. For each package
-//! the person at the terminal says how to run it, with what arguments, and
-//! under what name; the result is appended to the file, around whatever
-//! comments and services are already there.
+//! The packages of the workspace are those that its source scripts bring in,
+//! read off the filesystem the way ROS reads them; only what `--show-args`
+//! says is asked of ROS itself. With `--external`, what the scripts bring in
+//! from outside the workspace follows after them, the packages that came with
+//! ROS above all. A source script that is not there, as in a workspace that was
+//! never built, is looked past. Offered are the packages with something to
+//! run, a launch file or an executable. For each package the person at the
+//! terminal says how to run it, with what arguments, and under what name, or
+//! lets the service take every default, from that one on if they say so; the
+//! result is appended to the file, around whatever comments and services are
+//! already there.
+//!
+//! A tool with an interface of its own, such as an editor, has the wizard's
+//! answers said for it. `--list` prints what would be offered as JSON. What
+//! the command line gives takes the place of the question it answers, and
+//! with `--yes` nothing is asked at all: what is left out takes its default,
+//! and what has none, as a launch argument without one, is refused.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::Options;
+use serde::Serialize;
+
+use crate::cli::args::{Choices, Options};
+use crate::cli::completions::engine::matching::closest;
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::ros::colcon::sources::package_name;
 use crate::cli::ros::config::edit::{self, Entry};
 use crate::cli::ros::config::{Workspace, is_unit_name};
 use crate::cli::ros::inspect::distro::Generation;
@@ -19,12 +35,103 @@ use crate::cli::ros::inspect::introspect::{self, Argument, Package};
 use crate::cli::ros::terminal::prompt::{self, Prompts};
 use crate::cli::shell::Shell;
 
+/// What the command line asked of `rbm add`.
+pub(in crate::cli) struct Order<'a> {
+    pub target: Option<&'a str>,
+    pub all_packages: bool,
+    pub external: bool,
+    pub update: bool,
+    pub list: bool,
+    pub choices: &'a Choices,
+}
+
+/// What the workspace can run, and through which source scripts.
+pub(in crate::cli) struct Found {
+    /// Every package found, those of the workspace first.
+    pub packages: Vec<Package>,
+    /// The source scripts that are there.
+    pub present: Vec<PathBuf>,
+    /// Those that are not, by path.
+    pub missing: Vec<String>,
+}
+
+/// The packages of the workspace, and with `external` what its source scripts
+/// bring in from elsewhere, after them. A script that is not there, as in a
+/// workspace that was never built, is looked past; only when there is none
+/// at all is nothing to be found.
+pub(in crate::cli) fn found(workspace: &Workspace, external: bool) -> CliResult<Found> {
+    let scripts = workspace.source_scripts();
+    let present: Vec<PathBuf> = scripts
+        .iter()
+        .filter(|script| script.is_file())
+        .cloned()
+        .collect();
+    let missing = introspect::missing(&scripts);
+    if !scripts.is_empty() && missing.len() == scripts.len() {
+        return Err(CliError::failure(introspect::not_found(&missing)));
+    }
+    let (own, elsewhere): (Vec<Package>, Vec<Package>) = introspect::packages(&present)
+        .map_err(|error| CliError::failure(error.message))?
+        .into_iter()
+        .partition(|package| package.is_under(&workspace.directory));
+    let mut packages = own;
+    if external {
+        packages.extend(elsewhere);
+    }
+    Ok(Found {
+        packages,
+        present,
+        missing,
+    })
+}
+
+impl Found {
+    /// The packages that have something to run, a launch file or an
+    /// executable: the ones offered, as the wizard could do nothing with the
+    /// others.
+    pub fn runnable(&self) -> Vec<Package> {
+        self.packages
+            .iter()
+            .filter(|package| runs(&self.present, package))
+            .cloned()
+            .collect()
+    }
+}
+
+fn runs(scripts: &[PathBuf], package: &Package) -> bool {
+    !package.launch_files().is_empty()
+        || introspect::executables(scripts, package).is_ok_and(|names| !names.is_empty())
+}
+
 /// How a package is run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Way {
     /// The file as `ros2 launch` names it.
     Launch(String),
     Run(String),
+}
+
+impl Way {
+    /// `launch` or `run`: what the choice of it says.
+    fn how(&self) -> &'static str {
+        match self {
+            Way::Launch(_) => "launch",
+            Way::Run(_) => "run",
+        }
+    }
+
+    /// The launch file as `ros2 launch` names it, or the executable.
+    fn target(&self) -> &str {
+        match self {
+            Way::Launch(file) => file,
+            Way::Run(executable) => executable,
+        }
+    }
+
+    /// How the choice of it reads.
+    fn label(&self) -> String {
+        format!("{}: {}", self.how(), self.target())
+    }
 }
 
 /// A service worked out, ready to be written.
@@ -34,160 +141,194 @@ struct Planned {
     exists: bool,
 }
 
-pub fn run(
-    target: Option<&str>,
-    all_packages: bool,
-    update: bool,
-    options: &Options,
-    shell: &Shell,
-) -> CliResult<()> {
+/// A service as one way of a package runs it.
+struct Draft {
+    command: String,
+    /// What the service is named and described by when nothing else is said.
+    name: String,
+    description: String,
+}
+
+pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> {
+    let Order {
+        target,
+        all_packages,
+        external,
+        update,
+        list,
+        choices,
+    } = order;
+    // The wizard ends in `rbm update`, which is root's business: settled before
+    // the first question, since it would have to start over as root.
+    if update {
+        super::require_root(options, shell, "add -u")?;
+    }
+    // Nothing is asked under `--yes`, so nobody would say which package.
+    if choices.yes && target.is_none() && !all_packages {
+        return Err(CliError::failure(
+            "`--yes` needs a package: `rbm add PACKAGE --yes`, or `--all-packages`",
+        ));
+    }
+    // A name is asked for again until it is one; given on the command line,
+    // it is refused instead.
+    if let Some(name) = &choices.name
+        && !is_unit_name(name)
+    {
+        return Err(CliError::failure(format!(
+            "`{name}` is not a name for a unit: letters, digits, ., _, @ and -, not starting with a symbol"
+        )));
+    }
     let family = super::locate(options, shell)?;
     let workspace = family.own;
     let path = workspace.path.clone();
+    // A file that only root may write asks before the first question, as the
+    // services go into it; `--list` only reads.
+    if !list {
+        super::require_writable(options, shell, &path)?;
+    }
     let original = std::fs::read_to_string(&path).map_err(|error| {
         anyhow::Error::new(error).context(format!("could not read {}", path.display()))
     })?;
-    let setup = workspace.setup();
 
     shell.status(
         "Discovering",
         format!("the packages of {}", workspace.directory.display()),
     );
-    let packages: Vec<Package> = introspect::packages(&setup)
-        .map_err(|error| CliError::failure(error.message))?
-        .into_iter()
-        .filter(|package| package.is_under(&workspace.directory))
-        .collect();
+    let found = found(&workspace, external)?;
+    for script in &found.missing {
+        shell.warning(format!(
+            "source script not found: {script}; looking into the rest without it"
+        ));
+    }
+    let scripts = &found.present;
+    if list {
+        return listing(shell, &workspace, &found, target, external);
+    }
 
-    let targets = targets(shell, &workspace, &packages, target, all_packages)?;
-    let mut planned = Vec::new();
+    let targets = targets(shell, &workspace, &found, target, all_packages, external)?;
+    let mut planned: Vec<Planned> = Vec::new();
     // What to do about a name that is taken: the first answer holds.
     let mut taken: Option<bool> = None;
-    for package in &targets {
-        let Some(way) = how_to_run(shell, &setup, package)? else {
-            continue;
-        };
-        let (command, default_name, default_description) = match &way {
-            Way::Launch(file) => {
-                let arguments = match introspect::launch_arguments(&setup, package, file) {
-                    Ok(arguments) => arguments,
-                    Err(error) => {
-                        shell.warning(format!(
-                            "could not read the arguments of {file}, skipping {}: {}",
-                            package.name, error.message
-                        ));
-                        continue;
-                    }
-                };
-                let mut tokens = launch_command(package, file);
-                for argument in &arguments {
-                    let value = prompt::text(
-                        shell,
-                        &argument.label(),
-                        argument.default.as_deref(),
-                        argument.required(),
-                    );
-                    // One with an empty default is passed when left empty: it
-                    // is how a launch file is told to leave something out.
-                    if !value.is_empty() || argument.default.as_deref() == Some("") {
-                        tokens.push(format!("{}:={value}", argument.name));
-                    }
-                }
-                (
-                    join(&tokens),
-                    hyphenate(&package.name),
-                    package.name.clone(),
-                )
-            }
-            Way::Run(executable) => {
-                let mut tokens = match package.generation {
-                    // ROS 1 takes no parameters on the command line of a node.
-                    Generation::Ros1 => vec![
-                        "rosrun".to_string(),
-                        package.name.clone(),
-                        executable.clone(),
-                    ],
-                    Generation::Ros2 => vec![
-                        "ros2".to_string(),
-                        "run".to_string(),
-                        package.name.clone(),
-                        executable.clone(),
-                    ],
-                };
-                if package.generation == Generation::Ros2 {
-                    let parameters = parameters(shell);
-                    let config = config_file(shell, package);
-                    if !parameters.is_empty() || config.is_some() {
-                        tokens.push("--ros-args".to_string());
-                        for parameter in &parameters {
-                            tokens.push("-p".to_string());
-                            tokens.push(parameter.clone());
-                        }
-                        if let Some(config) = config {
-                            tokens.push("--params-file".to_string());
-                            tokens.push(config);
-                        }
-                    }
-                }
-                (
-                    join(&tokens),
-                    hyphenate(&format!("{}-{executable}", package.name)),
-                    format!("{} ({executable})", package.name),
-                )
-            }
-        };
-        let name = unit_name(shell, &default_name);
-        let description = prompt::text(shell, "description", Some(&default_description), false);
-
-        let exists = workspace
-            .services()
-            .iter()
-            .any(|service| same_unit(&service.name, &name));
-        let replace = if exists {
-            match taken {
-                Some(replace) => replace,
-                None => {
-                    let answer = prompt::select(
-                        shell,
-                        &format!("'{name}' is in the file already. What now?"),
-                        &[
-                            "Overwrite it",
-                            "Overwrite, and the ones that follow",
-                            "Skip it",
-                            "Skip it, and the ones that follow",
-                        ],
-                        0,
-                    );
-                    match answer {
-                        Some(0) => true,
-                        Some(1) => {
-                            taken = Some(true);
-                            true
-                        }
-                        Some(2) => false,
-                        Some(_) => {
-                            taken = Some(false);
-                            false
-                        }
-                        None => false,
-                    }
-                }
-            }
+    // Whether every package from here on takes its defaults.
+    let mut rest = choices.yes;
+    for (position, package) in targets.iter().enumerate() {
+        let (defaults, from_here_on) = if rest {
+            (true, true)
         } else {
-            false
+            takes_defaults(shell, package, position + 1 == targets.len())?
         };
-        if exists && !replace {
-            shell.note(format!("skipping {name}, which is in the file already"));
-            continue;
-        }
-        planned.push(Planned {
-            entry: Entry {
-                name,
+        rest = from_here_on;
+        // One service for every way of it that was chosen.
+        let ways = how_to_run(shell, scripts, package, !defaults, choices)?;
+        // A package with several launch files tells their services apart by
+        // them.
+        let several = package.launch_files().len() > 1;
+        for way in ways {
+            let Some(draft) = service(shell, scripts, package, &way, several, defaults, choices)?
+            else {
+                continue;
+            };
+            let Draft {
                 command,
-                description: (!description.is_empty()).then_some(description),
-            },
-            exists,
-        });
+                name: default_name,
+                description: default_description,
+            } = draft;
+            let mut name = match &choices.name {
+                Some(name) => name.clone(),
+                None if defaults => default_name.clone(),
+                None => unit_name(shell, &default_name)?,
+            };
+            // Two services of one name would be a file nobody could read: a
+            // name that another service of this run has is asked for again,
+            // and under `--yes` refused.
+            while planned
+                .iter()
+                .any(|service| same_unit(&service.entry.name, &name))
+            {
+                if choices.yes {
+                    return Err(CliError::with_help(
+                        format!("`{name}` is a service of this run already"),
+                        "add one of the packages by name, with `--name`".to_string(),
+                    ));
+                }
+                shell.warning(format!("{name} is a service of this run already"));
+                name = unit_name(shell, &default_name)?;
+            }
+            let description = match &choices.description {
+                Some(description) => description.clone(),
+                None if defaults => default_description.clone(),
+                None => prompt::or_cancel(prompt::text(
+                    shell,
+                    "description",
+                    Some(&default_description),
+                    false,
+                ))?,
+            };
+            let exists = workspace
+                .services()
+                .iter()
+                .any(|service| same_unit(&service.name, &name));
+            let replace = if !exists {
+                false
+            } else if choices.yes {
+                // Nothing is asked: a package named is refused, as nobody said
+                // to overwrite what is there; of every package, one that is in
+                // the file already is passed over.
+                if choices.replace {
+                    true
+                } else if all_packages {
+                    shell.note(format!("skipping {name}, which is in the file already"));
+                    continue;
+                } else {
+                    return Err(CliError::with_help(
+                        format!("`{name}` is in the file already"),
+                        "pass `--replace` to overwrite it, or `--name` another".to_string(),
+                    ));
+                }
+            } else {
+                match taken {
+                    Some(replace) => replace,
+                    None => {
+                        let answer = prompt::or_cancel(prompt::select(
+                            shell,
+                            &format!("'{name}' is in the file already. What now?"),
+                            &[
+                                "Overwrite it",
+                                "Overwrite, and the ones that follow",
+                                "Skip it",
+                                "Skip it, and the ones that follow",
+                            ],
+                            0,
+                        ))?;
+                        match answer {
+                            0 => true,
+                            1 => {
+                                taken = Some(true);
+                                true
+                            }
+                            2 => false,
+                            _ => {
+                                taken = Some(false);
+                                false
+                            }
+                        }
+                    }
+                }
+            };
+            if exists && !replace {
+                shell.note(format!("skipping {name}, which is in the file already"));
+                continue;
+            }
+            planned.push(Planned {
+                entry: Entry {
+                    name,
+                    command,
+                    description: (!description.is_empty()).then_some(description),
+                    source_scripts: own_scripts(&workspace, &found, package),
+                },
+                exists,
+            });
+        }
     }
 
     if planned.is_empty() {
@@ -203,8 +344,17 @@ pub fn run(
         };
         shell.human(format!("  {}{replaces}", service.entry.name));
         shell.human(format!("      {}", service.entry.command));
+        if let Some(scripts) = &service.entry.source_scripts {
+            let quoted: Vec<String> = scripts
+                .iter()
+                .map(|script| format!("\"{script}\""))
+                .collect();
+            shell.human(format!("      source_scripts = [{}]", quoted.join(", ")));
+        }
     }
-    if !Prompts::new(shell, false, false).yes_no("Write them to the config?", true) {
+    if !choices.yes
+        && !Prompts::new(shell, false, false).yes_no("Write them to the config?", true)?
+    {
         shell.note("nothing was written");
         return Ok(());
     }
@@ -224,9 +374,36 @@ pub fn run(
         format!("wrote {} service(s) to {}", planned.len(), path.display()),
     );
     if update {
-        return super::units::update(options, shell);
+        return super::units::update(options, shell, &[]);
     }
-    shell.note("`sudo rbm update` brings the services online");
+    shell.note("`rbm update` brings the services online");
+    Ok(())
+}
+
+/// What the wizard would offer, as one JSON document for a tool to read: every
+/// package with something to run, or the one named. Nothing is asked for, and
+/// nothing written.
+fn listing(
+    shell: &Shell,
+    workspace: &Workspace,
+    found: &Found,
+    target: Option<&str>,
+    external: bool,
+) -> CliResult<()> {
+    let packages = match target {
+        Some(target) => vec![named(workspace, found, target, external)?],
+        None => found.runnable(),
+    };
+    let packages: Vec<Listed> = packages
+        .iter()
+        .map(|package| Listed::of(shell, workspace, found, package))
+        .collect();
+    shell.result_json(&Listing {
+        workspace: workspace.directory.clone(),
+        file: workspace.path.clone(),
+        missing: found.missing.clone(),
+        packages,
+    });
     Ok(())
 }
 
@@ -234,43 +411,103 @@ pub fn run(
 fn targets(
     shell: &Shell,
     workspace: &Workspace,
-    packages: &[Package],
+    found: &Found,
     target: Option<&str>,
     all_packages: bool,
+    external: bool,
 ) -> CliResult<Vec<Package>> {
+    let packages = found.runnable();
     if let Some(target) = target {
-        let path = expand(target);
-        if target.contains('/') || path.exists() {
-            return Ok(vec![package_at(workspace, packages, &path)?]);
-        }
-        return match packages.iter().find(|package| package.name == target) {
-            Some(package) => Ok(vec![package.clone()]),
-            None => Err(CliError::with_help(
-                format!("package '{target}' is not installed in this workspace"),
-                "for a package that came with ROS, write the service into rbm.toml and give it a `setup` of its own".to_string(),
-            )),
-        };
+        return Ok(vec![named(workspace, found, target, external)?]);
     }
     if all_packages {
         return Ok(packages.to_vec());
     }
     if packages.is_empty() {
-        shell.note("no package of this workspace is installed; build it first (`colcon build`)");
+        if found.packages.is_empty() {
+            if external {
+                shell.note("no package was found through the source scripts of this file");
+            } else {
+                shell.note("no package of this workspace is installed; build it first (`colcon build`), or pass `--external` for the packages from outside the workspace");
+            }
+        } else {
+            shell.note("no package has a launch file or an executable to run");
+        }
         return Ok(Vec::new());
     }
     let names: Vec<&str> = packages
         .iter()
         .map(|package| package.name.as_str())
         .collect();
-    Ok(prompt::select_many(shell, "Packages to add", &names)
-        .into_iter()
-        .filter_map(|index| packages.get(index).cloned())
-        .collect())
+    Ok(
+        prompt::or_cancel(prompt::select_many(shell, "Packages to add", &names, &[]))?
+            .into_iter()
+            .filter_map(|index| packages.get(index).cloned())
+            .collect(),
+    )
+}
+
+/// The package a name or a path of the workspace names, among the ones offered.
+fn named(workspace: &Workspace, found: &Found, target: &str, external: bool) -> CliResult<Package> {
+    let path = expand(target);
+    if target.contains('/') || path.exists() {
+        return package_at(workspace, found, &path);
+    }
+    let packages = found.runnable();
+    match packages.iter().find(|package| package.name == target) {
+        Some(package) => Ok(package.clone()),
+        // Found, but with nothing that could be run.
+        None if found.packages.iter().any(|package| package.name == target) => {
+            Err(CliError::failure(format!(
+                "package '{target}' has no launch file or executable to run"
+            )))
+        }
+        None => Err(CliError::with_help(
+            format!("package '{target}' is not installed in this workspace"),
+            if external {
+                "build the workspace first (`colcon build`)".to_string()
+            } else {
+                "for a package from outside the workspace, rerun with `--external`".to_string()
+            },
+        )),
+    }
+}
+
+/// The source scripts a service is written with of its own, or `None` to leave
+/// it to `[default]`.
+fn own_scripts(workspace: &Workspace, found: &Found, package: &Package) -> Option<Vec<String>> {
+    // With a script of the file missing, as in a workspace that was never
+    // built, the service gets the ones that are there: the package was found
+    // through them, and at deploy time it would be skipped over the one that
+    // is not.
+    if !found.missing.is_empty() {
+        return Some(spelled(&found.present));
+    }
+    // A package from outside the workspace needs nothing of it, and should not
+    // depend on its being built: it gets the scripts from outside the
+    // workspace, as the example configuration does.
+    if package.is_under(&workspace.directory) {
+        return None;
+    }
+    let outside: Vec<PathBuf> = found
+        .present
+        .iter()
+        .filter(|script| !script.starts_with(&workspace.directory))
+        .cloned()
+        .collect();
+    (!outside.is_empty()).then(|| spelled(&outside))
+}
+
+fn spelled(scripts: &[PathBuf]) -> Vec<String> {
+    scripts
+        .iter()
+        .map(|script| script.display().to_string())
+        .collect()
 }
 
 /// The package a path of the workspace belongs to: the nearest `package.xml`
-/// above it names it.
-fn package_at(workspace: &Workspace, packages: &[Package], path: &Path) -> CliResult<Package> {
+/// above it names it, among the packages that have something to run.
+fn package_at(workspace: &Workspace, found: &Found, path: &Path) -> CliResult<Package> {
     if !path.exists() {
         return Err(CliError::failure(format!(
             "path does not exist: {}",
@@ -285,13 +522,21 @@ fn package_at(workspace: &Workspace, packages: &[Package], path: &Path) -> CliRe
             path.display()
         )));
     }
+    let offered = found.runnable();
     let mut directory = Some(path.as_path());
     while let Some(current) = directory {
         if let Ok(text) = std::fs::read_to_string(current.join("package.xml"))
             && let Some(name) = package_name(&text)
-            && let Some(package) = packages.iter().find(|package| package.name == name)
         {
-            return Ok(package.clone());
+            if let Some(package) = offered.iter().find(|package| package.name == name) {
+                return Ok(package.clone());
+            }
+            // Installed, but with nothing that could be run.
+            if found.packages.iter().any(|package| package.name == name) {
+                return Err(CliError::failure(format!(
+                    "package '{name}' has no launch file or executable to run"
+                )));
+            }
         }
         directory = current.parent();
     }
@@ -299,13 +544,6 @@ fn package_at(workspace: &Workspace, packages: &[Package], path: &Path) -> CliRe
         "could not find the package of '{}': it is not installed in this workspace",
         path.display()
     )))
-}
-
-/// The name inside a `package.xml`, wherever in the file it is written.
-fn package_name(text: &str) -> Option<String> {
-    let start = text.find("<name>")? + "<name>".len();
-    let end = start + text[start..].find("</name>")?;
-    Some(text[start..end].trim().to_string())
 }
 
 /// `~/` as the home directory.
@@ -318,10 +556,38 @@ fn expand(target: &str) -> PathBuf {
     PathBuf::from(target)
 }
 
-/// What the person at the terminal says about a package, or `None` to skip.
-fn how_to_run(shell: &Shell, setup: &[PathBuf], package: &Package) -> CliResult<Option<Way>> {
+/// Whether a package takes its defaults in place of answers, and whether the
+/// packages that follow do as well, which the last one is not offered. The
+/// defaults are the first way to run it, every argument left to the launch
+/// file, no parameter, and the name and the description its service would be
+/// given anyway; an argument that has no default is asked for all the same.
+fn takes_defaults(shell: &Shell, package: &Package, last: bool) -> CliResult<(bool, bool)> {
+    let mut choices = vec!["answer its questions", "all defaults of this package"];
+    if !last {
+        choices.push("all defaults, this package and all that follow");
+    }
+    Ok(
+        match prompt::or_cancel(prompt::select(
+            shell,
+            &format!(
+                "[{}] answer its questions, or take the defaults?",
+                package.name
+            ),
+            &choices,
+            0,
+        ))? {
+            1 => (true, false),
+            2 => (true, true),
+            _ => (false, false),
+        },
+    )
+}
+
+/// Every way a package can be run, its launch files first and then its
+/// executables: what the wizard offers for it.
+fn offered(shell: &Shell, scripts: &[PathBuf], package: &Package) -> Vec<Way> {
     let launch = package.launch_files();
-    let executables = match introspect::executables(setup, package) {
+    let executables = match introspect::executables(scripts, package) {
         Ok(executables) => executables,
         Err(error) => {
             shell.warning(format!(
@@ -331,32 +597,267 @@ fn how_to_run(shell: &Shell, setup: &[PathBuf], package: &Package) -> CliResult<
             Vec::new()
         }
     };
-    let mut choices = Vec::new();
-    let mut ways = Vec::new();
-    for file in &launch {
-        let name = package.launch_name(file, &launch);
-        choices.push(format!("launch: {name}"));
-        ways.push(Way::Launch(name));
-    }
-    for executable in &executables {
-        choices.push(format!("run: {executable}"));
-        ways.push(Way::Run(executable.clone()));
-    }
-    if choices.is_empty() {
+    let mut ways: Vec<Way> = launch
+        .iter()
+        .map(|file| Way::Launch(package.launch_name(file, &launch)))
+        .collect();
+    ways.extend(executables.into_iter().map(Way::Run));
+    ways
+}
+
+/// The ways a package is chosen to be run, a service for each of them;
+/// nothing, to skip the package. The way the command line names is the one,
+/// and how to run it is not asked. Asked only with `ask`: otherwise the first
+/// way there is to run it. The first way is ticked from the start, so that
+/// Enter alone runs the package as it always did.
+fn how_to_run(
+    shell: &Shell,
+    scripts: &[PathBuf],
+    package: &Package,
+    ask: bool,
+    choices: &Choices,
+) -> CliResult<Vec<Way>> {
+    let ways = offered(shell, scripts, package);
+    if ways.is_empty() {
         shell.warning(format!(
             "package {} has no launch files or executables; skipping it",
             package.name
         ));
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-    Ok(prompt::select(
+    if let Some((how, target)) = choices.wanted() {
+        return chosen(package, &ways, how, target);
+    }
+    if !ask {
+        return Ok(ways.first().cloned().into_iter().collect());
+    }
+    let labels: Vec<String> = ways.iter().map(Way::label).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let ticked = prompt::or_cancel(prompt::select_many(
         shell,
         &format!("[{}] choose how to run it", package.name),
-        &choices,
-        0,
+        &labels,
+        &[0],
+    ))?;
+    if ticked.is_empty() {
+        shell.note(format!(
+            "skipping {}: nothing was chosen to run it",
+            package.name
+        ));
+    }
+    Ok(ticked
+        .into_iter()
+        .filter_map(|index| ways.get(index).cloned())
+        .collect())
+}
+
+/// The way the command line names, when it is one of the package's; a refusal
+/// that says what there is otherwise.
+fn chosen(package: &Package, ways: &[Way], how: &str, target: &str) -> CliResult<Vec<Way>> {
+    if let Some(way) = ways
+        .iter()
+        .find(|way| way.how() == how && way.target() == target)
+    {
+        return Ok(vec![way.clone()]);
+    }
+    let (what, plural): (&str, &str) = match how {
+        "launch" => ("launch file", "launch files"),
+        _ => ("executable", "executables"),
+    };
+    let names: Vec<&str> = ways
+        .iter()
+        .filter(|way| way.how() == how)
+        .map(Way::target)
+        .collect();
+    let suggestion = closest(names.iter().copied(), target).map_or(String::new(), |closest| {
+        format!("did you mean `{closest}`? ")
+    });
+    let help = if names.is_empty() {
+        format!("{} has none", package.name)
+    } else {
+        format!("the {plural} are: {}", names.join(", "))
+    };
+    Err(CliError::with_help(
+        format!("there is no {what} '{target}' in {}", package.name),
+        format!("{suggestion}{help}"),
+    ))
+}
+
+/// The command line of a service that runs the package by `way`, with the
+/// name and the description it is given by default. What the wizard would ask
+/// for, the choices on the command line say instead; under `--yes` what is
+/// left out takes its default, and what has none is refused. `None` for a
+/// launch file whose arguments could not be read, which the wizard passes by.
+fn service(
+    shell: &Shell,
+    scripts: &[PathBuf],
+    package: &Package,
+    way: &Way,
+    several: bool,
+    defaults: bool,
+    choices: &Choices,
+) -> CliResult<Option<Draft>> {
+    match way {
+        Way::Launch(file) => {
+            let arguments = match introspect::launch_arguments(scripts, package, file) {
+                Ok(arguments) => arguments,
+                // Nobody is there to see a service passed over under `--yes`:
+                // the run stops here, with the file as it was.
+                Err(error) if choices.yes => {
+                    return Err(CliError::failure(format!(
+                        "could not read the arguments of {file}: {}",
+                        error.message
+                    )));
+                }
+                Err(error) => {
+                    shell.warning(format!(
+                        "could not read the arguments of {file}, skipping {}: {}",
+                        package.name, error.message
+                    ));
+                    return Ok(None);
+                }
+            };
+            let mut tokens = launch_command(package, file);
+            let given = pairs("argument", &choices.argument)?;
+            for argument in &arguments {
+                let value = match given.iter().find(|(name, _)| name == &argument.name) {
+                    // Said on the command line: passed as it is.
+                    Some((_, value)) => Some(value.clone()),
+                    // Left to the launch file, with the defaults: an argument
+                    // that has one.
+                    None if defaults && !argument.required() => None,
+                    None if choices.yes => {
+                        return Err(CliError::with_help(
+                            format!("argument `{}` of {file} has no default", argument.name),
+                            format!("give it with `--argument {}:=value`", argument.name),
+                        ));
+                    }
+                    None => {
+                        let value = prompt::or_cancel(prompt::text(
+                            shell,
+                            &argument.label(),
+                            argument.default.as_deref(),
+                            argument.required(),
+                        ))?;
+                        // One with an empty default is passed when left empty:
+                        // it is how a launch file is told to leave something out.
+                        if !value.is_empty() || argument.default.as_deref() == Some("") {
+                            Some(value)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(value) = value {
+                    tokens.push(format!("{}:={value}", argument.name));
+                }
+            }
+            // Given for an argument the file does not declare: passed on all
+            // the same, as the wizard would type it.
+            for (name, value) in &given {
+                if !arguments.iter().any(|argument| &argument.name == name) {
+                    shell.warning(format!(
+                        "`{name}` is not an argument {file} declares; it is passed all the same"
+                    ));
+                    tokens.push(format!("{name}:={value}"));
+                }
+            }
+            let (name, description) = launch_defaults(package, file, several);
+            Ok(Some(Draft {
+                command: join(&tokens),
+                name,
+                description,
+            }))
+        }
+        Way::Run(executable) => {
+            // ROS 1 takes no parameters on the command line of a node.
+            if package.generation == Generation::Ros1 && choices.gives_parameters() {
+                return Err(CliError::failure(
+                    "`rosrun` takes no parameters: a ROS 1 node takes them from the parameter server",
+                ));
+            }
+            let mut tokens = match package.generation {
+                Generation::Ros1 => vec![
+                    "rosrun".to_string(),
+                    package.name.clone(),
+                    executable.clone(),
+                ],
+                Generation::Ros2 => vec![
+                    "ros2".to_string(),
+                    "run".to_string(),
+                    package.name.clone(),
+                    executable.clone(),
+                ],
+            };
+            if package.generation == Generation::Ros2 {
+                let parameters = if choices.param.is_empty() {
+                    if defaults {
+                        Vec::new()
+                    } else {
+                        parameters(shell)?
+                    }
+                } else {
+                    pairs("param", &choices.param)?
+                        .into_iter()
+                        .map(|(name, value)| format!("{name}:={value}"))
+                        .collect()
+                };
+                let config = match &choices.params_file {
+                    Some(file) => Some(params_file(package, file)?),
+                    None if defaults => None,
+                    None => config_file(shell, package)?,
+                };
+                if !parameters.is_empty() || config.is_some() {
+                    tokens.push("--ros-args".to_string());
+                    for parameter in &parameters {
+                        tokens.push("-p".to_string());
+                        tokens.push(parameter.clone());
+                    }
+                    if let Some(config) = config {
+                        tokens.push("--params-file".to_string());
+                        tokens.push(config);
+                    }
+                }
+            }
+            Ok(Some(Draft {
+                command: join(&tokens),
+                name: hyphenate(&format!("{}-{executable}", package.name)),
+                description: format!("{} ({executable})", package.name),
+            }))
+        }
+    }
+}
+
+impl Choices {
+    /// How to run the package, when that was said: `launch` with the file as
+    /// `--list` names it, or `run` with the executable.
+    fn wanted(&self) -> Option<(&'static str, &str)> {
+        self.launch
+            .as_deref()
+            .map(|target| ("launch", target))
+            .or_else(|| self.run.as_deref().map(|target| ("run", target)))
+    }
+
+    /// Whether a parameter or a parameter file was given for the node.
+    fn gives_parameters(&self) -> bool {
+        !self.param.is_empty() || self.params_file.is_some()
+    }
+}
+
+/// What a service is named and described by when it runs a launch file: after
+/// the package, or after the file too when the package has `several`, which
+/// would all be named the same.
+fn launch_defaults(package: &Package, file: &str, several: bool) -> (String, String) {
+    if !several {
+        return (hyphenate(&package.name), package.name.clone());
+    }
+    // The name the file is run by, without its directory and its extensions.
+    let file = file.rsplit('/').next().unwrap_or(file);
+    let file = file.split('.').next().unwrap_or(file);
+    (
+        hyphenate(&format!("{}-{file}", package.name)),
+        format!("{} ({file})", package.name),
     )
-    .map(|index| ways[index].clone()))
 }
 
 /// The command line that runs a launch file: by package and name, or by
@@ -381,14 +882,31 @@ fn launch_command(package: &Package, file: &str) -> Vec<String> {
     }
 }
 
+/// What was given as `name:=value`, as ROS takes an argument or a parameter
+/// on its command line, each split where `:=` does.
+fn pairs(kind: &str, given: &[String]) -> CliResult<Vec<(String, String)>> {
+    given
+        .iter()
+        .map(|given| {
+            given
+                .split_once(":=")
+                .filter(|(name, _)| !name.is_empty())
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .ok_or_else(|| {
+                    CliError::failure(format!("`--{kind} {given}` is not `name:=value`"))
+                })
+        })
+        .collect()
+}
+
 /// Parameters typed as `key:=value`, until an empty line.
-fn parameters(shell: &Shell) -> Vec<String> {
+fn parameters(shell: &Shell) -> CliResult<Vec<String>> {
     shell.human("Parameters as key:=value, one per line; an empty line ends them.");
     let mut parameters = Vec::new();
     loop {
-        let typed = prompt::text(shell, "param", None, false);
+        let typed = prompt::or_cancel(prompt::text(shell, "param", None, false))?;
         if typed.is_empty() {
-            return parameters;
+            return Ok(parameters);
         }
         if typed.contains(":=") {
             parameters.push(typed);
@@ -399,10 +917,10 @@ fn parameters(shell: &Shell) -> Vec<String> {
 }
 
 /// A parameter file of the package, when one is wanted.
-fn config_file(shell: &Shell, package: &Package) -> Option<String> {
+fn config_file(shell: &Shell, package: &Package) -> CliResult<Option<String>> {
     let files = package.config_files();
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut choices = vec!["none".to_string()];
     choices.extend(files.iter().map(|file| {
@@ -410,30 +928,65 @@ fn config_file(shell: &Shell, package: &Package) -> Option<String> {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }));
     let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-    match prompt::select(
-        shell,
-        &format!("[{}] a parameter file for it?", package.name),
-        &choices,
-        0,
-    ) {
-        Some(index) if index > 0 => Some(files[index - 1].to_string_lossy().into_owned()),
-        _ => None,
-    }
+    Ok(
+        match prompt::or_cancel(prompt::select(
+            shell,
+            &format!("[{}] a parameter file for it?", package.name),
+            &choices,
+            0,
+        ))? {
+            index if index > 0 => Some(files[index - 1].to_string_lossy().into_owned()),
+            _ => None,
+        },
+    )
+}
+
+/// The parameter file the command line names, as one of the package's: by its
+/// path, or by its name alone.
+fn params_file(package: &Package, given: &str) -> CliResult<String> {
+    let files = package.config_files();
+    let found = files.iter().find(|file| {
+        file.as_path() == Path::new(given)
+            || file
+                .file_name()
+                .is_some_and(|name| name.to_str() == Some(given))
+    });
+    let Some(file) = found else {
+        let names: Vec<String> = files
+            .iter()
+            .map(|file| {
+                file.file_name().map_or_else(
+                    || file.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let help = if names.is_empty() {
+            format!("{} has none", package.name)
+        } else {
+            format!("the parameter files are: {}", names.join(", "))
+        };
+        return Err(CliError::with_help(
+            format!("`{given}` is not a parameter file of {}", package.name),
+            help,
+        ));
+    };
+    Ok(file.to_string_lossy().into_owned())
 }
 
 /// The name of the unit, until it can be one.
-fn unit_name(shell: &Shell, default: &str) -> String {
+fn unit_name(shell: &Shell, default: &str) -> CliResult<String> {
     for _ in 0..5 {
-        let name = prompt::text(shell, "unit_name", Some(default), false);
+        let name = prompt::or_cancel(prompt::text(shell, "unit_name", Some(default), false))?;
         if is_unit_name(&name) {
-            return name;
+            return Ok(name);
         }
         shell.warning(
             "enter a unit name: letters, digits, ., _, @ and -, not starting with a symbol"
                 .to_string(),
         );
     }
-    default.to_string()
+    Ok(default.to_string())
 }
 
 /// A package name as a unit is named, with hyphens where it has underscores.
@@ -486,9 +1039,351 @@ impl Argument {
     }
 }
 
+/// What `--list` says of what a workspace can run.
+#[derive(Serialize)]
+struct Listing {
+    workspace: PathBuf,
+    file: PathBuf,
+    /// The source scripts that are not there, by path.
+    missing: Vec<String>,
+    /// The packages with something to run, those of the workspace first.
+    packages: Vec<Listed>,
+}
+
+/// What `--list` says of a package.
+#[derive(Serialize)]
+struct Listed {
+    name: String,
+    /// Whether it was installed outside the workspace.
+    external: bool,
+    /// One for each launch file and executable, in the order the wizard
+    /// offers them.
+    ways: Vec<Offered>,
+}
+
+/// A way to run a package, as `--list` says it.
+#[derive(Serialize)]
+struct Offered {
+    /// `launch` or `run`.
+    how: &'static str,
+    /// The launch file as `ros2 launch` names it, or the executable.
+    target: String,
+    /// The command line of the service, before any argument or parameter.
+    command: String,
+    /// What the service is named and described by when nothing else is said.
+    name: String,
+    description: String,
+    /// Whether a service of that name is in the file already.
+    in_file: bool,
+    /// Source scripts of the service's own, or `None` to leave it to
+    /// `[default]`.
+    source_scripts: Option<Vec<String>>,
+    /// The arguments of a launch file, each with the default it has.
+    arguments: Vec<OfferedArgument>,
+    /// Why the arguments of a launch file could not be read, when they could
+    /// not.
+    error: Option<String>,
+    /// The parameter files of the package, for a ROS 2 executable.
+    config_files: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct OfferedArgument {
+    name: String,
+    /// `None` when the argument has to be given.
+    default: Option<String>,
+    description: String,
+}
+
+impl Listed {
+    fn of(shell: &Shell, workspace: &Workspace, found: &Found, package: &Package) -> Self {
+        let scripts = &found.present;
+        let several = package.launch_files().len() > 1;
+        let in_file = |name: &str| {
+            workspace
+                .services()
+                .iter()
+                .any(|service| same_unit(&service.name, name))
+        };
+        let source_scripts = own_scripts(workspace, found, package);
+        let ways = offered(shell, scripts, package)
+            .into_iter()
+            .map(|way| match &way {
+                Way::Launch(file) => {
+                    let (name, description) = launch_defaults(package, file, several);
+                    let (arguments, error) =
+                        match introspect::launch_arguments(scripts, package, file) {
+                            Ok(arguments) => (
+                                arguments
+                                    .into_iter()
+                                    .map(|argument| OfferedArgument {
+                                        name: argument.name,
+                                        default: argument.default,
+                                        description: argument.description,
+                                    })
+                                    .collect(),
+                                None,
+                            ),
+                            Err(error) => (Vec::new(), Some(error.message)),
+                        };
+                    let taken = in_file(&name);
+                    Offered {
+                        how: "launch",
+                        target: file.clone(),
+                        command: join(&launch_command(package, file)),
+                        name,
+                        description,
+                        in_file: taken,
+                        source_scripts: source_scripts.clone(),
+                        arguments,
+                        error,
+                        config_files: Vec::new(),
+                    }
+                }
+                Way::Run(executable) => {
+                    let (program, flags): (&str, &[&str]) = match package.generation {
+                        Generation::Ros1 => ("rosrun", &[]),
+                        Generation::Ros2 => ("ros2", &["run"]),
+                    };
+                    let name = hyphenate(&format!("{}-{executable}", package.name));
+                    let taken = in_file(&name);
+                    Offered {
+                        how: "run",
+                        target: executable.clone(),
+                        command: join(
+                            &[program.to_string()]
+                                .into_iter()
+                                .chain(flags.iter().map(|flag| flag.to_string()))
+                                .chain([package.name.clone(), executable.clone()])
+                                .collect::<Vec<_>>(),
+                        ),
+                        in_file: taken,
+                        name,
+                        description: format!("{} ({executable})", package.name),
+                        source_scripts: source_scripts.clone(),
+                        arguments: Vec::new(),
+                        error: None,
+                        config_files: spelled(&package.config_files()),
+                    }
+                }
+            })
+            .collect();
+        Listed {
+            name: package.name.clone(),
+            external: !package.is_under(&workspace.directory),
+            ways,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use tempfile::TempDir;
+
+    use crate::cli::test_support::captured_shell;
+
     use super::*;
+
+    /// A package as a build leaves it under `install/demo`: a launch file, a
+    /// parameter file and an executable. The source script of the workspace
+    /// finds no ROS, so that the arguments of the launch file cannot be read.
+    fn installed() -> (TempDir, Workspace, Package, Found) {
+        let temp = TempDir::new().unwrap();
+        let ws = temp.path().join("ws");
+        let demo = ws.join("install/demo");
+        for directory in ["share/demo/launch", "share/demo/config", "lib/demo"] {
+            std::fs::create_dir_all(demo.join(directory)).unwrap();
+        }
+        std::fs::write(
+            demo.join("share/demo/launch/talker.launch.xml"),
+            "<launch/>\n",
+        )
+        .unwrap();
+        std::fs::write(demo.join("share/demo/config/params.yaml"), "node:\n").unwrap();
+        let listener = demo.join("lib/demo/listener");
+        std::fs::write(&listener, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&listener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = ws.join("rbm.toml");
+        std::fs::write(
+            &path,
+            "[[services]]\nname = \"demo-listener\"\ncommand = \"old\"\n",
+        )
+        .unwrap();
+        let setup = temp.path().join("setup.bash");
+        std::fs::write(&setup, "export PATH=/nonexistent\n").unwrap();
+        let workspace = Workspace::open(&path).unwrap();
+        let package = Package {
+            name: "demo".to_string(),
+            share: demo.join("share/demo"),
+            generation: Generation::Ros2,
+        };
+        let found = Found {
+            packages: vec![package.clone()],
+            present: vec![setup],
+            missing: Vec::new(),
+        };
+        (temp, workspace, package, found)
+    }
+
+    #[test]
+    fn the_listing_says_what_the_wizard_would_offer() {
+        let (_temp, workspace, _package, found) = installed();
+        let (shell, _human, result) = captured_shell();
+        let ws = workspace.directory.display();
+        let file = workspace.path.display();
+        let params = workspace
+            .directory
+            .join("install/demo/share/demo/config/params.yaml")
+            .display()
+            .to_string();
+
+        listing(&shell, &workspace, &found, None, false).unwrap();
+        assert_eq!(
+            format!(
+                r#"{{
+  "workspace": "{ws}",
+  "file": "{file}",
+  "missing": [],
+  "packages": [
+    {{
+      "name": "demo",
+      "external": false,
+      "ways": [
+        {{
+          "how": "launch",
+          "target": "talker.launch.xml",
+          "command": "ros2 launch demo talker.launch.xml",
+          "name": "demo",
+          "description": "demo",
+          "in_file": false,
+          "source_scripts": null,
+          "arguments": [],
+          "error": "`ros2` was not found after sourcing the workspace setup. Is ROS installed and the workspace built?",
+          "config_files": []
+        }},
+        {{
+          "how": "run",
+          "target": "listener",
+          "command": "ros2 run demo listener",
+          "name": "demo-listener",
+          "description": "demo (listener)",
+          "in_file": true,
+          "source_scripts": null,
+          "arguments": [],
+          "error": null,
+          "config_files": [
+            "{params}"
+          ]
+        }}
+      ]
+    }}
+  ]
+}}
+"#
+            ),
+            result.text()
+        );
+
+        // A package named: that one alone; one that is not there, as the
+        // wizard refuses it.
+        result.clear();
+        listing(&shell, &workspace, &found, Some("demo"), false).unwrap();
+        assert!(
+            result.text().contains(r#""name": "demo""#),
+            "{}",
+            result.text()
+        );
+        let error = listing(&shell, &workspace, &found, Some("nope"), false).unwrap_err();
+        assert_eq!(
+            "package 'nope' is not installed in this workspace",
+            error.message()
+        );
+    }
+
+    #[test]
+    fn a_way_given_on_the_command_line_is_one_of_the_package_s() {
+        let (_temp, _workspace, package, found) = installed();
+        let (shell, _human, _result) = captured_shell();
+        let ways = offered(&shell, &found.present, &package);
+
+        assert_eq!(
+            vec![Way::Launch("talker.launch.xml".to_string())],
+            chosen(&package, &ways, "launch", "talker.launch.xml").unwrap()
+        );
+        assert_eq!(
+            vec![Way::Run("listener".to_string())],
+            chosen(&package, &ways, "run", "listener").unwrap()
+        );
+        let error = chosen(&package, &ways, "launch", "other.launch.xml").unwrap_err();
+        assert_eq!(
+            "there is no launch file 'other.launch.xml' in demo",
+            error.message()
+        );
+        assert_eq!(
+            Some("the launch files are: talker.launch.xml"),
+            error.help_text()
+        );
+        let error = chosen(&package, &ways, "run", "lister").unwrap_err();
+        assert_eq!("there is no executable 'lister' in demo", error.message());
+        assert_eq!(
+            Some("did you mean `listener`? the executables are: listener"),
+            error.help_text()
+        );
+        // A ROS 1 package has no executables to choose: `rosrun` finds them
+        // its own way.
+        let ros1 = Package {
+            generation: Generation::Ros1,
+            ..package.clone()
+        };
+        let ways = offered(&shell, &found.present, &ros1);
+        let error = chosen(&ros1, &ways, "run", "listener").unwrap_err();
+        assert_eq!(Some("demo has none"), error.help_text());
+    }
+
+    #[test]
+    fn what_is_given_as_a_value_splits_where_ros_does() {
+        assert_eq!(
+            vec![
+                ("period".to_string(), "2".to_string()),
+                ("config".to_string(), "{x:=1}".to_string()),
+                ("empty".to_string(), String::new()),
+            ],
+            pairs(
+                "argument",
+                &[
+                    "period:=2".to_string(),
+                    "config:={x:=1}".to_string(),
+                    "empty:=".to_string()
+                ]
+            )
+            .unwrap()
+        );
+        let error = pairs("argument", &["period".to_string()]).unwrap_err();
+        assert_eq!("`--argument period` is not `name:=value`", error.message());
+        let error = pairs("param", &[":=1".to_string()]).unwrap_err();
+        assert_eq!("`--param :=1` is not `name:=value`", error.message());
+    }
+
+    #[test]
+    fn a_parameter_file_is_named_by_its_path_or_by_its_name() {
+        let (_temp, _workspace, package, _found) = installed();
+        let params = package.share.join("config/params.yaml");
+        let params = params.display().to_string();
+        assert_eq!(params.clone(), params_file(&package, &params).unwrap());
+        assert_eq!(params, params_file(&package, "params.yaml").unwrap());
+
+        let error = params_file(&package, "other.yaml").unwrap_err();
+        assert_eq!(
+            "`other.yaml` is not a parameter file of demo",
+            error.message()
+        );
+        assert_eq!(
+            Some("the parameter files are: params.yaml"),
+            error.help_text()
+        );
+    }
 
     #[test]
     fn a_package_is_named_by_its_package_xml() {
@@ -525,6 +1420,83 @@ mod tests {
         assert_eq!("''", join(&["".to_string()]));
         assert!(same_unit("bringup", "bringup.service"));
         assert!(!same_unit("bringup", "bring"));
+    }
+
+    #[test]
+    fn a_service_gets_source_scripts_of_its_own_only_where_it_needs_one() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("ws/rbm.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[default]\nsource_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]\n",
+        )
+        .unwrap();
+        let workspace = Workspace::open(&path).unwrap();
+        let jazzy = PathBuf::from("/opt/ros/jazzy/setup.bash");
+        let own_script = workspace.directory.join("install/setup.bash");
+        let package = |under: bool| Package {
+            name: "demo".to_string(),
+            share: if under {
+                workspace.directory.join("install/demo/share/demo")
+            } else {
+                PathBuf::from("/opt/ros/jazzy/share/demo")
+            },
+            generation: Generation::Ros2,
+        };
+        let found = |present: Vec<PathBuf>, missing: Vec<String>| Found {
+            packages: Vec::new(),
+            present,
+            missing,
+        };
+
+        let of_ros = spelled(std::slice::from_ref(&jazzy));
+
+        // Built: a package of the workspace leaves it to [default]; one that
+        // came with ROS takes the scripts from outside the workspace, and
+        // does not depend on the workspace.
+        let built = found(vec![jazzy.clone(), own_script.clone()], Vec::new());
+        assert_eq!(None, own_scripts(&workspace, &built, &package(true)));
+        assert_eq!(
+            Some(of_ros.clone()),
+            own_scripts(&workspace, &built, &package(false))
+        );
+
+        // Never built: the service gets the scripts that are there, since it
+        // would be skipped at deploy time over the one that is not.
+        let never_built = found(vec![jazzy.clone()], vec![own_script.display().to_string()]);
+        for under in [true, false] {
+            assert_eq!(
+                Some(of_ros.clone()),
+                own_scripts(&workspace, &never_built, &package(under))
+            );
+        }
+
+        // Nothing from outside to give: [default] it is.
+        let inside = found(vec![own_script], Vec::new());
+        assert_eq!(None, own_scripts(&workspace, &inside, &package(false)));
+    }
+
+    #[test]
+    fn a_launch_file_is_named_after_its_package_or_after_itself_when_there_are_several() {
+        let package = Package {
+            name: "demo_nodes_cpp".to_string(),
+            share: PathBuf::from("/opt/ros/jazzy/share/demo_nodes_cpp"),
+            generation: Generation::Ros2,
+        };
+        assert_eq!(
+            ("demo-nodes-cpp".to_string(), "demo_nodes_cpp".to_string()),
+            launch_defaults(&package, "talker.launch.py", false)
+        );
+        // With several launch files, by the file: its name as it is run by,
+        // without its directory and its extensions.
+        assert_eq!(
+            (
+                "demo-nodes-cpp-talk".to_string(),
+                "demo_nodes_cpp (talk)".to_string()
+            ),
+            launch_defaults(&package, "sub/talk.launch.xml", true)
+        );
     }
 
     #[test]

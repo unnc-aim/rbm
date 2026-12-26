@@ -222,11 +222,47 @@ impl<'a> Systemd<'a> {
         if units.is_empty() {
             return Ok(Vec::new());
         }
-        let properties = format!("--property={STATE_PROPERTIES}");
-        let mut arguments = vec!["show", "--no-pager", &properties, "--"];
-        arguments.extend(as_text(units));
+        let arguments = show_arguments(units);
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         let output = self.run(&self.systemctl, &arguments)?;
         Ok(parse_states(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// The same, asked on the side before anything is changed, to find the
+    /// units that are as a command wants them already. `None` where there is
+    /// nothing to go by, as on a dry run, where nothing is run, or where
+    /// systemd cannot be asked: what follows then runs as it would have.
+    pub fn known(&self, units: &[String]) -> Option<Vec<UnitState>> {
+        if units.is_empty() || self.dry_run {
+            return None;
+        }
+        let arguments = show_arguments(units);
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        self.announce(&self.systemctl, &arguments);
+        let output = Command::new(&self.systemctl)
+            .args(arguments.iter().map(OsStr::new))
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| parse_states(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// `units` in two: those that are not as `settled` wants them, which are
+    /// a command's work, and those that are already. What systemd told
+    /// nothing of is work too, as where nothing could be asked at all.
+    pub fn split(
+        &self,
+        units: &[String],
+        settled: fn(&UnitState) -> bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let known = self.known(units).unwrap_or_default();
+        units.iter().cloned().partition(|unit| {
+            !known
+                .iter()
+                .any(|state| &state.id == unit && settled(state))
+        })
     }
 
     /// `systemctl status` on the user's terminal, with `lines` log lines.
@@ -264,6 +300,19 @@ fn as_text(units: &[String]) -> Vec<&str> {
     units.iter().map(String::as_str).collect()
 }
 
+/// The arguments of `systemctl show` for `units`: every property rbm reads,
+/// and the separator that keeps a unit name from being read as an option.
+fn show_arguments(units: &[String]) -> Vec<String> {
+    let mut arguments = vec![
+        "show".to_string(),
+        "--no-pager".to_string(),
+        format!("--property={STATE_PROPERTIES}"),
+        "--".to_string(),
+    ];
+    arguments.extend(units.iter().cloned());
+    arguments
+}
+
 /// Why a program of systemd's could not be run. A machine without systemd,
 /// such as a container or a Mac, simply has none to run.
 fn could_not_run(program: &Path, error: &std::io::Error) -> CliError {
@@ -282,6 +331,60 @@ fn empty_output() -> Output {
         stdout: Vec::new(),
         stderr: Vec::new(),
     }
+}
+
+/// Where journald keeps the journal of the machine: under either, a directory
+/// per machine id with the files in it.
+const JOURNAL_ROOTS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
+
+/// Whether this user may read the journal of the machine, which is where the
+/// services write. `Some(false)` where there is one and this user may not, as
+/// journald lets the group `systemd-journal` read it and root; `None` where
+/// there is none, as in a container: nothing for root to read either.
+pub fn system_journal_readable() -> Option<bool> {
+    let roots = JOURNAL_ROOTS.map(Path::new);
+    journal_readable(&roots)
+}
+
+/// As [`system_journal_readable`], for the journals under `roots`: readable
+/// when a file of the system's can be opened, the way `journalctl` opens the
+/// files it may.
+fn journal_readable(roots: &[&Path]) -> Option<bool> {
+    let mut found = false;
+    for root in roots {
+        let Ok(machines) = std::fs::read_dir(root) else {
+            // A directory there that may not be looked into holds one.
+            found |= std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir());
+            continue;
+        };
+        for machine in machines.flatten() {
+            let Ok(files) = std::fs::read_dir(machine.path()) else {
+                found = true;
+                continue;
+            };
+            for file in files.flatten() {
+                if !is_system_journal(&file.path()) {
+                    continue;
+                }
+                found = true;
+                if std::fs::File::open(file.path()).is_ok() {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    found.then_some(false)
+}
+
+/// Whether `path` is a journal file of the system's, `system.journal` or one
+/// archived as `system@….journal`, and not a user's own.
+fn is_system_journal(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.starts_with("system")
+                && (name.ends_with(".journal") || name.ends_with(".journal~"))
+        })
 }
 
 /// A command with its arguments, quoted the way it could be typed again.
@@ -362,5 +465,66 @@ mod tests {
             "journalctl --unit a --lines 200",
             command_line(Path::new("journalctl"), &["--unit", "a", "--lines", "200"])
         );
+    }
+
+    #[test]
+    fn the_state_of_every_unit_is_asked_in_one_call() {
+        assert_eq!(
+            [
+                "show",
+                "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState,UnitFileState,Description",
+                "--",
+                "a.service",
+                "b.service"
+            ]
+            .map(String::from)
+            .to_vec(),
+            show_arguments(&["a.service".to_string(), "b.service".to_string()])
+        );
+    }
+
+    #[test]
+    fn the_journal_of_the_system_is_readable_when_one_of_its_files_can_be_opened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let roots = [temp.path(), elsewhere.as_path()];
+        let machine = temp.path().join("0123456789abcdef0123456789abcdef");
+
+        // No journal at all: nothing for root to read either.
+        assert_eq!(None, journal_readable(&roots));
+        std::fs::create_dir(&machine).unwrap();
+        assert_eq!(None, journal_readable(&roots), "a directory alone");
+
+        // A user's own journal is not the system's.
+        std::fs::write(machine.join("user-1000.journal"), "").unwrap();
+        assert_eq!(None, journal_readable(&roots));
+
+        let system = machine.join("system.journal");
+        std::fs::write(&system, "").unwrap();
+        assert_eq!(Some(true), journal_readable(&roots));
+
+        if uzers::get_effective_uid() != 0 {
+            std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(
+                Some(false),
+                journal_readable(&roots),
+                "there, and not to be read"
+            );
+
+            // An archived one counts, and a directory that may not be looked
+            // into holds one.
+            std::fs::remove_file(&system).unwrap();
+            let archived = machine.join("system@1-2.journal~");
+            std::fs::write(&archived, "").unwrap();
+            assert_eq!(Some(true), journal_readable(&roots));
+            std::fs::remove_file(&archived).unwrap();
+            std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(Some(false), journal_readable(&roots));
+            std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }

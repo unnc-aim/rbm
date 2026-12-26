@@ -25,11 +25,15 @@ time = { version = "0.3", features = ["local-offset"] }
 # Reading and editing rbm.toml; the editing keeps comments and order, which
 # `rbm add` needs. Pure Rust as well.
 toml_edit = { version = "0.25", features = ["serde"] }
+# What `--json` prints, for a tool to read. Pure Rust as well.
+serde_json = "1.0"
 unicode-width = "0.2"
 
 # User, group and home-directory lookup through the system password database,
-# which is the same on Linux and macOS (no getent or dscl involved).
+# which is the same on Linux and macOS (no getent or dscl involved). `access`
+# says whether a file may be written, before a password is asked for.
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 uzers = { version = "0.12", default-features = false }
 
 [dev-dependencies]

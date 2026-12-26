@@ -1,13 +1,15 @@
-//! `rbm init`: creating `rbm.toml` from what the machine has, from the file of
-//! the earlier tool, and inside a workspace already.
+//! `rbm init`: creating `rbm.toml` from what the machine has, and inside a
+//! workspace already.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-use uzers::os::unix::UserExt;
-
 fn rbm() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rbm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    // What the shell of this test may name to be asked a password with: a
+    // command that needs no root must not reach it.
+    command.env_remove("SUDO_ASKPASS");
+    command
 }
 
 fn stdout(output: &Output) -> String {
@@ -24,8 +26,20 @@ fn fresh() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// A file as `rbm init` writes it names no account and no shell: the
+/// commented examples may, and the services run as whoever deploys the file,
+/// in the shell of that user.
+fn names_no_account_nor_shell(text: &str) {
+    for key in ["user = ", "group = ", "home = ", "shell = "] {
+        assert!(
+            text.lines().all(|line| !line.starts_with(key)),
+            "{key}\n{text}"
+        );
+    }
+}
+
 #[test]
-fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
+fn init_writes_a_file_that_names_no_account_nor_shell() {
     let root = fresh();
     let output = rbm()
         .args(["init"])
@@ -36,19 +50,13 @@ fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
     assert!(stderr(&output).contains("Created"), "{:?}", stderr(&output));
 
     let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
-    let account = whoami();
-    assert!(
-        text.contains(&format!("user = \"{}\"", account.name)),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("home = \"{}\"", account.home.display())),
-        "{text}"
-    );
+    names_no_account_nor_shell(&text);
     // ROS 2 Jazzy as the packages install it, when it is there.
     if Path::new("/opt/ros/jazzy/setup.bash").is_file() {
         assert!(
-            text.contains("setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"),
+            text.contains(
+                "source_scripts = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]"
+            ),
             "{text}"
         );
     }
@@ -60,6 +68,64 @@ fn init_writes_a_file_for_whoever_runs_it_and_the_ros_it_finds() {
         .unwrap();
     assert!(status.status.success(), "{}", stderr(&status));
     assert_eq!("No services found\n", stdout(&status));
+}
+
+#[test]
+fn init_minimal_writes_a_short_file() {
+    let root = fresh();
+    let output = rbm()
+        .args(["init", "--minimal"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    // The sections filled in as the full file has them, around a few lines:
+    // none of the notes, and one example of a service.
+    let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
+    names_no_account_nor_shell(&text);
+    assert!(!text.contains("# Notes:"), "{text}");
+    assert!(text.contains("# name = \"bringup\""), "{text}");
+    assert!(text.contains("[default]\n"), "{text}");
+    // It is one rbm works with right away.
+    let status = rbm()
+        .args(["status"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", stderr(&status));
+    assert_eq!("No services found\n", stdout(&status));
+}
+
+/// The hints name a command without `sudo`: one that needs root asks for the
+/// password itself.
+#[test]
+fn the_hints_need_no_sudo_in_front() {
+    let root = fresh();
+    let output = rbm()
+        .args(["init"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("add services with `rbm add`, then start them with `rbm apply`"),
+        "{}",
+        stderr(&output)
+    );
+
+    let other = fresh();
+    let output = rbm()
+        .args(["init", "--minimal"])
+        .current_dir(other.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    for file in [root.path().join("rbm.toml"), other.path().join("rbm.toml")] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("#   rbm apply"), "{text}");
+        assert!(!text.contains("sudo rbm"), "{text}");
+    }
 }
 
 #[test]
@@ -114,7 +180,7 @@ fn an_existing_file_is_only_written_again_with_force() {
     assert!(
         std::fs::read_to_string(root.path().join("rbm.toml"))
             .unwrap()
-            .contains("[runtime]")
+            .contains("[default]")
     );
 }
 
@@ -124,7 +190,7 @@ fn a_file_inside_a_workspace_joins_it() {
     std::fs::create_dir_all(root.path().join("robot/perception/src")).unwrap();
     std::fs::write(
         root.path().join("robot/rbm.toml"),
-        "# The robot\n\n[runtime]\nuser = \"ros\"\n",
+        "# The robot\n\n[default]\nuser = \"ros\"\n",
     )
     .unwrap();
 
@@ -141,7 +207,7 @@ fn a_file_inside_a_workspace_joins_it() {
     assert!(root.path().join("robot/perception/src/rbm.toml").is_file());
     assert_eq!(
         "# The robot\n\n# Directories below this one that have an rbm.toml of their own, at any depth;\n\
-         # commands here cover them too.\nsubmodules = [\"perception/src\"]\n\n[runtime]\nuser = \"ros\"\n",
+         # commands here cover them too.\nsubmodules = [\"perception/src\"]\n\n[default]\nuser = \"ros\"\n",
         std::fs::read_to_string(root.path().join("robot/rbm.toml")).unwrap()
     );
     assert!(
@@ -173,7 +239,7 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
     std::fs::create_dir_all(root.path().join("robot/src/driver_ws/src")).unwrap();
     std::fs::write(
         root.path().join("robot/rbm.toml"),
-        "[[service]]\nname = \"bringup\"\ncommand = \"a\"\n",
+        "[[services]]\nname = \"bringup\"\ncommand = \"a\"\n",
     )
     .unwrap();
 
@@ -195,7 +261,7 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
     );
     std::fs::write(
         root.path().join("robot/src/driver_ws/rbm.toml"),
-        "[[service]]\nname = \"driver\"\ncommand = \"ros2 run driver driver_node\"\n",
+        "[[services]]\nname = \"driver\"\ncommand = \"ros2 run driver driver_node\"\n",
     )
     .unwrap();
 
@@ -227,42 +293,6 @@ fn a_file_two_levels_down_is_registered_by_its_path() {
         .output()
         .unwrap();
     assert_eq!("driver", stdout(&offered));
-}
-
-#[test]
-fn the_file_of_the_earlier_tool_is_turned_into_rbm_toml() {
-    let root = fresh();
-    std::fs::write(
-        root.path().join("ros2_services.yaml"),
-        "runtime:\n  user: ros\n  home: /home/ros\nworkspaces:\n  ws:\n    path: /home/ros/ws\n    setup_script: install/setup.bash\n    services:\n      - unit_name: talker.service\n        launch_command: ros2 run demo talker\n",
-    )
-    .unwrap();
-
-    // `--force` says yes to the question.
-    let output = rbm()
-        .args(["init", "--force"])
-        .current_dir(root.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", stderr(&output));
-    let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
-    assert!(
-        text.contains("name = \"talker.service\"\ncommand = \"ros2 run demo talker\""),
-        "{text}"
-    );
-    assert!(
-        text.contains("setup = [\"/home/ros/ws/install/setup.bash\"]"),
-        "{text}"
-    );
-    // The old file stays where it was.
-    assert!(root.path().join("ros2_services.yaml").is_file());
-
-    let listed = rbm()
-        .args(["list"])
-        .current_dir(root.path())
-        .output()
-        .unwrap();
-    assert_eq!("talker.service\n", stdout(&listed));
 }
 
 #[test]
@@ -301,7 +331,7 @@ fn user_and_global_name_their_own_files() {
         .unwrap();
     assert!(listed.status.success(), "{}", stderr(&listed));
 
-    // `/etc/rbm.toml` is root's to write.
+    // `/etc/rbm/rbm.toml` is root's to write.
     if !is_root() {
         let global = rbm()
             .args(["init", "--global", "--dry-run"])
@@ -329,26 +359,12 @@ fn is_root() -> bool {
     uzers::get_effective_uid() == 0
 }
 
-struct Account {
-    name: String,
-    home: PathBuf,
-}
-
-/// The user running the test, from the password database.
-fn whoami() -> Account {
-    let user = uzers::get_user_by_uid(uzers::get_effective_uid()).unwrap();
-    Account {
-        name: user.name().to_string_lossy().into_owned(),
-        home: PathBuf::from(user.home_dir()),
-    }
-}
-
 #[test]
 fn a_config_that_is_broken_says_where() {
     let root = fresh();
     std::fs::write(
         root.path().join("rbm.toml"),
-        "[[service]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n",
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\nstart = \"hand\"\n",
     )
     .unwrap();
     let output = rbm()
@@ -359,9 +375,34 @@ fn a_config_that_is_broken_says_where() {
     assert_eq!(Some(101), output.status.code());
     let text = stderr(&output);
     assert!(
-        text.contains("rbm.toml:4:10: unknown variant `hand`, expected `auto` or `manual`",),
+        text.contains("rbm.toml:4:9: unknown variant `hand`, expected `auto` or `manual`",),
         "{text}"
     );
     assert!(text.contains("4 | start = \"hand\""), "{text}");
-    assert!(text.contains("^"), "{text}");
+    assert!(text.contains("^^^^^^"), "{text}");
+}
+
+#[test]
+fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
+    let root = fresh();
+    std::fs::write(
+        root.path().join("rbm.toml"),
+        "# Services as systemd units, turned from ros2_services.yaml.\n\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\n\n\
+         [[service]]\nname = \"b\"\ncommand = \"b\"\n",
+    )
+    .unwrap();
+    let output = rbm()
+        .args(["list"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains("rbm.toml:7:3: unknown field `service`"),
+        "{text}"
+    );
+    assert!(text.contains("7 | [[service]]"), "{text}");
+    assert!(text.contains("  |   ^^^^^^^"), "{text}");
 }
