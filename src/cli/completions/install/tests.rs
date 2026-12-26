@@ -199,6 +199,36 @@ fn staged_user_install_never_touches_startup_files() {
 }
 
 #[test]
+fn the_hook_of_fish_follows_xdg_config_home() {
+    let home = TempDir::new().unwrap();
+    let mut own = account(home.path().to_path_buf());
+    own.config_home = Some(home.path().join("xdg"));
+    let target = InstallTarget::new(InstallScope::User, None, own, Environment::default());
+    let (shell, _) = text_shell();
+    let selected = vec![CompletionShell::Fish];
+
+    install_hooks(&target, &selected, &shell).unwrap();
+    let file = home.path().join("xdg/fish/config.fish");
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .contains(startup::BLOCK_BEGIN),
+    );
+    assert!(
+        !home.path().join(".config/fish/config.fish").exists(),
+        "fish reads nothing under ~/.config while XDG_CONFIG_HOME is set"
+    );
+    // The completion file is under the same directory.
+    assert_eq!(
+        home.path().join("xdg/fish/completions/rbm.fish"),
+        target.completion_path(CompletionShell::Fish)
+    );
+
+    uninstall_hooks(&target, &selected, &shell).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
 fn uninstall_reports_missing_files_without_failing() {
     let stage = TempDir::new().unwrap();
     let target = target(InstallScope::System, Some(stage.path()));

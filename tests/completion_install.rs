@@ -767,6 +767,57 @@ complete --do-complete="rbm set co""#;
 }
 
 #[test]
+fn fish_hooks_follow_xdg_config_home_into_a_new_fish() {
+    let Some(fish) = find_program("fish") else {
+        eprintln!("skipped: fish is not installed");
+        return;
+    };
+    let (temp, path) = user_sandbox();
+    if rbm_is_reachable_without_the_hook(&path) {
+        return;
+    }
+    let home = temp.path();
+    let xdg = home.join("xdg");
+    // The same variable when rbm writes and when the shell reads.
+    let mut command = rbm();
+    command.args(["set", "completion", "install", "--user", "--shell", "fish"]);
+    let install = in_home(&mut command, home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .expect("install user completions");
+    assert!(install.status.success(), "stderr was: {}", stderr(&install));
+    assert!(xdg.join("fish/config.fish").is_file());
+    assert!(xdg.join("fish/completions/rbm.fish").is_file());
+    assert!(
+        !home.join(".config").exists(),
+        "fish reads nothing under ~/.config while XDG_CONFIG_HOME is set"
+    );
+
+    let probe = r#"command -v rbm >/dev/null; or exit 9
+contains $HOME/.local/bin $PATH; or exit 8
+complete --do-complete="rbm set co""#;
+    let output = Command::new(&fish)
+        .args(["-c", probe])
+        .env("HOME", home)
+        .env("PATH", &path)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .expect("run fish");
+    assert!(
+        output.status.success(),
+        "fish probe failed: {}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).starts_with("completion\t"),
+        "fish candidates were: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn bash_startup_hooks_reach_login_and_interactive_shells() {
     let Some(bash) = find_program("bash") else {
         eprintln!("skipped: bash is not installed");

@@ -258,11 +258,11 @@ Completion is dynamic. Each installed file is a small registration script that a
 
 Where a shell does not look by itself, `rbm` adds a small managed block to the startup file of each installed shell and removes it again on uninstall:
 
-| Shell | Startup file                      | The block arranges                               |
-| ----- | --------------------------------- | ------------------------------------------------ |
-| bash  | `~/.bashrc` and `~/.bash_profile` | `~/.local/bin` on `PATH` (user install)          |
-| zsh   | `~/.zshenv`                       | `PATH`, and the completion directory on `$fpath` |
-| fish  | `~/.config/fish/config.fish`      | `PATH` (user install)                            |
+| Shell  | Startup file                                                          | The block arranges                                |
+| ------ | --------------------------------------------------------------------- | ------------------------------------------------- |
+| bash   | `~/.bashrc` and `~/.bash_profile`                                     | `~/.local/bin` on `PATH` (user install)           |
+| zsh    | `~/.zshenv`                                                           | `PATH`, and the completion directory on `$fpath`  |
+| fish   | `$XDG_CONFIG_HOME/fish/config.fish`, or `~/.config/fish/config.fish`  | `PATH` (user install)                             |
 
 The files can also be managed by hand, under `rbm set completion`. A file in place as rbm would write it is left as it is and said to be unchanged, and with every one in place `--global` asks for no password:
 
@@ -421,7 +421,7 @@ rbm set ros2 --global                        # /etc/profile and /etc/environment
 
 ### Files touched and safety
 
-`~/.bashrc`, `~/.bash_profile` (or `.profile`), `~/.zshrc` and `~/.config/fish/config.fish`: those of the shells that are installed, or whose file is there already. `--global` writes `/etc/profile` and `/etc/environment` instead, as root. A startup file that only root may write is written as root too: the password is asked for before the first question.
+`~/.bashrc`, `~/.bash_profile` (or `.profile`), `~/.zshrc` and the `config.fish` of fish, `$XDG_CONFIG_HOME/fish/config.fish` when `XDG_CONFIG_HOME` is set and `~/.config/fish/config.fish` otherwise: those of the shells that are installed, or whose file is there already. `--global` writes `/etc/profile` and `/etc/environment` instead, as root. A startup file that only root may write is written as root too: the password is asked for before the first question.
 
 - **Existing assignments change in place.** An assignment a file already has is changed where it is, never duplicated.
 - **The rest goes into one block of rbm's**, at the end of the file, which `rbm set ros2` finds again next time.

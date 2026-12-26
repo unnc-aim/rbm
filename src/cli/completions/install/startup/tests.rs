@@ -63,14 +63,14 @@ fn startup_files_follow_where_each_shell_reads_them() {
     let home = Path::new("/home/ros");
     assert_eq!(
         vec![PathBuf::from("/home/ros/.zshenv")],
-        startup_files(CompletionShell::Zsh, home)
+        startup_files(CompletionShell::Zsh, home, None)
     );
     assert_eq!(
         vec![PathBuf::from("/home/ros/.config/fish/config.fish")],
-        startup_files(CompletionShell::Fish, home)
+        startup_files(CompletionShell::Fish, home, None)
     );
     // No login file yet: .profile is the one that will be created.
-    let files = startup_files(CompletionShell::Bash, home);
+    let files = startup_files(CompletionShell::Bash, home, None);
     assert_eq!(
         vec![
             PathBuf::from("/home/ros/.bashrc"),
@@ -82,10 +82,38 @@ fn startup_files_follow_where_each_shell_reads_them() {
 }
 
 #[test]
+fn fish_reads_its_config_file_under_xdg_config_home() {
+    let home = Path::new("/home/ros");
+    let config = Path::new("/tmp/probe/.config");
+    // fish reads $XDG_CONFIG_HOME/fish/config.fish then, and nothing else.
+    assert_eq!(
+        vec![PathBuf::from("/tmp/probe/.config/fish/config.fish")],
+        startup_files(CompletionShell::Fish, home, Some(config))
+    );
+    // The variable may have changed since a block was written.
+    assert_eq!(
+        vec![
+            PathBuf::from("/tmp/probe/.config/fish/config.fish"),
+            PathBuf::from("/home/ros/.config/fish/config.fish"),
+        ],
+        every_startup_file(CompletionShell::Fish, home, Some(config))
+    );
+    // The default directory named by the variable is one place, not two.
+    assert_eq!(
+        vec![PathBuf::from("/home/ros/.config/fish/config.fish")],
+        every_startup_file(
+            CompletionShell::Fish,
+            home,
+            Some(Path::new("/home/ros/.config"))
+        )
+    );
+}
+
+#[test]
 fn bash_hook_prefers_the_login_file_that_exists() {
     let home = TempDir::new().unwrap();
     fs::write(home.path().join(".bash_profile"), "echo hi\n").unwrap();
-    let files = startup_files(CompletionShell::Bash, home.path());
+    let files = startup_files(CompletionShell::Bash, home.path(), None);
     assert_eq!(
         vec![
             home.path().join(".bashrc"),

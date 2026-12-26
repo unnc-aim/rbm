@@ -52,7 +52,7 @@ pub(crate) use engine::values::service_completer;
 pub(crate) use engine::values::submodule_completer;
 pub use engine::{config_file_completer, directory_completer, handle_complete_env};
 pub(crate) use install::paths::Environment;
-pub(crate) use install::startup::{Account, current_account};
+pub(crate) use install::startup::{Account, current_account, fish_config_file};
 
 use super::args::CompletionCommand;
 use super::error::CliResult;

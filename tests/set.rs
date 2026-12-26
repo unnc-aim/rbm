@@ -77,6 +77,32 @@ fn a_variable_goes_into_a_block_of_rbm_s_in_the_startup_files() {
 }
 
 #[test]
+fn the_variables_of_fish_follow_its_config_directory() {
+    let home = home();
+    let xdg = home.path().join("xdg");
+    // fish reads $XDG_CONFIG_HOME/fish/config.fish then, and nothing under ~/.config.
+    let output = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(["set", "ros2", "--domain-id", "42"])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env_remove("SUDO_ASKPASS")
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    if support::which("fish").is_some() {
+        assert_eq!(
+            "# >>> rbm ROS environment >>>\nset -gx ROS_DOMAIN_ID 42\n# <<< rbm ROS environment <<<\n",
+            read(&xdg.join("fish/config.fish"))
+        );
+        assert!(!home.path().join(".config/fish/config.fish").exists());
+    } else {
+        assert!(!xdg.join("fish/config.fish").exists());
+    }
+}
+
+#[test]
 fn an_assignment_the_file_already_has_is_changed_where_it_is() {
     let home = home();
     std::fs::write(

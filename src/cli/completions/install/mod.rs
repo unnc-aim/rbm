@@ -212,10 +212,11 @@ impl InstallTarget {
     }
 
     fn startup_files(&self, shell: CompletionShell, every_file: bool) -> Vec<StartupFile> {
+        let config_home = self.account.config_home.as_deref();
         let files = if every_file {
-            startup::every_startup_file(shell, &self.account.home)
+            startup::every_startup_file(shell, &self.account.home, config_home)
         } else {
-            startup::startup_files(shell, &self.account.home)
+            startup::startup_files(shell, &self.account.home, config_home)
         };
         files
             .into_iter()

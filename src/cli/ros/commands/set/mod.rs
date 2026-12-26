@@ -17,7 +17,7 @@ pub(in crate::cli) mod values;
 use std::path::PathBuf;
 
 use crate::cli::args::{CompletionShell, Given, Options};
-use crate::cli::completions::{Account, Environment, current_account};
+use crate::cli::completions::{Account, Environment, current_account, fish_config_file};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
 use crate::cli::ros::terminal::prompt::Prompts;
@@ -231,7 +231,8 @@ fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
         (CompletionShell::Zsh, home.join(".zshrc"), Syntax::Shell),
         (
             CompletionShell::Fish,
-            home.join(".config/fish/config.fish"),
+            // Where fish looks for it, as the completion install does.
+            fish_config_file(account.config_home.as_deref(), home),
             Syntax::Fish,
         ),
     ] {
