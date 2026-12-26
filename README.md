@@ -103,6 +103,17 @@ Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64
 sudo apt install ./rbm_0.1.0-1_amd64.deb
 ```
 
+### Upgrade
+
+An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest release in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
+
+```bash
+rbm upgrade
+rbm upgrade --dry-run
+```
+
+`--releases URL` names another index, as `RBM_RELEASES_URL` does for the installer. Packages are upgraded by the package manager.
+
 ### Compatibility
 
 | System                                      | `x86_64`  | `aarch64`  | How it is checked                                                                                   |
@@ -130,7 +141,7 @@ The Linux binaries are static, so no particular glibc version is required. On ma
 
 ### Uninstall
 
-An install made by `install.sh` is removed by the `uninstall.sh` shipped in the same release archive. Packages are removed by the package manager.
+An install made by `install.sh` is removed by the `uninstall.sh` shipped in the same release archive, and upgraded by `rbm upgrade`. Packages are removed by the package manager.
 
 ```bash
 ./uninstall.sh            # detects the scope of the existing install
@@ -143,7 +154,7 @@ sudo apt remove rbm
 rbm [OPTIONS] <COMMAND>
 ```
 
-Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine The other commands run as anyone.
+Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine, and `rbm upgrade` for an install under `/usr/local`. The other commands run as anyone.
 
 | Command                                      | Short form  | What it does                                                                                                                     |
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,6 +176,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
 | `rbm set ros2 … \| completion … \| build …`  |             | Writes the ROS 2 DDS variables into shell startup files, installs the shell completion, and sets the defaults of `colcon build`  |
+| `rbm upgrade`                                |             | Replaces rbm with the latest release, where it was installed                                                                     |
 
 A short form is the same command under a shorter spelling: `rbm ls` is `rbm list`. It takes the same options, and it completes on its own.
 
@@ -181,15 +193,15 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 
 | Option                      | Commands                                                                                              | What it does                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `-c`, `--user`, `--global`  | Every command but `set`                                                                               | Which `rbm.toml` is worked on                                                          |
+| `-c`, `--user`, `--global`  | Every command but `set` and `upgrade`                                                                 | Which `rbm.toml` is worked on                                                          |
 | `-a`, `--all`               | `install`, `apply`, `update`, `uninstall`, and `start` with its kind                                  | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
 | `-f`, `--force`             | `init`, `install`, `apply`, `update`, `uninstall`, `prune`, `set ros2`, `submodule add` and `remove`  | Take yes for every question                                                            |
-| `-d`, `--dry-run`           | The same, `start` with its kind, `build` and `set build`                                              | List what would be done without changing anything                                      |
+| `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set build` and `upgrade`                                   | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                                         | As in Cargo: coloring, diagnostic details, no status lines                             |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` for `init`, `-l`, `--machine` and `--json` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `-u` for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
 
-**Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set`
+**Actions:** `init` · `install` · `apply` · `update` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set` · `upgrade`
 
 ### Action reference
 
@@ -207,6 +219,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — `ros2` writes the ROS DDS variables into the startup files of the shells, `completion` manages the shell completion, and `build` sets the defaults of `colcon build` for the user or for the machine. Each takes its own options after its name. See [ROS DDS environment](#ros-dds-environment-rbm-set-ros2).
+- **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index. **Requires root for all users.** See [Upgrade](#upgrade).
 
 ### Exit codes
 
@@ -217,7 +230,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `101` | rbm could not do it; the error says what, and often what to do   |
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
-`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`.
+`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release.
 
 The columns of `rbm status` are as wide as their widest cell. In a terminal narrower than the table, the columns on the right are cut short with `...`, the description first; when the output goes to a file or a pipe, nothing is cut.
 
@@ -781,7 +794,7 @@ Nowhere else: each unit file, and each plist, ends with the `rbm.toml` it came f
 
 A command that changes system services, or the files of the machine, needs root. Typed in a terminal, `rbm apply` runs again through `sudo` with the same arguments, and `sudo` asks for the password right there: on the terminal, or on standard input where that is the only terminal, as under a tool that opens one for the command. With `SUDO_ASKPASS` set, that program asks instead, a terminal or not. `sudo` in front works as always, and from a script, where nobody could answer, the command stops and says to rerun it that way. The password is asked for only once what needs no root is done, so a wrong name is told first. Either way only a file of root, or of the user who typed the command, is run.
 
-The same is asked for a config file, or a shell startup file, that only root may write, for `logs` and `status --long` where this user may not read the journal of the machine; joining the group `systemd-journal` spares the journal. A `--dry-run` changes nothing, so it needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
+The same is asked for a config file, or a shell startup file, that only root may write, for `logs` and `status --long` where this user may not read the journal of the machine, and for `rbm upgrade` of an install under `/usr/local`; joining the group `systemd-journal` spares the journal. A `--dry-run` changes nothing, so it needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
 
 ### Can the services run on macOS?
 
@@ -814,6 +827,7 @@ src/
     ├── mod.rs                   # run, and dispatch to a group
     ├── color.rs, shell.rs, style.rs, context.rs, error.rs   # what Cargo's output looks like
     ├── root.rs                  # running as root, and getting there through sudo
+    ├── upgrade.rs               # `rbm upgrade`, through the installer of a release, which is built in
     ├── test_support.rs
     ├── args/                    # the command line
     ├── completions/             # the dynamic completion, and `set completion`
@@ -868,7 +882,7 @@ Tests sit at the end of the file they test while they are short. Past about 200 
 
 ### Adding a command
 
-Add a variant to `Commands` in `src/cli/args/mod.rs` and a branch to the dispatch in `src/cli/ros/commands/mod.rs`, then write the command in a file of its own under `src/cli/ros/commands/`. A command reads its arguments and reports; what it does belongs next to what the others do, in `config/`, `deploy/`, `inspect/` or `terminal/`. Use the `Shell` for output: status and diagnostics go to stderr, results go to stdout. Report progress with `status`, remarks with `note`, and failures through `CliError`, which takes a `help` line whenever there is something to do instead. `Scope` goes on every command that works on a file, and `Switches` on the ones that ask or change something, so that each help page lists only what the command takes.
+Add a variant to `Commands` in `src/cli/args/mod.rs` and a branch to the dispatch in `src/cli/ros/commands/mod.rs`, then write the command in a file of its own under `src/cli/ros/commands/`, or beside it in `src/cli/` where it is about rbm itself rather than about a workspace, as `upgrade` is. A command reads its arguments and reports; what it does belongs next to what the others do, in `config/`, `deploy/`, `inspect/` or `terminal/`. Use the `Shell` for output: status and diagnostics go to stderr, results go to stdout. Report progress with `status`, remarks with `note`, and failures through `CliError`, which takes a `help` line whenever there is something to do instead. `Scope` goes on every command that works on a file, and `Switches` on the ones that ask or change something, so that each help page lists only what the command takes.
 
 Dynamic values, such as service names read from the workspace configuration, are completed by attaching a custom completer to the argument:
 

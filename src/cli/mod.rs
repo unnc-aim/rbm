@@ -10,6 +10,7 @@ mod shell;
 pub mod style;
 #[cfg(test)]
 mod test_support;
+mod upgrade;
 
 use std::sync::LazyLock;
 

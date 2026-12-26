@@ -32,6 +32,7 @@ use crate::cli::ros::deploy::systemd::{self, Systemd};
 use crate::cli::ros::deploy::{Manager, Session};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::{DIVIDER, Shell};
+use crate::cli::upgrade;
 
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
     match command {
@@ -116,6 +117,9 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         Commands::List { machine, .. } => list::run(options, shell, *machine),
         Commands::Prune { .. } => units::prune(options, shell),
         Commands::Submodule { command, .. } => submodule::run(command.as_ref(), options, shell),
+        Commands::Upgrade { releases, plan } => {
+            upgrade::run(releases.as_deref(), plan.dry_run, shell)
+        }
     }
 }
 
@@ -363,7 +367,7 @@ fn changing_when<T>(
 /// An exit code of a program that was run as it was, such as `systemctl
 /// status`, `launchctl print` or `colcon build`: zero is success, anything
 /// else is passed on for scripts.
-pub(super) fn pass_on(code: i32) -> CliResult<()> {
+pub(in crate::cli) fn pass_on(code: i32) -> CliResult<()> {
     if code == 0 {
         Ok(())
     } else {

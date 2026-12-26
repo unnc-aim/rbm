@@ -2,7 +2,7 @@
 //! run again through `sudo` when it was started from a terminal, so that
 //! `sudo` asks for the password where the command was typed.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -26,6 +26,25 @@ pub fn is_root() -> bool {
 /// `SUDO_ASKPASS` set, that program asks instead, a terminal or not. In any
 /// other case `refused` is the error, which says what needs root.
 pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
+    elevate(shell, refused, [])
+}
+
+/// [`require`], with arguments for the run as root beyond those of this one:
+/// for what the environment of this process holds and `sudo` hands on to
+/// nothing.
+pub fn require_with(
+    shell: &Shell,
+    refused: CliError,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> CliResult<()> {
+    elevate(shell, refused, arguments)
+}
+
+fn elevate(
+    shell: &Shell,
+    refused: CliError,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> CliResult<()> {
     if is_root() {
         return Ok(());
     }
@@ -44,6 +63,7 @@ pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
         .arg("--")
         .arg(executable()?)
         .args(std::env::args_os().skip(1))
+        .args(arguments)
         .exec();
     Err(CliError::from(
         anyhow::Error::new(error).context("could not run sudo"),

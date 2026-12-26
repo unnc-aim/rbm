@@ -318,6 +318,24 @@ fn a_short_form_of_a_command_completes_on_its_own() {
 }
 
 #[test]
+fn upgrade_offers_what_it_takes() {
+    let fixture = fixture();
+    // It works on no file of a workspace, so it offers no scope.
+    assert_eq!(
+        "--dry-run",
+        offered("bash", &fixture.root, &["rbm", "upgrade", "--dr"])
+    );
+    assert_eq!(
+        "--releases",
+        offered("bash", &fixture.root, &["rbm", "upgrade", "--rel"])
+    );
+    assert_eq!(
+        "",
+        offered("bash", &fixture.root, &["rbm", "upgrade", "--u"])
+    );
+}
+
+#[test]
 fn the_commands_over_the_units_offer_the_services_too() {
     let fixture = fixture();
 

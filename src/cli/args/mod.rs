@@ -496,6 +496,14 @@ pub enum Commands {
         command: SetCommand,
     },
 
+    /// Replace the rbm that runs with the latest release
+    Upgrade {
+        /// Take the release from this index, in place of GitHub
+        #[arg(long, value_name = "URL", display_order = OWN)]
+        releases: Option<String>,
+        #[command(flatten)]
+        plan: Plan,
+    },
 }
 
 impl Commands {
@@ -559,6 +567,8 @@ impl Commands {
             }
             // The subcommands have options of their own.
             Commands::Set { .. } => (None, Switches::default()),
+            // No file of a workspace is worked on.
+            Commands::Upgrade { plan, .. } => (None, Switches::from(plan)),
         }
     }
 }
@@ -628,6 +638,7 @@ impl Commands {
             Commands::Add { .. } => "add",
             Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",
+            Commands::Upgrade { .. } => "upgrade",
         }
     }
 }

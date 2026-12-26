@@ -327,6 +327,7 @@ A service is named by its unit or without the suffix, and several can be named.
 | `set -d`, `-r`, `-l`                                  | `rbm set ros2 --domain-id`, `--rmw`, `--localhost-only`. In `rbm`, `-d` is `--dry-run`, and `-r` belongs to `logs`  |
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`; zsh and fish as well                              |
 | `makefile`                                            | nothing                                                                                                             |
+| `upgrade`                                             | `rbm upgrade`                                                                                                       |
 | nothing                                               | `rbm build`, `rbm set build`, `rbm prune`, `rbm submodule`                                                          |
 
 ### One workspace, both files

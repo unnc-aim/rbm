@@ -119,6 +119,7 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
         vec!["rbm", "-c", "x.toml", "set", "ros2", "--global"],
         vec!["rbm", "--global", "set", "completion", "install"],
         vec!["rbm", "--user", "set", "build"],
+        vec!["rbm", "--user", "upgrade"],
     ] {
         let cli = parse_from(arguments.clone()).unwrap();
         let error = Options::from(&cli).expect_err("a command without a file");
@@ -145,12 +146,21 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "prune", "--all"],
         vec!["rbm", "submodule", "status", "--force"],
         vec!["rbm", "submodule", "--force"],
+        vec!["rbm", "upgrade", "--force"],
+        vec!["rbm", "upgrade", "--all"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");
     }
     // What a command takes, it takes after its name.
     for arguments in [
+        vec![
+            "rbm",
+            "upgrade",
+            "-d",
+            "--releases",
+            "https://example.com/rbm/releases",
+        ],
         vec!["rbm", "set", "ros2", "--force", "--dry-run", "--global"],
         vec!["rbm", "init", "-f", "-d"],
         vec!["rbm", "uninstall", "-a", "-f", "-d", "--user"],
@@ -443,6 +453,36 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
             .to_string()
             .contains("is an option of `rbm set ros2`")
     );
+}
+
+#[test]
+fn upgrade_takes_an_index_and_a_dry_run() {
+    let Commands::Upgrade { releases, plan } = parse_from([
+        "rbm",
+        "upgrade",
+        "--releases",
+        "https://example.com/rbm/releases",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("expected `upgrade`")
+    };
+    assert_eq!(
+        Some("https://example.com/rbm/releases".to_string()),
+        releases
+    );
+    assert!(!plan.dry_run);
+
+    // Both stand alone, and the release index takes what it is given.
+    let Commands::Upgrade { releases, plan } =
+        parse_from(["rbm", "upgrade", "-d"]).unwrap().command
+    else {
+        panic!("expected `upgrade`")
+    };
+    assert_eq!(None, releases);
+    assert!(plan.dry_run);
+    assert!(parse_from(["rbm", "upgrade", "--releases"]).is_err());
 }
 
 #[test]
