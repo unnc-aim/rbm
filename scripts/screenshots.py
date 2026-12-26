@@ -59,14 +59,14 @@ environment.ROS_DOMAIN_ID = 42
 environment.ROS_LOCALHOST_ONLY = "1"
 
 # Example of a service that:
-#  - is kept running by `stop = "manual"`: apply, update and uninstall leave it alone
+#  - is kept running by `stop = "manual"`: apply and uninstall leave it alone
 #  - runs a globally installed package (foxglove_bridge from /opt/ros), so it carries
 #    its own `source_scripts` and does not depend on this workspace being built
 [[services]]
 name = "foxglove-bridge"
 command = "ros2 launch foxglove_bridge foxglove_bridge_launch.xml"
 description = "ROS2 Foxglove Bridge"
-# Optional: default false. Left running by apply, update and uninstall, as a bridge
+# Optional: default false. Left running by apply and uninstall, as a bridge
 # clients stay connected to. Stop or restart it on demand: `rbm stop foxglove-bridge`.
 stop = "manual"
 # Optional: in place of the `source_scripts` of [default], for a globally installed package.

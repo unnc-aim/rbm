@@ -362,8 +362,9 @@ fn commands(ros1: bool, files: &str) -> String {
         r#"# Supported commands, each on the nearest rbm.toml by default:
 #   rbm add             ask which packages to run, and write the services
 #   rbm install         write the {files}; nothing is started
-#   rbm apply           write the {files}, start the services, enable them on boot
-#   rbm update          stop what it ran before, remove what is gone, apply
+#   rbm apply           write the {files}, start the services, enable them on boot,
+#                       restart those whose file changed, and take down what the
+#                       file no longer has
 #   rbm uninstall       stop, disable and remove the services
 #   rbm status          see what the services are doing
 # {rest}

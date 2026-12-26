@@ -680,18 +680,21 @@ fn logs_reads_the_journal_as_whoever_runs_it() {
 }
 
 #[test]
-fn add_with_update_asks_for_root_before_the_wizard() {
+fn add_with_apply_asks_for_root_before_the_wizard() {
     // Root is asked for no password, and needs no `sudo`.
     if is_root() {
         return;
     }
     let machine = Machine::new();
-    let output = support::rbm_run(&machine.workspace, &["add", "-u"]);
-    assert_eq!(Some(101), output.status.code());
-    let stderr = support::stderr(&output);
-    assert!(
-        stderr.contains("`rbm add -u` changes system services, which needs root"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("Discovering"), "{stderr}");
+    // By the long flag and by its short form, `-a`.
+    for flag in ["--apply", "-a"] {
+        let output = support::rbm_run(&machine.workspace, &["add", flag]);
+        assert_eq!(Some(101), output.status.code(), "{flag}");
+        let stderr = support::stderr(&output);
+        assert!(
+            stderr.contains("`rbm add --apply` changes system services, which needs root"),
+            "{flag}: {stderr}"
+        );
+        assert!(!stderr.contains("Discovering"), "{flag}: {stderr}");
+    }
 }

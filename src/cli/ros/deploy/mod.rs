@@ -70,7 +70,8 @@ pub struct Installed {
     pub enable_now: Vec<String>,
     /// To start only: `enable = false`.
     pub start_only: Vec<String>,
-    /// To restart: kept running by `stop = "manual"`, but their unit changed.
+    /// To restart: running a unit file that this run wrote again, kept
+    /// running by `stop = "manual"` or not.
     pub restart: Vec<String>,
     /// To enable for boot only: unchanged, and kept running.
     pub enable_only: Vec<String>,
@@ -80,13 +81,6 @@ pub struct Installed {
     pub skipped: Vec<String>,
     /// Written by this install: put in place, or brought up to date.
     pub written: Vec<String>,
-}
-
-impl Installed {
-    /// The units that `apply` starts or restarts.
-    fn started(&self) -> usize {
-        self.enable_now.len() + self.start_only.len() + self.restart.len()
-    }
 }
 
 /// The services of a tree, filled in.
@@ -364,8 +358,40 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
     Ok(installed)
 }
 
-/// Install, then bring the services up the way the files describe.
-pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
+/// The units these files deployed before and no longer define.
+pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
+    let registry = Registry::read(&family.unit_dirs());
+    family
+        .tree
+        .iter()
+        .flat_map(|workspace| registry.from(&workspace.key()))
+        .filter(|previous| !units.iter().any(|unit| unit.unit == **previous))
+        .collect()
+}
+
+/// Bring the machine in line with the files. What they no longer define is
+/// taken down first; then the unit files are written, and every service is
+/// brought up the way its file describes it. A service that is up as its file
+/// wants it already is left alone, and one that runs a unit file written again
+/// is restarted, so that it runs what the file says now. A service whose unit
+/// file is missing a source script is left as it is, running or not.
+pub fn apply(session: &Session, family: &Family, units: &[Unit], whole: bool) -> CliResult<()> {
+    if whole {
+        let stale = stale(family, units);
+        if stale.is_empty() {
+            session
+                .shell
+                .verbose_status("Checked", "no unit of these files is gone from them");
+        } else {
+            remove(
+                session,
+                &family.unit_dirs(),
+                &stale,
+                "no longer in the config",
+            )?;
+        }
+    }
+
     let mut installed = install(session, units)?;
     // On a dry run the planned commands say everything there is to say.
     let live = !session.manager.is_dry_run();
@@ -375,7 +401,7 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
     session.manager.park(&installed.deferred_start)?;
 
     // A service that is active, and enabled where the file says so, already
-    // is left alone.
+    // is left alone; one that runs a file written again is restarted.
     settle(session.manager.as_ref(), &mut installed);
 
     // Under launchd one service is started after another, by hand as it were:
@@ -383,6 +409,7 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
     if session.manager.flavour() == Flavour::Launchd {
         installed.enable_now = in_order(units, &installed.enable_now);
         installed.start_only = in_order(units, &installed.start_only);
+        installed.restart = in_order(units, &installed.restart);
     }
 
     if !installed.enable_now.is_empty() {
@@ -424,12 +451,13 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
         }
         session.manager.start_only(&installed.start_only)?;
     }
+
     if !installed.restart.is_empty() {
         if live {
             session.shell.status(
                 "Restarting",
                 format!(
-                    "{}: {} configuration changed",
+                    "{}: {} unit file changed",
                     join(&installed.restart),
                     their(&installed.restart)
                 ),
@@ -444,18 +472,31 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
             .status("Finished", "dry run: nothing was changed");
         return Ok(());
     }
-    let kept = installed.units.len().saturating_sub(
-        installed.started() + installed.deferred_start.len() + installed.settled.len(),
-    );
-    let mut count = format!("{} started", installed.started());
+    // One that is restarted counts as restarted, and as nothing else.
+    let restarted = |unit: &String| installed.restart.contains(unit);
+    let started = installed
+        .enable_now
+        .iter()
+        .chain(&installed.start_only)
+        .filter(|unit| !restarted(unit))
+        .count();
+    let on_demand = installed
+        .deferred_start
+        .iter()
+        .filter(|unit| !restarted(unit))
+        .count();
+    let kept = installed
+        .units
+        .len()
+        .saturating_sub(started + installed.restart.len() + on_demand + installed.settled.len());
+    let mut count = format!("{started} started");
+    if !installed.restart.is_empty() {
+        count += &format!(", {} restarted", installed.restart.len());
+    }
     if !installed.settled.is_empty() {
         count += &format!(", {} running already", installed.settled.len());
     }
-    count += &format!(
-        ", {} installed on demand, {} kept running",
-        installed.deferred_start.len(),
-        kept
-    );
+    count += &format!(", {on_demand} installed on demand, {kept} kept running");
     session.shell.status("Finished", count);
     if !installed.start_only.is_empty() {
         session.shell.note(format!(
@@ -504,102 +545,67 @@ fn in_order(units: &[Unit], chosen: &[String]) -> Vec<String> {
     order
 }
 
-/// Take out of what `apply` would enable or start the services that are so
-/// already, and count them as settled.
+/// Take out of what `apply` would enable or start the services that are up
+/// as their files want them already, and count them as settled. A service
+/// that runs a unit file written again in this run is restarted instead: it
+/// still runs what the file said before. It is enabled too where the file says
+/// so and it is not, and one that starts only on demand is left running.
 fn settle(manager: &dyn Manager, installed: &mut Installed) {
     let Some(known) = manager.known(&installed.units) else {
         return;
     };
-    let active = |unit: &String, enabled: bool| {
-        known.iter().any(|state| {
-            state.id == *unit
-                && state.active_state == "active"
-                && (!enabled || state.unit_file_state == "enabled")
-        })
+    let running = |unit: &String| {
+        known
+            .iter()
+            .any(|state| state.id == *unit && state.active_state == "active")
     };
-    installed.enable_now.retain(|unit| {
-        if active(unit, true) {
-            installed.settled.push(unit.clone());
-            false
-        } else {
-            true
+    let enabled = |unit: &String| {
+        known
+            .iter()
+            .any(|state| state.id == *unit && state.unit_file_state == "enabled")
+    };
+    let mut restart = Vec::new();
+    let mut takes_change = |unit: &String| {
+        let runs_the_old_file = running(unit) && installed.written.contains(unit);
+        if runs_the_old_file {
+            restart.push(unit.clone());
         }
+        runs_the_old_file
+    };
+
+    installed.enable_now.retain(|unit| {
+        if takes_change(unit) {
+            return !enabled(unit);
+        }
+        if running(unit) && enabled(unit) {
+            installed.settled.push(unit.clone());
+            return false;
+        }
+        true
     });
     installed.start_only.retain(|unit| {
-        if active(unit, false) {
+        if takes_change(unit) {
+            return false;
+        }
+        if running(unit) {
             installed.settled.push(unit.clone());
-            false
-        } else {
-            true
+            return false;
         }
+        true
     });
-}
-
-/// Bring the manager in line with the files: stop what it deployed before,
-/// remove what the files no longer define, then apply. Of the services named, only
-/// they are stopped and applied, and what the files no longer define is left
-/// for an update of the whole workspace.
-pub fn update(session: &Session, family: &Family, chosen: &[Unit], whole: bool) -> CliResult<()> {
-    let registry = Registry::read(&family.unit_dirs());
-    let mut previous: Vec<String> = family
-        .tree
-        .iter()
-        .flat_map(|workspace| registry.from(&workspace.key()))
-        .collect();
-    if !whole {
-        previous.retain(|unit| chosen.iter().any(|named| &named.unit == unit));
+    // One that starts only on demand is left to whoever started it, unless
+    // its unit file changed: then it is restarted, and left running.
+    for unit in &installed.deferred_start {
+        takes_change(unit);
     }
-
-    // A service whose source script is missing stays as it is, running or not.
-    let ready: Vec<String> = chosen
-        .iter()
-        .filter(|unit| unit.source_scripts.iter().all(|script| script.is_file()))
-        .map(|unit| unit.unit.clone())
-        .collect();
-    let guarded: Vec<String> = chosen
-        .iter()
-        .filter(|unit| unit.stop == Policy::Manual && !session.include_manual)
-        .map(|unit| unit.unit.clone())
-        .collect();
-
-    let stop_before: Vec<String> = previous
-        .iter()
-        .filter(|unit| ready.contains(unit) && !guarded.contains(unit))
-        .cloned()
-        .collect();
-    if !stop_before.is_empty() {
-        session.shell.status(
-            "Stopping",
-            format!(
-                "{} before updating {}",
-                join(&stop_before),
-                them(&stop_before)
-            ),
-        );
-        session.manager.halt(&stop_before);
-    }
-
-    if whole {
-        let stale: Vec<String> = previous
-            .iter()
-            .filter(|previous| !chosen.iter().any(|unit| &unit.unit == *previous))
-            .cloned()
-            .collect();
-        if stale.is_empty() {
-            session
-                .shell
-                .verbose_status("Checked", "no stale units belong to these files");
-        } else {
-            remove(
-                session,
-                &family.unit_dirs(),
-                &stale,
-                "no longer in the config",
-            )?;
+    // One kept running whose file changed, which said yes to the stop, is
+    // restarted whether it runs or not.
+    for unit in &installed.restart {
+        if !restart.contains(unit) {
+            restart.push(unit.clone());
         }
     }
-
-    apply(session, chosen)
+    installed.restart = restart;
 }
 
 /// Stop, disable and remove the services. A service that is kept running

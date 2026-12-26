@@ -4,7 +4,7 @@
 //! One file per command: [`init`], [`add`], [`build`], [`set`], [`status`],
 //! [`logs`] and [`list`]. The ones that are a few lines each sit together:
 //! [`lifecycle`] has `start`, `stop`, `restart`, `enable` and `disable`, and
-//! [`units`] has `install`, `apply`, `update`, `uninstall` and `prune`.
+//! [`units`] has `install`, `apply`, `uninstall` and `prune`.
 //! [`submodule`] is a command with subcommands of its own, one file each.
 
 pub(in crate::cli) mod add;
@@ -44,7 +44,7 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             target,
             all_packages,
             external,
-            update,
+            apply,
             list,
             choices,
             ..
@@ -53,7 +53,7 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                 target: target.as_deref(),
                 all_packages: *all_packages,
                 external: *external,
-                update: *update,
+                apply: *apply,
                 list: *list,
                 choices,
             },
@@ -94,7 +94,6 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         },
         Commands::Install { services, .. } => units::install(options, shell, services),
         Commands::Apply { services, .. } => units::apply(options, shell, services),
-        Commands::Update { services, .. } => units::update(options, shell, services),
         Commands::Uninstall { services, .. } => units::uninstall(options, shell, services),
         Commands::Start { services, .. } => lifecycle::start(options, shell, services),
         Commands::Stop { services, .. } => lifecycle::stop(options, shell, services),
@@ -302,33 +301,13 @@ fn writable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), mode) == 0 }
 }
 
-/// A command that changes what the service manager runs: root, and files that may be
-/// run as root. What needs no root comes first, so that a wrong file or a
-/// wrong name is told without a password being asked for; `plan` is made once
+/// A command that changes what the service manager runs: root, and files that
+/// may be run as root. What needs no root comes first, so that a wrong file or
+/// a wrong name is told without a password being asked for; `plan` is made once
 /// more as root. With services named, the session is told so, and they are
-/// acted on whatever `start` and `stop` say.
-fn changing<T>(
-    options: &Options,
-    shell: &Shell,
-    action: &str,
-    requested: &[String],
-    plan: impl Fn(&Family) -> CliResult<T>,
-    operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
-) -> CliResult<()> {
-    changing_when(
-        options,
-        shell,
-        action,
-        requested,
-        plan,
-        |_, _, _| true,
-        operation,
-    )
-}
-
-/// As [`changing`], for a command that may find its work done: `for_root`
-/// says of the plan whether anything is left that needs root, and where
-/// nothing is, no password is asked for.
+/// acted on whatever `start` and `stop` say. `for_root` says of the plan
+/// whether anything is left that needs root, and where nothing is, no password
+/// is asked for.
 fn changing_when<T>(
     options: &Options,
     shell: &Shell,

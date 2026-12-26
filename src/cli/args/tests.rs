@@ -221,9 +221,6 @@ fn the_commands_over_the_units_take_the_services_by_name() {
             | Commands::Apply {
                 services, switches, ..
             }
-            | Commands::Update {
-                services, switches, ..
-            }
             | Commands::Uninstall {
                 services, switches, ..
             } => (services, switches.dry_run),
@@ -234,7 +231,7 @@ fn the_commands_over_the_units_take_the_services_by_name() {
 
     // By unit or without the suffix, as many as named, with the switches of
     // the command beside them; `i` is `install`.
-    for command in ["install", "i", "apply", "update", "uninstall"] {
+    for command in ["install", "i", "apply", "uninstall"] {
         let (services, dry_run) = named(command);
         assert_eq!(vec!["chassis.service", "driver"], services, "{command}");
         assert!(dry_run, "{command}");

@@ -41,7 +41,7 @@ pub(in crate::cli) struct Order<'a> {
     pub target: Option<&'a str>,
     pub all_packages: bool,
     pub external: bool,
-    pub update: bool,
+    pub apply: bool,
     pub list: bool,
     pub choices: &'a Choices,
 }
@@ -155,14 +155,14 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
         target,
         all_packages,
         external,
-        update,
+        apply,
         list,
         choices,
     } = order;
-    // The wizard ends in `rbm update`, which is root's business: settled before
+    // The wizard ends in `rbm apply`, which is root's business: settled before
     // the first question, since it would have to start over as root.
-    if update {
-        super::require_root(options, shell, "add -u", Flavour::machine())?;
+    if apply {
+        super::require_root(options, shell, "add --apply", Flavour::machine())?;
     }
     // Nothing is asked under `--yes`, so nobody would say which package.
     if choices.yes && target.is_none() && !all_packages {
@@ -385,10 +385,10 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
         "Finished",
         format!("wrote {} service(s) to {}", planned.len(), path.display()),
     );
-    if update {
-        return super::units::update(options, shell, &[]);
+    if apply {
+        return super::units::apply(options, shell, &[]);
     }
-    shell.note("`rbm update` brings the services online");
+    shell.note("`rbm apply` brings the services online");
     Ok(())
 }
 

@@ -392,7 +392,13 @@ fn install_writes_every_ready_unit_and_reloads_systemd() {
 #[test]
 fn apply_enables_starts_and_leaves_the_ones_on_demand() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     // What systemd knows is asked first; where it says nothing, all are
     // brought up.
@@ -419,7 +425,13 @@ fn apply_enables_starts_and_leaves_the_ones_on_demand() {
 #[test]
 fn all_includes_the_services_that_are_kept_out_of_the_group() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, true), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, true),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     assert_eq!(
         vec![
@@ -435,12 +447,24 @@ fn all_includes_the_services_that_are_kept_out_of_the_group() {
 #[test]
 fn a_kept_service_is_left_alone_until_its_file_changes() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     // Nothing changed: the unit is enabled for boot and never touched, and
     // systemd is not reloaded, as nothing was written.
     fixture.human.clear();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert!(
         fixture
             .human
@@ -462,7 +486,13 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
     // A change in the config is put into effect, which means a restart.
     fixture.rewrite(&SERVICES.replace("ros2 run demo once", "ros2 run demo twice"));
     fixture.human.clear();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!("restart -- d.service", fixture.calls().last().unwrap());
     assert!(
         !fixture.calls()[8..].contains(&"enable -- d.service".to_string()),
@@ -479,7 +509,13 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
 #[test]
 fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     // The file as rbm wrote it before the line that says where the unit came
     // from moved to the end: with the line first, alone and over the footer.
@@ -499,7 +535,13 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
         )
         .unwrap();
         fixture.human.clear();
-        apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+        apply(
+            &fixture.session(true, false, false),
+            &fixture.family(),
+            &fixture.units(),
+            true,
+        )
+        .unwrap();
 
         assert_eq!(rendered, fs::read_to_string(&path).unwrap());
         assert!(
@@ -523,7 +565,13 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
 #[test]
 fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     let path = fixture.unit_file("a.service");
     let edited = fs::read_to_string(&path)
@@ -531,7 +579,13 @@ fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
         .replace("Restart=on-failure", "Restart=always");
     fs::write(&path, &edited).unwrap();
     fixture.human.clear();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("Restart=always"), "{text}");
@@ -556,13 +610,25 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
     )
     .unwrap();
     // A dry run takes the default, which is no.
-    apply(&fixture.session(false, true, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(false, true, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         "[Unit]\nDescription=written by hand\n",
         fs::read_to_string(fixture.unit_file("a.service")).unwrap()
     );
     // --force takes yes.
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert!(
         fs::read_to_string(fixture.unit_file("a.service"))
             .unwrap()
@@ -571,13 +637,25 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
 }
 
 #[test]
-fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
+fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_defines() {
     let fixture = Fixture::new(&format!(
         "{}{}",
         service("a", "ros2 run demo talker", ""),
         service("u", "ros2 run demo gone", "")
     ));
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    let family = fixture.family();
+    apply(
+        &fixture.session(true, false, false),
+        &family,
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("u.service", "active", "enabled"),
+    ]);
+    assert!(stale(&family, &fixture.units()).is_empty());
 
     // `a` changes, `u` loses its source script, `c` is new.
     fixture.rewrite(&format!(
@@ -590,63 +668,88 @@ fn update_stops_replaces_and_removes_what_the_file_no_longer_defines() {
         ),
         service("c", "ros2 run demo chatter", "")
     ));
-    update(
+    apply(
         &fixture.session(true, false, false),
-        &fixture.family(),
+        &family,
         &fixture.units(),
         true,
     )
     .unwrap();
+    // `a` runs a unit file written again, so it is restarted; `c` is brought
+    // up; `u` could not be written, so it is left as it is, running.
     assert_eq!(
         vec![
             "daemon-reload",
             asked(&["a.service", "u.service"]).as_str(),
             "enable --now -- a.service u.service",
-            "stop -- a.service", // u is not ready, so it is left as it is
             "daemon-reload",
             asked(&["a.service", "c.service"]).as_str(),
-            "enable --now -- a.service c.service",
+            "enable --now -- c.service",
+            "restart -- a.service",
         ],
         fixture.calls()
     );
+    assert!(
+        fixture
+            .human
+            .text()
+            .contains("Finished 1 started, 1 restarted"),
+        "{}",
+        fixture.human.text()
+    );
 
-    // Removing `u` from the file takes its unit away for good. The unit
-    // files of `a` and `c` are as the file describes them, so none is
-    // written and systemd is not reloaded again.
+    // Removing `u` from the file takes its unit away for good. The unit files
+    // of `a` and `c` are as the file describes them, so none is written and
+    // systemd is not reloaded again, and both run already.
     fixture.rewrite(&format!(
         "{}{}",
         service("a", "ros2 run demo talker", "description = \"changed\""),
         service("c", "ros2 run demo chatter", "")
     ));
-    update(
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("c.service", "active", "enabled"),
+    ]);
+    assert_eq!(vec!["u.service"], stale(&family, &fixture.units()));
+    apply(
         &fixture.session(true, false, false),
-        &fixture.family(),
+        &family,
         &fixture.units(),
         true,
     )
     .unwrap();
     assert_eq!(
         vec![
-            "stop -- a.service c.service",
             "disable --now -- u.service",
             "daemon-reload",
             "reset-failed",
             asked(&["a.service", "c.service"]).as_str(),
-            "enable --now -- a.service c.service",
         ],
         fixture.calls()[7..]
     );
     assert!(!fixture.unit_file("u.service").exists());
+    assert!(stale(&family, &fixture.units()).is_empty());
 }
 
 #[test]
-fn update_of_the_services_named_leaves_the_rest_as_it_is() {
+fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
     let fixture = Fixture::new(&format!(
         "{}{}",
         service("a", "ros2 run demo talker", ""),
         service("u", "ros2 run demo gone", "")
     ));
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    let family = fixture.family();
+    apply(
+        &fixture.session(true, false, false),
+        &family,
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("u.service", "active", "enabled"),
+    ]);
 
     // `a` changes, and `u` is gone from the file.
     fixture.rewrite(&service(
@@ -656,35 +759,126 @@ fn update_of_the_services_named_leaves_the_rest_as_it_is() {
     ));
     let mut session = fixture.session(true, false, false);
     session.chosen = true;
-    update(
+    apply(
         &session,
-        &fixture.family(),
+        &family,
         &named(&fixture.units(), &["a.service"]),
         false,
     )
     .unwrap();
 
-    // Only `a` is stopped and applied; the unit of `u` stays for an update of
-    // the whole workspace, names or not.
+    // Only `a` is written again and restarted; the unit of `u` stays for an
+    // apply of the whole workspace.
     assert_eq!(
         vec![
-            "stop -- a.service",
             "daemon-reload",
             asked(&["a.service"]).as_str(),
-            "enable --now -- a.service"
+            "restart -- a.service"
         ],
         fixture.calls()[3..]
     );
     assert!(fixture.unit_file("u.service").is_file());
 
-    update(
+    // Which takes it down, as `a` runs its file already.
+    apply(
         &fixture.session(true, false, false),
-        &fixture.family(),
+        &family,
         &fixture.units(),
         true,
     )
     .unwrap();
+    assert_eq!(
+        Some("disable --now -- u.service"),
+        fixture.calls()[6].as_str().into()
+    );
     assert!(!fixture.unit_file("u.service").exists());
+}
+
+#[test]
+fn a_service_running_a_unit_file_written_again_is_restarted() {
+    let fixture = Fixture::new(SERVICES);
+    let units = fixture.units();
+    let family = fixture.family();
+    install(&fixture.session(true, false, false), &units).unwrap();
+
+    // Every file changes, and every service runs: each is restarted with its
+    // new file, `b` too, started by hand though it is, and `d`, kept running.
+    fixture.rewrite(&SERVICES.replace("ros2 run demo", "ros2 run other"));
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("b.service", "active", "enabled"),
+        ("c.service", "active", ""),
+        ("d.service", "active", "enabled"),
+    ]);
+    apply(
+        &fixture.session(true, false, false),
+        &family,
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        vec![
+            "daemon-reload",
+            "daemon-reload",
+            asked(&["a.service", "b.service", "c.service", "d.service"]).as_str(),
+            "restart -- a.service d.service c.service b.service",
+        ],
+        fixture.calls()
+    );
+    assert!(
+        fixture
+            .human
+            .text()
+            .contains("Finished 0 started, 4 restarted, 0 installed on demand, 0 kept running"),
+        "{}",
+        fixture.human.text()
+    );
+    for unit in ["a.service", "b.service", "c.service", "d.service"] {
+        assert!(
+            fs::read_to_string(fixture.unit_file(unit))
+                .unwrap()
+                .contains("ros2 run other"),
+            "{unit}"
+        );
+    }
+
+    // One that runs a file written again and is not enabled for boot is
+    // enabled and restarted.
+    fixture.rewrite(
+        &SERVICES
+            .replace("ros2 run demo", "ros2 run other")
+            .replace("ros2 run other talker", "ros2 run other shout"),
+    );
+    fixture.systemd_says(&[
+        ("a.service", "active", "disabled"),
+        ("c.service", "active", ""),
+        ("d.service", "active", "enabled"),
+    ]);
+    apply(
+        &fixture.session(true, false, false),
+        &family,
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        vec![
+            "daemon-reload",
+            asked(&["a.service", "b.service", "c.service", "d.service"]).as_str(),
+            "enable --now -- a.service",
+            "enable -- d.service",
+            "restart -- a.service",
+        ],
+        fixture.calls()[4..]
+    );
+    assert!(
+        fixture.human.text().contains(
+            "Finished 0 started, 1 restarted, 1 running already, 1 installed on demand, 1 kept running"
+        ),
+        "{}",
+        fixture.human.text()
+    );
 }
 
 #[test]
@@ -696,7 +890,13 @@ fn a_named_service_is_started_and_taken_down_whatever_its_settings_say() {
 
     // `b` starts only on demand, and `d` is kept running: named, both are
     // applied like any service, and without a question.
-    apply(&session, &named(&units, &["b.service", "d.service"])).unwrap();
+    apply(
+        &session,
+        &fixture.family(),
+        &named(&units, &["b.service", "d.service"]),
+        false,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             "daemon-reload",
@@ -715,7 +915,13 @@ fn a_named_service_is_started_and_taken_down_whatever_its_settings_say() {
 #[test]
 fn uninstall_keeps_a_kept_service_unless_all_is_given() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     uninstall(&fixture.session(true, false, false), &fixture.units()).unwrap();
     assert_eq!(
@@ -734,7 +940,13 @@ fn uninstall_keeps_a_kept_service_unless_all_is_given() {
 #[test]
 fn prune_takes_down_what_no_file_declares_any_more() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     let directories = vec![fixture.root.path().join("units")];
 
     // Nothing is orphaned while the file is there.
@@ -825,31 +1037,51 @@ fn an_apply_again_leaves_what_is_running_already() {
     };
     let all = asked(&["a.service", "b.service", "c.service", "d.service"]);
 
-    // Everything `apply` brings up is up: nothing is enabled or started.
+    // The files in place from an install before, and everything `apply`
+    // brings up up: nothing is written, enabled for boot and started, or
+    // restarted.
+    install(&fixture.session(true, false, false), &units).unwrap();
     up("active");
-    apply(&fixture.session(true, false, false), &units).unwrap();
-    assert_eq!(vec!["daemon-reload", all.as_str()], fixture.calls());
+    fixture.human.clear();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        vec![all.as_str(), "enable -- d.service"],
+        fixture.calls()[1..]
+    );
     let output = fixture.human.text();
     assert!(
         output.contains(
-            "Finished 0 started, 3 running already, 1 installed on demand, 0 kept running"
+            "Finished 0 started, 2 running already, 1 installed on demand, 1 kept running"
         ),
         "{output}"
     );
-    assert!(!output.contains("Enabling"), "{output}");
+    assert!(!output.contains("Restarting"), "{output}");
+    assert!(!output.contains("and starting"), "{output}");
     assert!(!output.contains("will not start on boot"), "{output}");
 
     // With `a` down, it alone is brought up again, and the rest is left.
     up("inactive");
     fixture.human.clear();
-    apply(&fixture.session(true, false, false), &units).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             all.as_str(),
             "enable --now -- a.service",
             "enable -- d.service"
         ],
-        fixture.calls()[2..]
+        fixture.calls()[3..]
     );
     assert!(
         fixture.human.text().contains(
@@ -868,7 +1100,9 @@ fn an_uninstall_again_finds_nothing_to_take_down() {
     // Only `a` is in place.
     apply(
         &fixture.session(true, false, false),
+        &fixture.family(),
         &named(&units, &["a.service"]),
+        false,
     )
     .unwrap();
     let before = fixture.calls().len();
@@ -937,7 +1171,9 @@ fn a_unit_whose_file_is_gone_by_hand_is_taken_down_while_systemd_knows_it() {
     let units = fixture.units();
     apply(
         &fixture.session(true, false, false),
+        &fixture.family(),
         &named(&units, &["a.service", "b.service"]),
+        false,
     )
     .unwrap();
 
@@ -1053,7 +1289,13 @@ fn what_systemd_tells_nothing_of_is_work_for_a_command() {
 #[test]
 fn a_dry_run_changes_nothing_and_says_what_would_happen() {
     let fixture = Fixture::new(SERVICES);
-    apply(&fixture.session(false, true, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(false, true, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert!(!fixture.unit_file("a.service").exists());
     assert!(fixture.calls().is_empty());
     let output = fixture.human.text();
@@ -1117,7 +1359,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         )
     };
 
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     // Enabled to be bootstrapped, from its plist; what starts only on demand
     // is kept from the boot, and what is not enabled is kept from it again.
@@ -1145,7 +1393,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
     // Again: everything `apply` brings up is up, nothing is bootstrapped, and
     // the one kept running is enabled for boot only, as under systemd.
     let before = fixture.calls().len();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec!["disable system/b", "enable system/d"],
         fixture.changes_from(before)
@@ -1161,7 +1415,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
     // With `a` out of the domain, it alone is bootstrapped again.
     fixture.launchd_says(&[("c", "running"), ("d", "running")]);
     let before = fixture.calls().len();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             "disable system/b",
@@ -1184,7 +1444,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
     fixture.launchd_says(&[("a", "exited 1"), ("c", "running"), ("d", "running")]);
     fixture.launchd_keeps(&["b", "c"]);
     let before = fixture.calls().len();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             "disable system/b",
@@ -1198,7 +1464,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
     // Kept from the boot by hand while it ran: enabled, and left running.
     fixture.launchd_keeps(&["a", "b", "c"]);
     let before = fixture.calls().len();
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec!["disable system/b", "enable system/a", "enable system/d"],
         fixture.changes_from(before)
@@ -1215,7 +1487,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
 fn under_launchd_uninstall_takes_the_services_out_of_the_domain_and_clears_what_kept_them() {
     let fixture = Fixture::under(Flavour::Launchd, SERVICES);
     let units = fixture.units();
-    apply(&fixture.session(true, false, false), &units).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+    )
+    .unwrap();
 
     // Without `--all`, the one kept running stays; the others go out of the
     // domain, and what kept the two from the boot is cleared.
@@ -1279,7 +1557,13 @@ fn under_launchd_what_is_settled_is_what_launchd_tells() {
 #[test]
 fn under_launchd_a_dry_run_plans_the_calls_and_changes_nothing() {
     let fixture = Fixture::under(Flavour::Launchd, SERVICES);
-    apply(&fixture.session(false, true, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(false, true, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
 
     assert!(!fixture.unit_file("a.service").exists());
     assert!(!fixture.root.path().join("logs").exists());
@@ -1322,7 +1606,13 @@ fn under_launchd_what_a_service_requires_is_started_before_it() {
 
     // Written after `c`, which it requires: started after it. A service
     // named that is not among them changes nothing.
-    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+    )
+    .unwrap();
     assert_eq!(
         vec![
             bootstrap("c").as_str(),

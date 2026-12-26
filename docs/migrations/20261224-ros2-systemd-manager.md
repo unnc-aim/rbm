@@ -69,7 +69,7 @@ In `rbm` there is no record. A unit file ends with the `rbm.toml` it came from a
 # rbm checksum: <checksum of the rest>
 ```
 
-- `update` finds what it deployed before by reading the unit directory.
+- `apply` finds what it deployed before by reading the unit directory, and takes down what the file no longer defines.
 - `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted; `--dry-run` lists them first.
 - `rbm status --machine` and `rbm list --machine` show every unit `rbm` manages on the machine, grouped by the file it came from.
 - A unit that was edited by hand since `rbm` wrote it, that another `rbm.toml` still claims, or that `rbm` did not write at all is shown as a diff first, and replaced only on a yes, which `--force` gives.
@@ -80,16 +80,16 @@ See [File tracking and safety](../../README.md#file-tracking-and-safety).
 
 `--dry-run` existed for `set` alone. `install`, `apply`, `update` and `uninstall` wrote into `/etc/systemd/system` as they went, and each took the whole file. `-w KEY` narrowed one to a single workspace, and such a run put off removing stale units until a full one. So a change to one service meant `update` for all of them, and `update` stops every unit it deployed before it starts them again.
 
-In `rbm`, `--dry-run` is on every command that deploys, and the four of them take service names:
+In `rbm`, `--dry-run` is on every command that deploys, and the three of them take service names:
 
 ```bash
-rbm update --dry-run              # lists the steps; a dry run needs no root
-rbm update chassis                # that service alone: stopped, written, started
+rbm apply --dry-run               # lists the steps; a dry run needs no root
+rbm apply chassis                 # that service alone: written again, and restarted when it runs
 rbm apply foxglove-bridge         # started, though `start = "manual"`
 rbm uninstall vision
 ```
 
-The names complete on Tab, with or without `.service`. A whole-workspace `update` stops what it deployed before in `rbm` too; naming the services is the way around that.
+The names complete on Tab, with or without `.service`. Nothing is stopped before its file is written: `apply` restarts a service only where its unit file changed, and leaves one that runs its file as it is.
 
 ### Root was all or nothing
 
@@ -165,7 +165,7 @@ environment = { ROS_DOMAIN_ID = 42, RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS
 
 A long one is written a key on a line, `environment.ROS_DOMAIN_ID = 42`, which reads the same: the way `rbm init` writes it, and one that an editor checking TOML 1.0 takes without a word.
 
-`options` is a table, a `Key = value` line each, each setting once. Three keys say one thing each: `start = "manual"` is started only when named, and not on boot; `stop = "manual"` is left running by `apply`, `update` and `uninstall`; `enable = false` starts on demand only. `--all` means the one thing to every command that takes it, and `add` has `--all-packages` of its own.
+`options` is a table, a `Key = value` line each, each setting once. Three keys say one thing each: `start = "manual"` is started only when named, and not on boot; `stop = "manual"` is left running by `apply` and `uninstall`; `enable = false` starts on demand only. `--all` means the one thing to every command that takes it, and `add` has `--all-packages` of its own.
 
 ### `set` changed the whole machine for one shell
 
@@ -311,7 +311,7 @@ A service is named by its unit or without the suffix, and several can be named.
 | `ros2-systemd-manager init`                           | `rbm init`: writes `rbm.toml` only, and no Makefile                                                                 |
 | `sudo ros2-systemd-manager install`, `make install`   | `rbm install [SERVICE…]`                                                                                            |
 | `apply`                                               | `rbm apply [SERVICE…]`                                                                                              |
-| `update`                                              | `rbm update [SERVICE…]`                                                                                             |
+| `update`                                              | `rbm apply [SERVICE…]`: what changed is restarted, and what the file no longer has is taken down                    |
 | `uninstall`                                           | `rbm uninstall [SERVICE…]`                                                                                          |
 | `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`, each with `[SERVICE…]`                                         |
 | `make start-<unit>` and the rest                      | `rbm start <name>`: a service is named, not a make target                                                           |
@@ -323,7 +323,7 @@ A service is named by its unit or without the suffix, and several can be named.
 | `-g`, `--global`                                      | `submodules`, and `--machine` to see every unit. In `rbm`, `--global` names `/etc/rbm/rbm.toml`                     |
 | `-f`, `--force`                                       | `--force`                                                                                                           |
 | `-n`, `--dry-run`, on `set` only                      | `--dry-run`, on every command that deploys and on `set`                                                             |
-| `add [TARGET]`, `-u`                                  | `rbm add [TARGET]`, `-u`, and `--external` (`-e`) for packages from outside                                         |
+| `add [TARGET]`, `-u`                                  | `rbm add [TARGET]`, `--apply` (`-a`), and `--external` (`-e`) for packages from outside                             |
 | `set -d`, `-r`, `-l`                                  | `rbm set ros2 --domain-id`, `--rmw`, `--localhost-only`. In `rbm`, `-d` is `--dry-run`, and `-r` belongs to `logs`  |
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`; zsh and fish as well                              |
 | `makefile`                                            | nothing                                                                                                             |
@@ -407,7 +407,6 @@ What went: `path`, since the file is in the workspace; `user`, `group`, `home` a
 
 - The units are ordinary files in `/etc/systemd/system`, unless `unit_dir` says otherwise, with the same `[Unit]`, `[Service]` and `[Install]` sections: `network-online.target` wanted and ordered after, `Requires=` and `After=` for dependencies, `Restart=` and `RestartSec=`. Those of `rbm` have a first and a last line more.
 - `Requires=` and `After=` order the start of processes, not the readiness of nodes. A service that needs a driver to be up, not only started, waits for it itself, as before.
-- `update` of a whole workspace stops what it deployed before it applies.
 - A service whose source script is missing is skipped with a warning, and the others are still installed.
-- The commands are named as before, `init`, `add`, `set`, `install`, `apply`, `update`, `uninstall` and `list`, and `set` takes the same three variables with the same defaults.
+- The commands are named as before, `init`, `add`, `set`, `install`, `apply`, `uninstall` and `list`; `update` is `apply`, which restarts only what changed. `set` takes the same three variables with the same defaults.
 - Use trusted commands only: they run as the account the service names, and as `root` when it says so.

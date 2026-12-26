@@ -268,15 +268,6 @@ impl Manager for Launchd<'_> {
         Ok(())
     }
 
-    fn halt(&self, units: &[String]) {
-        for unit in units {
-            if self.is_dry_run() || self.printed(unit).ok().flatten().is_some() {
-                self.runner
-                    .leniently(&self.launchctl, &["bootout", &service(unit)]);
-            }
-        }
-    }
-
     fn disable_now(&self, units: &[String]) {
         for unit in units {
             self.runner

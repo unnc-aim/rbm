@@ -108,10 +108,6 @@ impl Manager for Systemd<'_> {
         self.act("stop", &[], units, true)
     }
 
-    fn halt(&self, units: &[String]) {
-        self.act("stop", &[], units, false).ok();
-    }
-
     fn disable_now(&self, units: &[String]) {
         self.act("disable", &["--now"], units, false).ok();
     }

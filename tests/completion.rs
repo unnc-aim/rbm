@@ -339,9 +339,9 @@ fn upgrade_offers_what_it_takes() {
 fn the_commands_over_the_units_offer_the_services_too() {
     let fixture = fixture();
 
-    // One service can be put in place, updated or taken down alone: the names
+    // One service can be put in place, applied or taken down alone: the names
     // complete as they do after `start`, and after `i`, which is `install`.
-    for command in ["install", "apply", "update", "uninstall", "i"] {
+    for command in ["install", "apply", "uninstall", "i"] {
         assert_eq!(
             "ros2-demo-talker",
             offered("bash", &fixture.root, &["rbm", command, "ros2-demo-t"]),

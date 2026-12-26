@@ -215,7 +215,7 @@ pub struct Service {
     #[serde(default)]
     pub start: Policy,
     /// `manual`: stopped, disabled or removed only when named, and left
-    /// running by `apply` and `update` unless its unit file changed.
+    /// running by `apply` unless its unit file changed.
     #[serde(default)]
     pub stop: Policy,
     #[serde(default = "yes")]

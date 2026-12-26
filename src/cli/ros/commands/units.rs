@@ -1,8 +1,8 @@
 //! The commands that put the unit files of a workspace on the machine, bring
 //! the manager in line with them, and take them down again: `install`, `apply`,
-//! `update`, `uninstall` and `prune`. The first four act on the services named
-//! on the command line, wherever of the family they are declared, or without
-//! a name on every service.
+//! `uninstall` and `prune`. The first three act on the services named on the
+//! command line, wherever of the family they are declared, or without a name
+//! on every service.
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use crate::cli::ros::config::{self, Family, Flavour, Unit};
 use crate::cli::ros::deploy::{self, registry::Registry};
 use crate::cli::shell::Shell;
 
-use super::{changing, changing_when, machine, manager, require_root, session};
+use super::{changing_when, machine, manager, require_root, session};
 
 /// `install`: the unit files written, nothing started. A unit file in place
 /// as the file describes it is left as it is, and said to be unchanged; where
@@ -76,31 +76,34 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
     )
 }
 
-/// `apply`: the unit files written, then every service brought up the way the
-/// file says. One that is active, and enabled, so already is left alone; where
-/// nothing is left to do, no password is asked for.
+/// `apply`: the machine brought in line with the files. What they no longer
+/// define is taken down, the unit files are written, and every service is
+/// brought up the way its file describes it. A service that is up as its file
+/// wants it already is left alone; where nothing is left to do, no password is
+/// asked for. Of the services named, only they are applied, and nothing is
+/// taken down.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
+    let whole = requested.is_empty();
     changing_when(
         options,
         shell,
         "apply",
         requested,
-        |family| selected(family, requested),
-        |_, units, manager| !deploy::settled(manager, units, options.all, !requested.is_empty()),
-        |session, _family, units| deploy::apply(session, &units),
-    )
-}
-
-/// `update`: what was deployed before is stopped, what the file no longer has
-/// is removed, and the rest is applied. Of the services named, only they.
-pub(super) fn update(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    changing(
-        options,
-        shell,
-        "update",
-        requested,
-        |family| selected(family, requested),
-        |session, family, units| deploy::update(session, family, &units, requested.is_empty()),
+        |family| {
+            let units = selected(family, requested)?;
+            // What the files no longer define is read from the unit files
+            // themselves, which anyone may read.
+            let stale = if whole {
+                deploy::stale(family, &units)
+            } else {
+                Vec::new()
+            };
+            Ok((units, stale))
+        },
+        |_, (units, stale), manager| {
+            !stale.is_empty() || !deploy::settled(manager, units, options.all, !whole)
+        },
+        |session, family, (units, _)| deploy::apply(session, family, &units, whole),
     )
 }
 

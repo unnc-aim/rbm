@@ -140,8 +140,10 @@ fn the_commands_go_on_with_the_workspaces_that_are_there() {
         std::fs::read_to_string(&log).unwrap()
     );
 
-    let updated = run(&workspace, Some(&systemctl), &["update"]);
-    assert!(updated.status.success(), "{}", text_of(&updated));
+    // Applied again over the whole workspace: each file is in place, and
+    // nothing is asked of root.
+    let applied = run(&workspace, Some(&systemctl), &["apply"]);
+    assert!(applied.status.success(), "{}", text_of(&applied));
 
     let removed = run(&workspace, Some(&systemctl), &["uninstall", "--force"]);
     assert!(removed.status.success(), "{}", text_of(&removed));

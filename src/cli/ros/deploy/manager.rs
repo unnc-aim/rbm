@@ -60,10 +60,6 @@ pub trait Manager {
     /// Stop a service.
     fn stop(&self, units: &[String]) -> CliResult<()>;
 
-    /// Stop a service before its file is written again; one that is not
-    /// running is no error, only a line.
-    fn halt(&self, units: &[String]);
-
     /// Stop a service, and keep it from the boot.
     fn disable_now(&self, units: &[String]);
 

@@ -64,8 +64,9 @@ pub(super) fn with_notes(machine: &Machine) -> String {
 # 5) a service can set `start = "manual"` to leave it out of apply, start,
 #    enable and restart. Its unit is still written; start it with
 #    `rbm start <name>`, or include it with `--all`. Useful on demand.
-# 6) a service can set `stop = "manual"` to keep it running: stop, disable,
-#    update and uninstall leave it alone. Name it, or pass `--all`, to stop it.
+# 6) a service can set `stop = "manual"` to keep it running: stop, disable
+#    and uninstall leave it alone, and apply asks before stopping it for a
+#    changed file. Name it, or pass `--all`, to stop it.
 # 7) a service can set `user = "root"` to run as root, and `source_scripts` of
 #    its own, in place of those of [default]: /opt/ros/<distro>/setup.bash
 #    alone for a package that came with ROS, or [] to source nothing.
@@ -85,8 +86,7 @@ wanted_by = "multi-user.target"
 
 {every_service}
 {master}# Example of a service that:
-#  - is kept running by `stop = "manual"`: apply, update and uninstall
-#    leave it alone
+#  - is kept running by `stop = "manual"`: apply and uninstall leave it alone
 #  - runs a globally installed package (foxglove_bridge from /opt/ros), so
 #    it carries its own `source_scripts` and does not depend on this workspace
 #    being built

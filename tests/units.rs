@@ -1,6 +1,6 @@
-//! `install`, `apply`, `update` and `uninstall` with the services named: one
-//! service put in place, brought up, updated or taken down on its own, and
-//! the rest of the workspace left as it is. A command that finds its work
+//! `install`, `apply` and `uninstall` with the services named: one service
+//! put in place, brought up, brought up to date or taken down on its own,
+//! and the rest of the workspace left as it is. A command that finds its work
 //! done says so: an `install` whose unit files are in place already, an
 //! `uninstall` with none in place, and `start` and its kind when every
 //! service is as asked already.
@@ -140,16 +140,43 @@ fn a_service_named_is_put_in_place_brought_up_and_taken_down_on_its_own() {
         calls(&log)
     );
 
-    // Updated by name: stopped first, then applied, and nothing else touched.
+    // Applied again by name: its file is unchanged and it runs, so it is
+    // left as it is. What systemd knows is asked as above.
+    systemd_says(&log, &[("driver.service", "active", "enabled")]);
     clear(&log);
-    let updated = run(&workspace, &systemctl, &["update", "driver"]);
-    assert!(updated.status.success(), "{}", text_of(&updated));
+    let again = run(&workspace, &systemctl, &["apply", "driver"]);
+    assert!(again.status.success(), "{}", text_of(&again));
+    let shown = asked(&["driver.service"]);
+    let twice = format!("{shown}\n{shown}\n");
+    assert_eq!(twice, calls(&log));
+    assert!(
+        stderr(&again).contains(
+            "Finished 0 started, 1 running already, 0 installed on demand, 0 kept running"
+        ),
+        "{}",
+        text_of(&again)
+    );
+
+    // Its file changed, and applied by name: it runs what the file says
+    // before, so it is written again and restarted.
+    let file = workspace.join("src/driver_ws/rbm.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("command = \"c\"", "command = \"d\"")).unwrap();
+    clear(&log);
+    let changed = run(&workspace, &systemctl, &["apply", "driver"]);
+    assert!(changed.status.success(), "{}", text_of(&changed));
     assert_eq!(
         format!(
-            "stop -- driver.service\n{0}\nenable --now -- driver.service\n",
+            "daemon-reload\n{}\nrestart -- driver.service\n",
             asked(&["driver.service"])
         ),
         calls(&log)
+    );
+    assert!(
+        stderr(&changed)
+            .contains("Finished 0 started, 1 restarted, 0 installed on demand, 0 kept running"),
+        "{}",
+        text_of(&changed)
     );
     assert_eq!(["driver.service"], in_place(&units).as_slice());
 

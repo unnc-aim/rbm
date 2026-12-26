@@ -288,20 +288,9 @@ pub enum Commands {
         switches: Switches,
     },
 
-    /// Put the service files in place, then start them and enable them on boot
+    /// Put the service files in place and bring the services up, and take down what the file no longer has
     Apply {
         /// Services to apply, by unit name or without the suffix
-        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
-        services: Vec<String>,
-        #[command(flatten)]
-        scope: Scope,
-        #[command(flatten)]
-        switches: Switches,
-    },
-
-    /// Stop the services, drop what the file no longer has, start the rest
-    Update {
-        /// Services to update, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
         #[command(flatten)]
@@ -449,14 +438,14 @@ pub enum Commands {
         /// Also offer the packages from outside the workspace, after its own
         #[arg(short, long, display_order = OWN + 1)]
         external: bool,
-        /// Run `rbm update` afterwards
+        /// Run `rbm apply` afterwards
         #[arg(short, long, display_order = OWN + 2)]
-        update: bool,
+        apply: bool,
         /// Print what could be added, with the launch files, executables and arguments of each package, as JSON
         #[arg(
             long,
             conflicts_with_all = [
-                "all_packages", "update", "launch", "run", "argument", "param", "params_file",
+                "all_packages", "apply", "launch", "run", "argument", "param", "params_file",
                 "name", "description", "replace", "yes"
             ],
             display_order = OWN + 3
@@ -516,9 +505,6 @@ impl Commands {
                 scope, switches, ..
             }
             | Commands::Apply {
-                scope, switches, ..
-            }
-            | Commands::Update {
                 scope, switches, ..
             }
             | Commands::Uninstall {
@@ -623,7 +609,6 @@ impl Commands {
             Commands::Init { .. } => "init",
             Commands::Install { .. } => "install",
             Commands::Apply { .. } => "apply",
-            Commands::Update { .. } => "update",
             Commands::Uninstall { .. } => "uninstall",
             Commands::Start { .. } => "start",
             Commands::Stop { .. } => "stop",
