@@ -239,7 +239,7 @@ cd ~/robot_ws
 rbm init
 ```
 
-That writes an `rbm.toml` with notes, a commented example of each kind of service, and `[default]` filled in from the ROS installation and the `ROS_DOMAIN_ID` of the shell. The services go in by hand from `ros2_services.yaml`, by the tables under [Key by key](#key-by-key), or with `rbm add`, which asks the same questions as before, after offering to take every default of a package, or of every package that follows, and to run several launch files of one package as a service each. `rbm apply --dry-run` then lists the units `rbm` would write and start, and names any unit in place that `rbm` did not write.
+That writes an `rbm.toml` with notes, a commented example of each kind of service, and `[default]` filled in from the ROS installation and the `ROS_DOMAIN_ID` of the shell. The services go in by hand from `ros2_services.yaml`, by the tables under [Key by key](#key-by-key), or with `rbm add`, which asks the same questions as before, with the choice under each of taking every default of the package, or of every package that follows, and with several launch files of one package run as a service each. `rbm apply --dry-run` then lists the units `rbm` would write and start, and names any unit in place that `rbm` did not write.
 
 ### 3. Deploy and check
 

@@ -2,11 +2,12 @@
 //!
 //! On a terminal, a question is a list to choose from with the arrow keys, and
 //! typing narrows the list. Without one, the same list is numbered and the
-//! answer is read from standard input. Either way, `--force` answers yes to
-//! every yes/no question without asking, and a dry run, or a process nobody
-//! can answer, takes the default, so the same command works unattended. Esc
-//! and Ctrl+C cancel the question, and with it the command: nothing is done
-//! that the question was to settle.
+//! answer is read from standard input. A question that takes text can carry
+//! rows under it, as a list has its choices, to take in place of an answer.
+//! Either way, `--force` answers yes to every yes/no question without asking,
+//! and a dry run, or a process nobody can answer, takes the default, so the
+//! same command works unattended. Esc and Ctrl+C cancel the question, and with
+//! it the command: nothing is done that the question was to settle.
 
 use std::io::{IsTerminal, Write};
 use std::ops::Range;
@@ -94,9 +95,35 @@ pub fn select_many(
 
 /// A line of text: `default` when nothing is typed; `None` when cancelled.
 pub fn text(shell: &Shell, label: &str, default: Option<&str>, required: bool) -> Option<String> {
+    text_or(shell, label, default, required, &[]).map(|answer| match answer {
+        Typed::Text(entered) => entered,
+        // With no rows there is none to pick: only text comes back.
+        Typed::Row(_) => String::new(),
+    })
+}
+
+/// The answer of a question that takes text: what was typed, or `default`
+/// when nothing was, or one of the rows under the question in place of it.
+pub enum Typed {
+    Text(String),
+    Row(usize),
+}
+
+/// A line of text, or one of the `rows` under it taken in place of an answer;
+/// `None` when cancelled. On the terminal the rows stand under the text,
+/// reached with the arrows and taken with Enter; read from standard input,
+/// one is taken by typing its words. With no rows, the question is asked as
+/// `text` asks it.
+pub fn text_or(
+    shell: &Shell,
+    label: &str,
+    default: Option<&str>,
+    required: bool,
+    rows: &[&str],
+) -> Option<Typed> {
     match Terminal::open() {
-        Some(mut terminal) => terminal.type_line(shell, label, default, required),
-        None => Some(typed(shell, label, default, required)),
+        Some(mut terminal) => terminal.type_line(shell, label, default, required, rows),
+        None => Some(typed(shell, label, default, required, rows)),
     }
 }
 
@@ -255,53 +282,66 @@ impl Terminal {
         }
     }
 
-    /// A line of text typed on the terminal.
+    /// A line of text typed on the terminal, or one of the `rows` under it.
     fn type_line(
         &mut self,
         shell: &Shell,
         label: &str,
         default: Option<&str>,
         required: bool,
-    ) -> Option<String> {
+        rows: &[&str],
+    ) -> Option<Typed> {
         let entered = match RawMode::on() {
-            Ok(raw) => match self.keys_of_line(shell, label, default, required, &raw) {
+            Ok(raw) => match self.keys_of_line(shell, label, default, required, rows, &raw) {
                 Ok(Some(entered)) => Some(entered),
                 Ok(None) => None,
-                Err(_) => Some(typed(shell, label, default, required)),
+                Err(_) => Some(typed(shell, label, default, required, rows)),
             },
-            Err(_) => Some(typed(shell, label, default, required)),
+            Err(_) => Some(typed(shell, label, default, required, rows)),
         }
         // Enter on nothing: the default, as when nobody is there to answer.
-        .map(|entered| {
-            if entered.is_empty() {
-                default.map(str::to_string).unwrap_or_default()
-            } else {
-                entered
+        .map(|entered| match entered {
+            Typed::Text(entered) if entered.is_empty() => {
+                Typed::Text(default.map(str::to_string).unwrap_or_default())
             }
+            entered => entered,
         });
-        let answer = entered.clone().unwrap_or_else(|| "cancelled".to_string());
+        let answer = match &entered {
+            None => "cancelled".to_string(),
+            // The transcript says the row by its words.
+            Some(Typed::Row(row)) => rows[*row].to_string(),
+            Some(Typed::Text(entered)) => entered.clone(),
+        };
         self.finish(shell, label, &answer);
         entered
     }
 
     /// The keys of one typed line, while `raw` keeps the terminal raw. What
-    /// Enter gives when nothing is typed stands dim where the text goes.
+    /// Enter gives when nothing is typed stands dim where the text goes. Under
+    /// the text, a row per choice in `rows`: the arrows go down to them and
+    /// back up to the text, and Enter on one takes it in place of an answer.
     fn keys_of_line(
         &mut self,
         shell: &Shell,
         label: &str,
         default: Option<&str>,
         required: bool,
+        rows: &[&str],
         raw: &RawMode,
-    ) -> std::io::Result<Option<String>> {
+    ) -> std::io::Result<Option<Typed>> {
         let _ = raw;
         let mut entered = String::new();
+        // The row under the cursor, once it leaves the text for one.
+        let mut on: Option<usize> = None;
+        // The cursor put away while it is on a row, as a list puts it: the
+        // row says where it is by its highlight.
+        let mut away: Option<Away> = None;
         loop {
             let (width, _) = terminal_size();
             let color = shell.human_color();
             // What is typed longer than its row shows its end, as a shell
             // shows a long line, with the cursor still after it. No line of
-            // the frame wraps, so the frame is two rows wherever it is
+            // the frame wraps, so the frame is as many rows wherever it is
             // drawn again.
             let room = width.saturating_sub(3);
             let own = tail(&entered, room);
@@ -314,27 +354,49 @@ impl Terminal {
             } else {
                 String::new()
             };
-            let lines = vec![
-                fitted(&color.green_bold(label), width),
-                format!("> {shown}"),
-            ];
-            // The cursor after what was typed, where the person expects it.
-            let after = (2 + own.width()).min(width.saturating_sub(1));
-            self.frame(&lines, width, Some((1, after)), "\r\n")?;
+            let line = Line { shown, rows, on };
+            // The cursor after what was typed, where the person expects it;
+            // on a row, after the frame, unseen.
+            let at = on
+                .is_none()
+                .then(|| (1, (2 + own.width()).min(width.saturating_sub(1))));
+            self.frame(&line.lines(shell, label, width), width, at, "\r\n")?;
+            if on.is_some() != away.is_some() {
+                // Shown again where the frame has just put it, or put away
+                // where it would be in the way of the highlight.
+                away = on.is_some().then(|| self.without_cursor());
+            }
             let Some(key) = key() else {
                 return Ok(None);
             };
             match key.code {
-                _ if (key.code == KeyCode::Enter || next_line(&key))
-                    && (!entered.trim().is_empty() || !required) =>
-                {
-                    return Ok(Some(entered.trim().to_string()));
+                // Down from the text is the first row. The arrows stop at
+                // the last one rather than come back to the text, where
+                // Enter would answer with what is typed.
+                KeyCode::Down if !rows.is_empty() => {
+                    on = Some(on.map_or(0, |row| (row + 1).min(rows.len() - 1)));
                 }
+                // Up from the first row is the text again.
+                KeyCode::Up if on.is_some() => on = on.and_then(|row| row.checked_sub(1)),
+                _ if key.code == KeyCode::Enter || next_line(&key) => {
+                    // Enter on a row takes it, whatever is typed.
+                    if let Some(row) = on {
+                        return Ok(Some(Typed::Row(row)));
+                    }
+                    if !entered.trim().is_empty() || !required {
+                        return Ok(Some(Typed::Text(entered.trim().to_string())));
+                    }
+                }
+                // Typing anything, or erasing it, is back on the text.
                 KeyCode::Backspace => {
+                    on = None;
                     entered.pop();
                 }
                 _ if cancelled(&key) => return Ok(None),
-                KeyCode::Char(character) if !character.is_control() => entered.push(character),
+                KeyCode::Char(character) if !character.is_control() => {
+                    on = None;
+                    entered.push(character);
+                }
                 _ => {}
             }
         }
@@ -503,6 +565,48 @@ impl View {
         lines
     }
 }
+
+/// What a typed line with rows under it shows on the terminal.
+struct Line<'a> {
+    /// What stands where the text goes: what was typed, or dim what Enter
+    /// gives for nothing.
+    shown: String,
+    /// The rows under the text, to take in place of an answer; with none, the
+    /// line is as it always was.
+    rows: &'a [&'a str],
+    /// The row under the cursor, when it left the text for one.
+    on: Option<usize>,
+}
+
+impl Line<'_> {
+    /// The lines of one frame on a terminal `width` columns wide: the label,
+    /// the text, a row per choice marked as a list marks its own, and the keys.
+    fn lines(&self, shell: &Shell, label: &str, width: usize) -> Vec<String> {
+        let color = shell.human_color();
+        let mut lines = vec![
+            fitted(&color.green_bold(label), width),
+            format!("> {}", self.shown),
+        ];
+        for (index, row) in self.rows.iter().enumerate() {
+            let here = self.on == Some(index);
+            // As a list marks its choices.
+            let marker = if here { " ❯" } else { "  " };
+            let line = format!("{marker} {row}");
+            lines.push(fitted(
+                &if here { color.cyan_bold(&line) } else { line },
+                width,
+            ));
+        }
+        if !self.rows.is_empty() {
+            lines.push(color.dim(&format!("({LINE_KEYS})")));
+        }
+        lines
+    }
+}
+
+/// What the keys of a typed line do with rows under it, short enough for the
+/// last row of a terminal.
+const LINE_KEYS: &str = "type to answer · ↑↓ the choices · enter done · esc cancel";
 
 /// What the keys of a list do, short enough for the last row of a terminal.
 fn hint(many: bool, pages: bool) -> String {
@@ -764,23 +868,49 @@ fn numbers(answer: &str, len: usize) -> Vec<usize> {
         .collect()
 }
 
-fn typed(shell: &Shell, label: &str, default: Option<&str>, required: bool) -> String {
+/// A line of text read from standard input, with no terminal to type it on.
+fn typed(
+    shell: &Shell,
+    label: &str,
+    default: Option<&str>,
+    required: bool,
+    rows: &[&str],
+) -> Typed {
     let fallback = default.unwrap_or_default().to_string();
     let prompt = match default {
         Some(default) => format!("{label} [default: {default}]: "),
         None if required => format!("{label} (required): "),
         None => format!("{label}: "),
     };
-    for _ in 0..5 {
-        let Some(answer) = read_line(shell, &prompt) else {
-            return fallback;
-        };
-        let answer = answer.trim();
-        if !answer.is_empty() || !required {
-            return answer.to_string();
+    // With rows, the label stands over them and the prompt comes back under
+    // them, where the answer goes.
+    if !rows.is_empty() {
+        shell.human(prompt.trim_end());
+        for row in rows {
+            shell.human(format!("  {row}"));
         }
     }
-    fallback
+    for _ in 0..5 {
+        let Some(answer) = read_line(shell, &prompt) else {
+            return Typed::Text(fallback);
+        };
+        let answer = answer.trim();
+        // A row is taken by its words, as typed: a bare number is left to be
+        // the answer itself, a port say.
+        if let Some(row) = rows.iter().position(|row| is_row(row, answer)) {
+            return Typed::Row(row);
+        }
+        if !answer.is_empty() || !required {
+            return Typed::Text(answer.to_string());
+        }
+    }
+    Typed::Text(fallback)
+}
+
+/// Whether a typed line is a row of the question: the same words, whatever
+/// their case.
+fn is_row(row: &str, answer: &str) -> bool {
+    row.trim().eq_ignore_ascii_case(answer.trim())
 }
 
 /// A line from standard input, with `None` at its end: nobody can answer.
@@ -870,6 +1000,93 @@ mod tests {
         let lines = view.lines(&shell, "Which?", &["yes", "no"], &[], 0..0, true);
         assert_eq!("nothing matches", lines[1]);
         assert!(lines[2].starts_with("/zz   space tick"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn a_typed_line_with_rows_shows_them_under_the_text() {
+        let (shell, _) = text_shell();
+        let rows = [
+            "all defaults of this package",
+            "all defaults, this package and all that follow",
+        ];
+        // On the text: no row is marked, and the keys say what the arrows do.
+        let line = Line {
+            shown: "demo".to_string(),
+            rows: &rows,
+            on: None,
+        };
+        let lines = line.lines(&shell, "unit_name", 80);
+        assert_eq!(
+            [
+                "unit_name",
+                "> demo",
+                "   all defaults of this package",
+                "   all defaults, this package and all that follow",
+                "(type to answer · ↑↓ the choices · enter done · esc cancel)",
+            ],
+            lines.as_slice()
+        );
+        // The cursor goes back up to the text, on the second row of five; on
+        // a row it is left after the frame, unseen.
+        let drawn: String = lines.iter().map(|line| format!("{line}\r\n")).collect();
+        assert_eq!(
+            format!("\x1b[1G\x1b[J{drawn}\x1b[4A\x1b[7G"),
+            frame_text(0, &lines, 80, Some((1, 6)), "\r\n")
+        );
+        assert_eq!(
+            format!("\x1b[1G\x1b[J{drawn}"),
+            frame_text(0, &lines, 80, None, "\r\n")
+        );
+
+        // On a row: marked as a list marks its choice, and the text stays.
+        let line = Line {
+            shown: String::new(),
+            rows: &rows,
+            on: Some(1),
+        };
+        let lines = line.lines(&shell, "param", 80);
+        assert_eq!("> ", lines[1]);
+        assert_eq!("   all defaults of this package", lines[2]);
+        assert_eq!(
+            " ❯ all defaults, this package and all that follow",
+            lines[3]
+        );
+        // A row too long for the terminal is cut short like any line.
+        assert_eq!(
+            [" ❯ all defaults,..."],
+            [line.lines(&shell, "param", 20)[3].as_str()]
+        );
+
+        // With no rows, the line is as it always was: no keys under it.
+        let line = Line {
+            shown: "anymal_c".to_string(),
+            rows: &[],
+            on: None,
+        };
+        assert_eq!(
+            ["robot_name", "> anymal_c"],
+            line.lines(&shell, "robot_name", 80).as_slice()
+        );
+    }
+
+    #[test]
+    fn a_row_is_taken_by_its_words_as_typed() {
+        let rows = [
+            "all defaults of this package",
+            "all defaults, this package and all that follow",
+        ];
+        let taken = |answer: &str| rows.iter().position(|row| is_row(row, answer));
+        // Trimmed, and whatever their case.
+        assert_eq!(Some(0), taken(" All Defaults of This Package "));
+        assert_eq!(
+            Some(1),
+            taken("all defaults, this package and all that follow")
+        );
+        // Not by a number, which may be the answer itself, a port say; nor by
+        // a part of the words.
+        for answer in ["0", "1", "all", "defaults", ""] {
+            assert_eq!(None, taken(answer), "{answer}");
+        }
     }
 
     #[test]

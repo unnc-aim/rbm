@@ -9,7 +9,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use support::{
-    CTRL_C, DOWN, END, ENTER, ESC, PAGE_DOWN, SPACE, on_a_terminal, on_the_terminal, plain, which,
+    CTRL_C, DOWN, END, ENTER, ESC, PAGE_DOWN, SPACE, UP, on_a_terminal, on_the_terminal, plain,
+    which,
 };
 
 /// A `ros2` in `bin` that writes down what it was asked, in `log`, and
@@ -299,10 +300,9 @@ fn the_wizard_adds_a_ros1_package_through_rospack_and_roslaunch() {
     }
     let (temp, ws, log) = ros1_workspace();
 
-    // Tick the only package, answer its questions, run its launch file, give
-    // the argument that has no default, take the defaults of the others and
-    // every name after.
-    let keys = [SPACE, ENTER, ENTER, ENTER]
+    // Tick the only package, run its launch file, give the argument that has
+    // no default, take the default of the others and every name after.
+    let keys = [SPACE, ENTER, ENTER]
         .concat()
         .into_iter()
         .chain(b"on\r".iter().copied())
@@ -340,10 +340,10 @@ fn the_wizard_adds_a_service_by_asking_how_to_run_it() {
     }
     let (temp, ws, log) = workspace();
 
-    // Tick the first package, answer its questions, run its first launch
-    // file, take the default of the first argument, give the second, and take
-    // every name after.
-    let keys = [SPACE, ENTER, ENTER, ENTER, ENTER]
+    // Tick the first package: its first question is how to run it, with
+    // nothing asked before. Run its first launch file, take the default of
+    // the first argument, give the second, and take every name after.
+    let keys = [SPACE, ENTER, ENTER, ENTER]
         .concat()
         .into_iter()
         .chain(b"2\r".iter().copied())
@@ -355,9 +355,18 @@ fn the_wizard_adds_a_service_by_asking_how_to_run_it() {
         shown.contains("Packages to add"),
         "terminal showed: {shown:?}"
     );
-    assert!(shown.contains("[demo] choose how to run it"), "{shown:?}");
+    // Straight into the questions of the package: nothing asks before them
+    // whether to answer or to take the defaults.
     assert!(
-        shown.contains("[demo] answer its questions, or take the defaults? answer its questions"),
+        shown.contains("Packages to add demo\r\n[demo] choose how to run it"),
+        "{shown:?}"
+    );
+    for absent in ["answer its questions", "or take the defaults"] {
+        assert!(!shown.contains(absent), "{absent}: {shown:?}");
+    }
+    // Under the question, as a row to tick beside the ways.
+    assert!(
+        shown.contains("[demo] choose how to run it launch: talker.launch.xml"),
         "{shown:?}"
     );
     assert!(
@@ -393,10 +402,10 @@ fn a_package_named_on_the_command_line_can_be_run_as_an_executable() {
         return;
     }
     let (_temp, ws, _log) = workspace();
-    // Answer its questions; untick the launch file, tick the third way,
-    // `run: talker`, after `listener`; then no parameter, no parameter file,
-    // and every default after.
-    let keys = [ENTER, SPACE, DOWN, DOWN, SPACE, ENTER]
+    // Untick the launch file, tick the third way, `run: talker`, after
+    // `listener`; then no parameter, no parameter file, and every default
+    // after.
+    let keys = [SPACE, DOWN, DOWN, SPACE, ENTER]
         .concat()
         .into_iter()
         .chain([ENTER, ENTER, ENTER, ENTER, ENTER].concat())
@@ -405,7 +414,7 @@ fn a_package_named_on_the_command_line_can_be_run_as_an_executable() {
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -434,28 +443,29 @@ fn a_service_can_take_its_defaults_instead_of_answers() {
         return;
     }
     let (_temp, ws, _log) = workspace();
-    // `toolbox` has one executable and nothing to pass: all defaults runs it
-    // under the name it would be given anyway, without another question.
-    let keys = [DOWN, ENTER, ENTER].concat();
+    // `toolbox` has one executable and nothing to pass: tick the row of the
+    // defaults under its one question, and it runs under the name it would be
+    // given anyway, without another question.
+    let keys = [DOWN, SPACE, ENTER, ENTER].concat();
     let shown = on_a_terminal(
         &ws,
         &[],
         &["add", "toolbox"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
+    // The row ticked beside the way that was ticked from the start: the row
+    // wins.
     assert!(
-        shown.contains(
-            "[toolbox] answer its questions, or take the defaults? all defaults of this package"
-        ),
+        shown.contains("[toolbox] choose how to run it run: toolbox, all defaults of this package"),
         "{shown:?}"
     );
     assert!(shown.contains("Write them to the config? yes"), "{shown:?}");
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
-    // Not how to run it, nor its name: and with no service after it, nothing
-    // about the ones that follow.
-    for absent in ["choose how to run it", "unit_name", "all that follow"] {
+    // Not its name; and with no package after it, nothing of the ones that
+    // follow, under the question or anywhere.
+    for absent in ["unit_name", "all that follow"] {
         assert!(!shown.contains(absent), "{absent}: {shown:?}");
     }
     assert_eq!(commands_of(&ws), ["ros2 run toolbox toolbox"]);
@@ -479,9 +489,11 @@ fn an_argument_without_a_default_is_asked_for_all_the_same() {
         return;
     }
     let (_temp, ws, _log) = workspace();
-    // Of the two arguments of `demo`, `period` has no default: with all
-    // defaults it is the only question left before the write.
-    let keys = [DOWN, ENTER]
+    // Of the two arguments of `demo`, `period` has no default: tick the row
+    // of the defaults under how to run it, and that argument is the only
+    // question left before the write. It has nothing to take, so no row
+    // stands under it.
+    let keys = [END, SPACE, ENTER]
         .concat()
         .into_iter()
         .chain(b"fast\r".iter().copied())
@@ -491,7 +503,7 @@ fn an_argument_without_a_default_is_asked_for_all_the_same() {
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -500,8 +512,9 @@ fn an_argument_without_a_default_is_asked_for_all_the_same() {
         "{shown:?}"
     );
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
-    // `robot_name`, which has a default, is left to the launch file.
-    for absent in ["robot_name", "choose how to run it", "unit_name"] {
+    // `robot_name`, which has a default, is left to the launch file, and the
+    // name stands; with no rows, the keys of the rows are not told either.
+    for absent in ["robot_name", "unit_name", "type to answer"] {
         assert!(!shown.contains(absent), "{absent}: {shown:?}");
     }
     assert_eq!(
@@ -517,10 +530,11 @@ fn the_defaults_hold_for_every_service_that_follows() {
         return;
     }
     let (_temp, ws, _log) = beside_ros(true);
-    // Tick the three packages and take the defaults of this package and of
-    // all that follow. What is left to answer is the argument of `demo` that
-    // has no default, then the write.
-    let keys = [SPACE, DOWN, SPACE, DOWN, SPACE, ENTER, DOWN, DOWN, ENTER]
+    // Tick the three packages, then under the ways of `demo` the row of the
+    // defaults for it and all that follow, beside the way that was ticked
+    // from the start: the row wins. What is left to answer is the argument of
+    // `demo` that has no default, then the write.
+    let keys = [SPACE, DOWN, SPACE, DOWN, SPACE, ENTER, END, SPACE, ENTER]
         .concat()
         .into_iter()
         .chain(b"3\r".iter().copied())
@@ -536,18 +550,14 @@ fn the_defaults_hold_for_every_service_that_follows() {
 
     assert!(
         shown.contains(
-            "[demo] answer its questions, or take the defaults? all defaults, this package and all that follow"
+            "[demo] choose how to run it launch: talker.launch.xml, all defaults, this package and all that follow"
         ),
         "{shown:?}"
     );
     assert!(shown.contains("wrote 3 service(s) to"), "{shown:?}");
-    // `toolbox` and `foxglove_bridge` were not asked a thing.
-    for absent in [
-        "[toolbox]",
-        "[foxglove_bridge]",
-        "choose how to run it",
-        "unit_name",
-    ] {
+    // `toolbox` and `foxglove_bridge` were not asked a thing, nor the name
+    // and the description of `demo`.
+    for absent in ["[toolbox]", "[foxglove_bridge]", "unit_name", "description"] {
         assert!(!shown.contains(absent), "{absent}: {shown:?}");
     }
     assert_eq!(
@@ -561,19 +571,263 @@ fn the_defaults_hold_for_every_service_that_follows() {
 }
 
 #[test]
-fn the_defaults_are_taken_by_number_without_a_terminal() {
-    let (_temp, ws, _log) = workspace();
-    // 1 is all defaults of this package; with nothing left to read, the
-    // write takes its default, which is yes.
-    let output = support::rbm_answered(&ws, "1\n", &["add", "toolbox"]);
-    let text = stderr(&output);
-    assert!(text.contains("[1] all defaults of this package"), "{text}");
+fn the_defaults_taken_at_a_name_hold_for_every_service_that_follows() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = beside_ros(true);
+    // Tick the three packages and answer for `demo` up to its name. There,
+    // down from the text goes to the rows, and down again stops on the last
+    // one: Enter takes the defaults for this package and all that follow. The
+    // description of `demo` is not asked, nor a thing of the two after it.
+    let keys = [SPACE, DOWN, SPACE, DOWN, SPACE, ENTER, ENTER, ENTER]
+        .concat()
+        .into_iter()
+        .chain(b"3\r".iter().copied())
+        .chain([DOWN, DOWN, DOWN, ENTER, ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "--external"],
+        Some("Packages to add"),
+        &keys,
+    );
+
     assert!(
-        text.contains("[toolbox] answer its questions, or take the defaults?"),
+        shown.contains("robot_name  (the name of the robot) anymal_c"),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains("unit_name all defaults, this package and all that follow"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("wrote 3 service(s) to"), "{shown:?}");
+    for absent in ["description", "[toolbox]", "[foxglove_bridge]"] {
+        assert!(!shown.contains(absent), "{absent}: {shown:?}");
+    }
+    // `robot_name` was answered before the defaults were taken, and so is
+    // passed as it would have been.
+    assert_eq!(
+        commands_of(&ws),
+        [
+            "ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=3",
+            "ros2 run toolbox toolbox",
+            "ros2 launch foxglove_bridge foxglove_bridge_launch.xml",
+        ]
+    );
+}
+
+#[test]
+fn the_defaults_taken_at_an_argument_give_the_name_and_leave_the_rest_to_the_launch_file() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = ros1_workspace();
+    // Of the three arguments of `talker.launch`, `plain` has no default, and
+    // is asked for all the same. At `robot_name`, the first one after it,
+    // take the row of the defaults: `number` is left to the launch file, and
+    // the service takes the name and the description it would be given anyway.
+    let keys = [ENTER]
+        .concat()
+        .into_iter()
+        .chain(b"on\r".iter().copied())
+        .chain([DOWN, ENTER].concat())
+        .chain([ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "demo"],
+        Some("choose how to run it"),
+        &keys,
+    );
+
+    assert!(
+        shown.contains("robot_name  (the name of the robot) all defaults of this package"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
+    // The arguments with a default, `robot_name` and `number` after the one
+    // asked for, the name and the description were not asked: the two are
+    // left to the launch file; and with no package after `demo`, nothing of
+    // the ones that follow.
+    for absent in ["number", "unit_name", "description", "all that follow"] {
+        assert!(!shown.contains(absent), "{absent}: {shown:?}");
+    }
+    let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    assert!(
+        text.ends_with(concat!(
+            "[[services]]\n",
+            "name = \"demo\"\n",
+            "command = \"roslaunch demo talker.launch plain:=on\"\n",
+            "description = \"demo\"\n",
+        )),
         "{text}"
     );
-    assert!(!text.contains("choose how to run it"), "{text}");
+    drop(temp);
+}
+
+#[test]
+fn the_defaults_are_taken_by_number_without_a_terminal() {
+    let (_temp, ws, _log) = workspace();
+    // Under the one way of `toolbox`, 1 is the row of the defaults; with
+    // nothing left to read, the write takes its default, which is yes.
+    let output = support::rbm_answered(&ws, "1\n", &["add", "toolbox"]);
+    let text = stderr(&output);
+    assert!(
+        text.contains(concat!(
+            "[toolbox] choose how to run it\n",
+            "  [0] run: toolbox\n",
+            "  [1] all defaults of this package\n",
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("answer its questions"), "{text}");
+    assert!(!text.contains("unit_name"), "{text}");
     assert_eq!(commands_of(&ws), ["ros2 run toolbox toolbox"]);
+}
+
+#[test]
+fn without_a_terminal_a_row_is_taken_by_typing_its_words() {
+    let (_temp, ws, _log) = workspace();
+    // The first way as it is ticked, then at `robot_name` the row of the
+    // defaults by its words, whatever their case; `period`, which has no
+    // default, is asked for as it is.
+    let output = support::rbm_answered(
+        &ws,
+        "\nAll Defaults of this Package\nfast\n",
+        &["add", "demo"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    // Under the ways, the row comes numbered as they do.
+    assert!(
+        text.contains("  [3] all defaults of this package\n"),
+        "{text}"
+    );
+    // The label as it always stands, the row under it, and the prompt again
+    // under that, where the answer goes.
+    assert!(
+        text.contains(concat!(
+            "robot_name  (the name of the robot) [default: anymal_c]:\n",
+            "  all defaults of this package\n",
+            "robot_name  (the name of the robot) [default: anymal_c]:\n",
+        )),
+        "{text}"
+    );
+    // Nothing to take under an argument without a default: no row between
+    // its label and what comes after the questions.
+    assert!(
+        text.contains(concat!(
+            "period  (how long to wait, in seconds) (required):\n",
+            "Services to write:\n",
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("unit_name"), "{text}");
+    assert_eq!(
+        commands_of(&ws),
+        ["ros2 launch demo talker.launch.xml period:=fast"]
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .ends_with(concat!(
+                "[[services]]\n",
+                "name = \"demo\"\n",
+                "command = \"ros2 launch demo talker.launch.xml period:=fast\"\n",
+                "description = \"demo\"\n",
+            )),
+        "{}",
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+/// The key of backspace, as a terminal hands it over in raw mode.
+const BACKSPACE: &[u8] = b"\x7f";
+
+#[test]
+fn a_question_with_rows_is_answered_from_its_text_wherever_the_arrows_went() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = workspace();
+    // At `robot_name`: down to the row, up back to the text, and type over
+    // the default; at `period`, which has no rows, type as well; then the
+    // name, the description and the write.
+    let keys = [ENTER, DOWN, UP]
+        .concat()
+        .into_iter()
+        .chain(b"dingo\r".iter().copied())
+        .chain(b"fast\r".iter().copied())
+        .chain([ENTER, ENTER, ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_the_terminal(
+        &ws,
+        &[],
+        &["add", "demo"],
+        Some("choose how to run it"),
+        &keys,
+        Some("24 80"),
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    // Every line of the question, the rows among them, on a row of its own.
+    for (position, byte) in shown.bytes.iter().enumerate() {
+        assert!(
+            byte != &b'\n' || (position > 0 && shown.bytes[position - 1] == b'\r'),
+            "a line ends with a bare newline: {text:?}"
+        );
+    }
+    assert_eq!(Some(0), shown.code, "{text:?}");
+    assert!(
+        text.contains("robot_name  (the name of the robot) dingo"),
+        "{text:?}"
+    );
+
+    // From a row, typing is back on the text at once, and erasing too. The
+    // name and the description are said, so neither is asked.
+    let keys = [ENTER, DOWN]
+        .concat()
+        .into_iter()
+        .chain(b"ding".iter().copied())
+        .chain(BACKSPACE.iter().copied())
+        .chain(b"go\r".iter().copied())
+        .chain(b"fast\r".iter().copied())
+        .chain([ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "demo", "--name", "other", "--description", "Other"],
+        Some("choose how to run it"),
+        &keys,
+    );
+    assert!(
+        shown.contains("robot_name  (the name of the robot) dingo"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        commands_of(&ws),
+        [
+            "ros2 launch demo talker.launch.xml robot_name:=dingo period:=fast",
+            "ros2 launch demo talker.launch.xml robot_name:=dingo period:=fast",
+        ]
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .ends_with(concat!(
+                "name = \"other\"\n",
+                "command = \"ros2 launch demo talker.launch.xml robot_name:=dingo period:=fast\"\n",
+                "description = \"Other\"\n",
+            )),
+        "{}",
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
 }
 
 #[test]
@@ -586,7 +840,7 @@ fn every_way_ticked_becomes_a_service() {
     // The launch file of `demo` is ticked from the start: tick `listener`
     // after it, and answer for the two services that gives: the launch file
     // with its arguments, then the executable with a parameter.
-    let keys = [ENTER, DOWN, SPACE, ENTER, ENTER]
+    let keys = [DOWN, SPACE, ENTER, ENTER]
         .concat()
         .into_iter()
         .chain(b"5\r".iter().copied())
@@ -598,7 +852,7 @@ fn every_way_ticked_becomes_a_service() {
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -627,7 +881,7 @@ fn a_package_with_several_launch_files_names_a_service_after_its_file() {
     // Both launch files, `other` first as the directory lists them and ticked
     // from the start, then `talker`: it takes no argument, and `talker` its
     // own and every default after.
-    let keys = [ENTER, DOWN, SPACE, ENTER, ENTER, ENTER, ENTER]
+    let keys = [DOWN, SPACE, ENTER, ENTER, ENTER, ENTER]
         .concat()
         .into_iter()
         .chain(b"2\r".iter().copied())
@@ -637,7 +891,7 @@ fn a_package_with_several_launch_files_names_a_service_after_its_file() {
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -686,7 +940,7 @@ fn a_name_another_service_of_this_run_has_is_asked_for_again() {
     // Tick `talker.launch.xml` after `other`, and the executable `talker`: with
     // two launch files, both would be `demo-talker`, so the one that comes
     // last is asked for its name.
-    let keys = [ENTER, DOWN, SPACE, DOWN, DOWN, SPACE, ENTER]
+    let keys = [DOWN, SPACE, DOWN, DOWN, SPACE, ENTER]
         .concat()
         .into_iter()
         .chain([ENTER, ENTER].concat())
@@ -700,7 +954,7 @@ fn a_name_another_service_of_this_run_has_is_asked_for_again() {
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -734,14 +988,14 @@ fn nothing_ticked_leaves_the_package_out() {
     }
     let (_temp, ws, _log) = workspace();
     let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
-    // Answer its questions, untick the launch file and confirm: nothing is to
-    // run, so nothing to add.
+    // Untick the launch file and confirm: nothing is to run, so nothing to
+    // add.
     let shown = on_a_terminal(
         &ws,
         &[],
         &["add", "demo"],
-        Some("answer its questions"),
-        &[ENTER, SPACE, ENTER].concat(),
+        Some("choose how to run it"),
+        &[SPACE, ENTER].concat(),
     );
     let text = plain(&shown);
     assert!(
@@ -848,14 +1102,14 @@ fn with_external_a_package_from_outside_is_added_with_a_setup_of_its_own() {
         return;
     }
     let (_temp, ws, log) = beside_ros(false);
-    // Answer its questions; run its launch file, which takes no argument;
-    // then take every name, and write. `-e` is `--external` in short.
-    let keys = [ENTER; 5].concat();
+    // Run its launch file, which takes no argument; then take every name,
+    // and write. `-e` is `--external` in short.
+    let keys = [ENTER; 4].concat();
     let shown = on_a_terminal(
         &ws,
         &[],
         &["add", "-e", "foxglove_bridge"],
-        Some("answer its questions"),
+        Some("choose how to run it"),
         &keys,
     );
 
@@ -929,12 +1183,12 @@ fn the_packages_of_the_workspace_are_offered_first_and_what_is_outside_after_the
     assert!(!shown.contains("foxglove_bridge"), "{shown:?}");
 
     // With it, after the ones of the workspace. Type to narrow the list down
-    // to it, tick it, answer its questions, run its launch file, and take
-    // every name after.
+    // to it, tick it, run its launch file, and take every name after.
     let keys = b"fox"
         .iter()
         .copied()
-        .chain([SPACE, ENTER, ENTER, ENTER, ENTER, ENTER, ENTER].concat())
+        .chain([SPACE, ENTER].concat())
+        .chain([ENTER; 4].concat())
         .collect::<Vec<u8>>();
     let shown = on_a_terminal(
         &ws,
@@ -1017,10 +1271,10 @@ fn a_list_longer_than_the_terminal_scrolls_with_the_cursor() {
         indexed(&ros, name, true);
     }
     // Eight rows show four of the nine packages. Page down, then on to the
-    // end of the list, where `foxglove_bridge` is: tick it, answer its
-    // questions, run its launch file, and cancel the name after. Nothing is
-    // written, and the last one was the one under the cursor.
-    let keys = [PAGE_DOWN, END, SPACE, ENTER, ENTER, ENTER, ESC].concat();
+    // end of the list, where `foxglove_bridge` is: tick it, run its launch
+    // file, and cancel the name after. Nothing is written, and the last one
+    // was the one under the cursor.
+    let keys = [PAGE_DOWN, END, SPACE, ENTER, ENTER, ESC].concat();
     let shown = on_the_terminal(
         &ws,
         &[],
@@ -1304,8 +1558,9 @@ fn with_yes_a_service_is_written_without_a_question() {
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stderr(&output);
     assert!(text.contains("Finished wrote 1 service(s) to"), "{text}");
+    // Not a question, nor a row of the defaults under one.
     for absent in [
-        "answer its questions",
+        "all defaults",
         "choose how to run it",
         "Write them to the config?",
         "unit_name",
@@ -1671,14 +1926,24 @@ fn a_way_given_on_the_command_line_is_not_asked_for() {
     let (_temp, ws, _log) = workspace();
 
     // Without `--yes` the wizard asks the rest, here with nobody to answer;
-    // but not how to run it.
+    // but not how to run it. The parameters and the parameter file have the
+    // rows under them, as each has a default to take.
     let output = support::rbm_run(&ws, &["add", "demo", "--run", "listener"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stderr(&output);
+    assert!(!text.contains("choose how to run it"), "{text}");
     assert!(
-        text.contains("[demo] answer its questions, or take the defaults?"),
+        text.contains("param:\n  all defaults of this package\nparam:\n"),
         "{text}"
     );
-    assert!(!text.contains("choose how to run it"), "{text}");
+    assert!(
+        text.contains(concat!(
+            "[demo] a parameter file for it?\n",
+            "  [0] none\n",
+            "  [1] params.yaml\n",
+            "  [2] all defaults of this package\n",
+        )),
+        "{text}"
+    );
     assert_eq!(commands_of(&ws), ["ros2 run demo listener"]);
 }

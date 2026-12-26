@@ -8,10 +8,11 @@
 //! ROS above all. A source script that is not there, as in a workspace that was
 //! never built, is looked past. Offered are the packages with something to
 //! run, a launch file or an executable. For each package the person at the
-//! terminal says how to run it, with what arguments, and under what name, or
-//! lets the service take every default, from that one on if they say so; the
-//! result is appended to the file, around whatever comments and services are
-//! already there.
+//! terminal is asked straight into how to run it, with what arguments, and
+//! under what name; under every question that has a default stands the choice
+//! of every default instead, for that package alone or for it and all that
+//! follow. The result is appended to the file, around whatever comments and
+//! services are already there.
 //!
 //! A tool with an interface of its own, such as an editor, has the wizard's
 //! answers said for it. `--list` prints what would be offered as JSON. What
@@ -212,19 +213,24 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
     // Whether every package from here on takes its defaults.
     let mut rest = choices.yes;
     for (position, package) in targets.iter().enumerate() {
-        let (defaults, from_here_on) = if rest {
-            (true, true)
-        } else {
-            takes_defaults(shell, package, position + 1 == targets.len())?
-        };
-        rest = from_here_on;
+        // A package starts with the defaults when every package from here on
+        // takes them; at any of its questions the person can turn them on.
+        let mut defaults = Defaults::of_package(rest, position + 1 == targets.len());
         // One service for every way of it that was chosen.
-        let ways = how_to_run(shell, scripts, package, !defaults, choices)?;
+        let ways = how_to_run(shell, scripts, package, &mut defaults, choices)?;
         // A package with several launch files tells their services apart by
         // them.
         let several = package.launch_files().len() > 1;
         for way in ways {
-            let Some(draft) = service(shell, scripts, package, &way, several, defaults, choices)?
+            let Some(draft) = service(
+                shell,
+                scripts,
+                package,
+                &way,
+                several,
+                &mut defaults,
+                choices,
+            )?
             else {
                 continue;
             };
@@ -235,8 +241,8 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
             } = draft;
             let mut name = match &choices.name {
                 Some(name) => name.clone(),
-                None if defaults => default_name.clone(),
-                None => unit_name(shell, &default_name)?,
+                None if defaults.on => default_name.clone(),
+                None => unit_name(shell, &default_name, &defaults.rows(), &mut defaults)?,
             };
             // Two services of one name would be a file nobody could read: a
             // name that another service of this run has is asked for again,
@@ -252,17 +258,22 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
                     ));
                 }
                 shell.warning(format!("{name} is a service of this run already"));
-                name = unit_name(shell, &default_name)?;
+                // The default name is the one that is taken: the defaults
+                // have nothing to give here.
+                name = unit_name(shell, &default_name, &[], &mut defaults)?;
             }
             let description = match &choices.description {
                 Some(description) => description.clone(),
-                None if defaults => default_description.clone(),
-                None => prompt::or_cancel(prompt::text(
+                None if defaults.on => default_description.clone(),
+                None => answer(
                     shell,
                     "description",
                     Some(&default_description),
                     false,
-                ))?,
+                    &defaults.rows(),
+                    &mut defaults,
+                )?
+                .unwrap_or_else(|| default_description.clone()),
             };
             let exists = workspace
                 .services()
@@ -329,6 +340,7 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
                 exists,
             });
         }
+        rest = defaults.from_here_on;
     }
 
     if planned.is_empty() {
@@ -556,29 +568,76 @@ fn expand(target: &str) -> PathBuf {
     PathBuf::from(target)
 }
 
-/// Whether a package takes its defaults in place of answers, and whether the
-/// packages that follow do as well, which the last one is not offered. The
-/// defaults are the first way to run it, every argument left to the launch
-/// file, no parameter, and the name and the description its service would be
-/// given anyway; an argument that has no default is asked for all the same.
-fn takes_defaults(shell: &Shell, package: &Package, last: bool) -> CliResult<(bool, bool)> {
-    let mut choices = vec!["answer its questions", "all defaults of this package"];
-    if !last {
-        choices.push("all defaults, this package and all that follow");
+/// The defaults of a package in place of answers: the first way to run it,
+/// every argument left to the launch file, no parameter, and the name and the
+/// description its service would be given anyway; an argument that has no
+/// default is asked for all the same. They are taken under any question that
+/// has a default, for the rest of the package, and from its last row for
+/// every package that follows.
+struct Defaults {
+    /// On for the rest of this package: a question that has a default is not
+    /// asked, and the default stands.
+    on: bool,
+    /// On for every package from here on: each one after this starts with it.
+    from_here_on: bool,
+    /// This is the last package of the run, which has no package after it
+    /// for the second row to say anything of.
+    last: bool,
+}
+
+/// The rows under a question, by which the defaults are taken in place of an
+/// answer.
+const THIS_PACKAGE: &str = "all defaults of this package";
+const ALL_THAT_FOLLOW: &str = "all defaults, this package and all that follow";
+
+impl Defaults {
+    /// How a package starts: with the defaults on when every package from
+    /// here on takes them.
+    fn of_package(from_here_on: bool, last: bool) -> Self {
+        Self {
+            on: from_here_on,
+            from_here_on,
+            last,
+        }
     }
+
+    /// The rows under a question that has a default to take. The last package
+    /// of the run is offered the first alone: there is nobody to follow it.
+    fn rows(&self) -> Vec<&'static str> {
+        let mut rows = vec![THIS_PACKAGE];
+        if !self.last {
+            rows.push(ALL_THAT_FOLLOW);
+        }
+        rows
+    }
+
+    /// A row was taken under a question: the defaults hold for the rest of
+    /// this package, and from the second row for every package that follows.
+    fn take(&mut self, row: usize) {
+        self.on = true;
+        self.from_here_on |= !self.last && row == 1;
+    }
+}
+
+/// A question of the wizard answered with text. One that has a default to
+/// take has `rows` under it, as [`Defaults::rows`] gives them: a row taken
+/// turns the defaults on and gives `None`, for the default of the question to
+/// stand. `None` means that alone; a cancelled question ends the command.
+fn answer(
+    shell: &Shell,
+    question: &str,
+    default: Option<&str>,
+    required: bool,
+    rows: &[&str],
+    defaults: &mut Defaults,
+) -> CliResult<Option<String>> {
     Ok(
-        match prompt::or_cancel(prompt::select(
-            shell,
-            &format!(
-                "[{}] answer its questions, or take the defaults?",
-                package.name
-            ),
-            &choices,
-            0,
-        ))? {
-            1 => (true, false),
-            2 => (true, true),
-            _ => (false, false),
+        match prompt::or_cancel(prompt::text_or(shell, question, default, required, rows))? {
+            prompt::Typed::Row(row) => {
+                defaults.take(row);
+                None
+            }
+            prompt::Typed::Text(entered) => Some(entered),
         },
     )
 }
@@ -607,14 +666,17 @@ fn offered(shell: &Shell, scripts: &[PathBuf], package: &Package) -> Vec<Way> {
 
 /// The ways a package is chosen to be run, a service for each of them;
 /// nothing, to skip the package. The way the command line names is the one,
-/// and how to run it is not asked. Asked only with `ask`: otherwise the first
-/// way there is to run it. The first way is ticked from the start, so that
-/// Enter alone runs the package as it always did.
+/// and how to run it is not asked. Asked only with the defaults off:
+/// otherwise the first way there is to run it. The first way is ticked from
+/// the start, so that Enter alone runs the package as it always did. Under
+/// the ways stand the rows that take the defaults, ticked as a way is: one of
+/// them ticked wins over whatever else is, and the package runs its first
+/// way with every default.
 fn how_to_run(
     shell: &Shell,
     scripts: &[PathBuf],
     package: &Package,
-    ask: bool,
+    defaults: &mut Defaults,
     choices: &Choices,
 ) -> CliResult<Vec<Way>> {
     let ways = offered(shell, scripts, package);
@@ -628,17 +690,28 @@ fn how_to_run(
     if let Some((how, target)) = choices.wanted() {
         return chosen(package, &ways, how, target);
     }
-    if !ask {
+    if defaults.on {
         return Ok(ways.first().cloned().into_iter().collect());
     }
     let labels: Vec<String> = ways.iter().map(Way::label).collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let mut labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let rows = defaults.rows();
+    // Where the ways end and the rows begin.
+    let under = labels.len();
+    labels.extend(rows.iter().copied());
     let ticked = prompt::or_cancel(prompt::select_many(
         shell,
         &format!("[{}] choose how to run it", package.name),
         &labels,
         &[0],
     ))?;
+    // The last row ticked says the most: of the two, the one for every
+    // package that follows.
+    if let Some(row) = ticked.iter().rev().find(|index| **index >= under) {
+        defaults.take(*row - under);
+        return Ok(ways.first().cloned().into_iter().collect());
+    }
+    let ticked: Vec<usize> = ticked.into_iter().filter(|index| *index < under).collect();
     if ticked.is_empty() {
         shell.note(format!(
             "skipping {}: nothing was chosen to run it",
@@ -694,7 +767,7 @@ fn service(
     package: &Package,
     way: &Way,
     several: bool,
-    defaults: bool,
+    defaults: &mut Defaults,
     choices: &Choices,
 ) -> CliResult<Option<Draft>> {
     match way {
@@ -725,7 +798,7 @@ fn service(
                     Some((_, value)) => Some(value.clone()),
                     // Left to the launch file, with the defaults: an argument
                     // that has one.
-                    None if defaults && !argument.required() => None,
+                    None if defaults.on && !argument.required() => None,
                     None if choices.yes => {
                         return Err(CliError::with_help(
                             format!("argument `{}` of {file} has no default", argument.name),
@@ -733,18 +806,38 @@ fn service(
                         ));
                     }
                     None => {
-                        let value = prompt::or_cancel(prompt::text(
-                            shell,
-                            &argument.label(),
-                            argument.default.as_deref(),
-                            argument.required(),
-                        ))?;
-                        // One with an empty default is passed when left empty:
-                        // it is how a launch file is told to leave something out.
-                        if !value.is_empty() || argument.default.as_deref() == Some("") {
+                        let value = match argument.default.as_deref() {
+                            // One that has a default has the rows under the
+                            // question, to take every default.
+                            Some(default) => answer(
+                                shell,
+                                &argument.label(),
+                                Some(default),
+                                false,
+                                &defaults.rows(),
+                                defaults,
+                            )?,
+                            // One that has none has nothing to take, and is
+                            // asked for as it is, under the defaults as well.
+                            None => Some(prompt::or_cancel(prompt::text(
+                                shell,
+                                &argument.label(),
+                                None,
+                                true,
+                            ))?),
+                        };
+                        match value {
+                            // One with an empty default is passed when left
+                            // empty: it is how a launch file is told to leave
+                            // something out.
                             Some(value)
-                        } else {
-                            None
+                                if !value.is_empty() || argument.default.as_deref() == Some("") =>
+                            {
+                                Some(value)
+                            }
+                            // Empty, or a row of the defaults: left to the
+                            // launch file.
+                            _ => None,
                         }
                     }
                 };
@@ -791,10 +884,10 @@ fn service(
             };
             if package.generation == Generation::Ros2 {
                 let parameters = if choices.param.is_empty() {
-                    if defaults {
+                    if defaults.on {
                         Vec::new()
                     } else {
-                        parameters(shell)?
+                        parameters(shell, defaults)?
                     }
                 } else {
                     pairs("param", &choices.param)?
@@ -804,8 +897,8 @@ fn service(
                 };
                 let config = match &choices.params_file {
                     Some(file) => Some(params_file(package, file)?),
-                    None if defaults => None,
-                    None => config_file(shell, package)?,
+                    None if defaults.on => None,
+                    None => config_file(shell, package, defaults)?,
                 };
                 if !parameters.is_empty() || config.is_some() {
                     tokens.push("--ros-args".to_string());
@@ -899,12 +992,15 @@ fn pairs(kind: &str, given: &[String]) -> CliResult<Vec<(String, String)>> {
         .collect()
 }
 
-/// Parameters typed as `key:=value`, until an empty line.
-fn parameters(shell: &Shell) -> CliResult<Vec<String>> {
+/// Parameters typed as `key:=value`, until an empty line. No parameter is the
+/// default, so the question has the rows under it to take every default.
+fn parameters(shell: &Shell, defaults: &mut Defaults) -> CliResult<Vec<String>> {
     shell.human("Parameters as key:=value, one per line; an empty line ends them.");
     let mut parameters = Vec::new();
     loop {
-        let typed = prompt::or_cancel(prompt::text(shell, "param", None, false))?;
+        let Some(typed) = answer(shell, "param", None, false, &defaults.rows(), defaults)? else {
+            return Ok(parameters);
+        };
         if typed.is_empty() {
             return Ok(parameters);
         }
@@ -916,8 +1012,13 @@ fn parameters(shell: &Shell) -> CliResult<Vec<String>> {
     }
 }
 
-/// A parameter file of the package, when one is wanted.
-fn config_file(shell: &Shell, package: &Package) -> CliResult<Option<String>> {
+/// A parameter file of the package, when one is wanted. `none` is the
+/// default, so the question has the rows under it to take every default.
+fn config_file(
+    shell: &Shell,
+    package: &Package,
+    defaults: &mut Defaults,
+) -> CliResult<Option<String>> {
     let files = package.config_files();
     if files.is_empty() {
         return Ok(None);
@@ -927,7 +1028,11 @@ fn config_file(shell: &Shell, package: &Package) -> CliResult<Option<String>> {
         file.file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }));
-    let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
+    let mut choices: Vec<&str> = choices.iter().map(String::as_str).collect();
+    let rows = defaults.rows();
+    // Where the files end and the rows begin.
+    let under = choices.len();
+    choices.extend(rows.iter().copied());
     Ok(
         match prompt::or_cancel(prompt::select(
             shell,
@@ -935,6 +1040,10 @@ fn config_file(shell: &Shell, package: &Package) -> CliResult<Option<String>> {
             &choices,
             0,
         ))? {
+            index if index >= under => {
+                defaults.take(index - under);
+                None
+            }
             index if index > 0 => Some(files[index - 1].to_string_lossy().into_owned()),
             _ => None,
         },
@@ -974,10 +1083,21 @@ fn params_file(package: &Package, given: &str) -> CliResult<String> {
     Ok(file.to_string_lossy().into_owned())
 }
 
-/// The name of the unit, until it can be one.
-fn unit_name(shell: &Shell, default: &str) -> CliResult<String> {
+/// The name of the unit, until it can be one. `rows` are the choices under
+/// the question that give it the default name instead; `defaults` is what a
+/// row of them turns on.
+fn unit_name(
+    shell: &Shell,
+    default: &str,
+    rows: &[&str],
+    defaults: &mut Defaults,
+) -> CliResult<String> {
     for _ in 0..5 {
-        let name = prompt::or_cancel(prompt::text(shell, "unit_name", Some(default), false))?;
+        // A row of the defaults gives the name the service would be given
+        // anyway.
+        let Some(name) = answer(shell, "unit_name", Some(default), false, rows, defaults)? else {
+            return Ok(default.to_string());
+        };
         if is_unit_name(&name) {
             return Ok(name);
         }
@@ -1515,5 +1635,27 @@ mod tests {
         };
         assert_eq!("period", argument.label());
         assert!(argument.required());
+    }
+
+    #[test]
+    fn the_defaults_hold_from_the_row_taken_under_a_question() {
+        // A package with one after it is offered both rows; the last one, the
+        // first alone.
+        let mut defaults = Defaults::of_package(false, false);
+        assert!(!defaults.on);
+        assert_eq!(vec![THIS_PACKAGE, ALL_THAT_FOLLOW], defaults.rows());
+        // The first row is for this package alone: the next starts as before.
+        defaults.take(0);
+        assert!(defaults.on && !defaults.from_here_on);
+        assert!(!Defaults::of_package(defaults.from_here_on, true).on);
+        // The second row is for every package from here on.
+        defaults.take(1);
+        assert!(defaults.on && defaults.from_here_on);
+        assert!(Defaults::of_package(defaults.from_here_on, false).on);
+
+        let mut last = Defaults::of_package(false, true);
+        assert_eq!(vec![THIS_PACKAGE], last.rows());
+        last.take(0);
+        assert!(last.on && !last.from_here_on);
     }
 }
