@@ -935,12 +935,12 @@ Licensed under the **Apache License 2.0** — see [LICENSE](./LICENSE).
 
 `rbm` is the second generation of [ROS2 Systemd Manager](https://github.com/hnrobert/ros2-systemd-manager), which does the same with Python and a generated Makefile. It keeps what made the first one work: one declarative file per workspace that becomes ordinary systemd units, the `init`, `add` and `set` commands, one table with the defaults of every service, on-demand and keep-running services, and a unit layout that `systemctl` explains on its own.
 
-Coming from ROS2 Systemd Manager:
+Coming from ROS2 Systemd Manager, [the migration guide](docs/migrations/20261224-ros2-systemd-manager.md) goes over every command and every key; in short:
 
 | ROS2 Systemd Manager                                  | rbm                                                                  |
 | ----------------------------------------------------- | -------------------------------------------------------------------- |
 | `ros2_services.yaml`                                  | `rbm.toml`                                                           |
-| `ros2-systemd-manager init`, `add`, `set`             | `rbm init`, `rbm add`, `rbm set`                                     |
+| `ros2-systemd-manager init`, `add`, `set`             | `rbm init`, `rbm add`, `rbm set ros2`                                |
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`     |
 | `make install`, `apply`, `update`, `uninstall`        | `rbm install`, `apply`, `update`, `uninstall`                        |
 | `make start`, `stop`, `restart`, `enable`, `disable`  | `rbm start`, `stop`, `restart`, `enable`, `disable`                  |
