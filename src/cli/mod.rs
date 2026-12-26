@@ -3,6 +3,7 @@ mod color;
 mod completions;
 mod context;
 mod error;
+mod logo;
 mod root;
 mod ros;
 mod shell;

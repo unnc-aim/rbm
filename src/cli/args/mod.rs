@@ -17,9 +17,13 @@ const SWITCHES: usize = 20;
 const SCOPE: usize = 30;
 const COMMON: usize = 0;
 
+/// What rbm is, in one line: the `about` of the command, and the line under
+/// the picture over its help page.
+const ABOUT: &str = "Boot Manager for ROS projects";
+
 #[derive(Debug, Parser)]
 #[command(name = "rbm")]
-#[command(about = "Boot Manager for ROS projects")]
+#[command(about = ABOUT)]
 #[command(
     version = VERSION,
     long_version = std::sync::LazyLock::force(&LONG_VERSION).as_str(),
@@ -868,7 +872,8 @@ pub fn command() -> Command {
 }
 
 /// The sections of the main help page in Cargo's order: options before
-/// commands. Subcommands keep clap's default page.
+/// commands, and over them the name of rbm as a picture. Subcommands keep
+/// clap's default page.
 fn top_level_help(color: clap::ColorChoice) -> String {
     // clap's template language cannot style a title of its own, so the heading
     // is styled here; clap drops the escapes when color is off.
@@ -882,8 +887,9 @@ fn top_level_help(color: clap::ColorChoice) -> String {
     } else {
         format!("{}", super::style::HEADER.render_reset())
     };
+    let logo = super::logo::over(ABOUT, color);
     format!(
-        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
+        "{logo}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
     )
 }
 

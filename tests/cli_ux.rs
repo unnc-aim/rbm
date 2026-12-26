@@ -26,6 +26,42 @@ fn top_level_help_lists_subcommands_and_global_options() {
 }
 
 #[test]
+fn top_level_help_opens_with_the_name_of_rbm_as_a_picture() {
+    let output = rbm().arg("--help").output().expect("run rbm --help");
+    let text = stdout(&output);
+
+    // Seven rows of blocks as wide as they are drawn, and what rbm is under
+    // them, in the middle.
+    let under = text
+        .find("\n  Boot Manager for ROS projects\n\nUsage:")
+        .expect("the line under the picture");
+    let picture = text[..under].lines().collect::<Vec<_>>();
+    assert_eq!(7, picture.len(), "stdout was: {text}");
+    assert!(
+        picture
+            .iter()
+            .all(|row| row.chars().count() == 33 && row.starts_with('█')),
+        "stdout was: {text}"
+    );
+    assert!(text.starts_with("██████████ ████████   ███████████\n"));
+}
+
+#[test]
+fn bare_rbm_shows_the_help_on_stderr() {
+    let output = rbm().output().expect("run rbm");
+
+    // What clap does for a command that needs an argument or a subcommand.
+    assert_eq!(Some(2), output.status.code());
+    assert!(output.stdout.is_empty());
+    let text = stderr(&output);
+    assert!(
+        text.starts_with("██████████ ████████   ███████████\n███▀▀▀▀███ ███▀▀███   ███▀███▀███\n"),
+        "stderr was: {text}"
+    );
+    assert!(text.contains("Commands:"), "stderr was: {text}");
+}
+
+#[test]
 fn version_is_printed_without_status_output() {
     let output = rbm().arg("--version").output().expect("run rbm --version");
 
@@ -108,6 +144,7 @@ fn help_and_errors_use_cargo_s_colors() {
         .expect("run rbm --help");
     let text = stdout(&help);
     for expected in [
+        painted(&["1", "92"], "██████████ ████████   ███████████"),
         painted(&["1", "92"], "Usage:"),
         painted(&["1", "96"], "submodule"),
         painted(&["36"], "<COMMAND>"),
