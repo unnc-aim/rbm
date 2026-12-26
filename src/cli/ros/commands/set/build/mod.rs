@@ -27,25 +27,57 @@ pub fn run(settings: &BuildSettings, options: &Options, shell: &Shell) -> CliRes
     if wanted.is_empty() {
         return show(options, shell);
     }
+    if !write(&wanted, options, shell)? && !options.dry_run {
+        let path = defaults::read_from(&current_account()?.home);
+        shell.note(format!("{} already has these defaults", path.display()));
+    }
+    Ok(())
+}
+
+/// Root where it is needed, and a file only root may write: asked for before
+/// the first question of the wizard, as the answer would be asked for again
+/// as root. Where this shell reads the defaults of the machine, that is said.
+pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
+    if options.global {
+        if !options.dry_run {
+            root::require(
+                shell,
+                CliError::with_help(
+                    "`rbm set build --global` writes into /etc, which needs root",
+                    "rerun it with sudo",
+                ),
+            )?;
+        }
+        return Ok(());
+    }
+    let path = defaults::read_from(&current_account()?.home);
+    // The file of the machine is root's to write, and every user's.
+    if path == Path::new(MACHINE) {
+        return Err(CliError::with_help(
+            format!(
+                "this shell reads the defaults of the machine from {}",
+                path.display()
+            ),
+            format!("run `rbm set build --global`, or point {VARIABLE} at a file of your own"),
+        ));
+    }
+    super::super::require_writable(options, shell, &path)
+}
+
+/// The options written into the file of defaults, this user's or with
+/// `--global` the machine's. Whether anything was changed, or would be.
+pub(in crate::cli) fn write(
+    wanted: &[(String, Option<Value>)],
+    options: &Options,
+    shell: &Shell,
+) -> CliResult<bool> {
+    check(options, shell)?;
     let account = current_account().ok();
     if options.global {
-        machine(&wanted, options, account.as_ref(), shell)
+        machine(wanted, options, account.as_ref(), shell)
     } else {
         let path = defaults::read_from(&current_account()?.home);
-        // The file of the machine is root's to write, and every user's.
-        if path == Path::new(MACHINE) {
-            return Err(CliError::with_help(
-                format!(
-                    "this shell reads the defaults of the machine from {}",
-                    path.display()
-                ),
-                format!("run `rbm set build --global`, or point {VARIABLE} at a file of your own"),
-            ));
-        }
-        if !write(&path, &wanted, options, account.as_ref(), shell)? && !options.dry_run {
-            shell.note(format!("{} already has these defaults", path.display()));
-        }
-        Ok(())
+        write_file(&path, wanted, options, account.as_ref(), shell)
     }
 }
 
@@ -56,19 +88,9 @@ fn machine(
     options: &Options,
     account: Option<&Account>,
     shell: &Shell,
-) -> CliResult<()> {
-    // Before anything is written: it would be asked for again as root.
-    if !options.dry_run {
-        root::require(
-            shell,
-            CliError::with_help(
-                "`rbm set build --global` writes into /etc, which needs root",
-                "rerun it with sudo",
-            ),
-        )?;
-    }
+) -> CliResult<bool> {
     let path = Path::new(MACHINE);
-    let mut changed = write(path, wanted, options, account, shell)?;
+    let mut changed = write_file(path, wanted, options, account, shell)?;
     // colcon has no file for the whole machine: the shells are pointed at the
     // one under /etc.
     for (path, syntax) in [
@@ -78,7 +100,7 @@ fn machine(
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let (fresh, changes) = updated(
             &text,
-            &[(VARIABLE.to_string(), MACHINE.to_string())],
+            &[(VARIABLE.to_string(), Some(MACHINE.to_string()))],
             syntax,
         );
         let changes = changes
@@ -92,15 +114,12 @@ fn machine(
             .collect::<Vec<_>>();
         changed |= rewrite(shell, options, account, path, &fresh, changes)?;
     }
-    if changed && !options.dry_run {
-        shell.note("open a new terminal for the change to take effect");
-    }
-    Ok(())
+    Ok(changed)
 }
 
 /// The file with the options written into its `build` block, as colcon reads
 /// it. Whether it was changed, or would be.
-fn write(
+fn write_file(
     path: &Path,
     wanted: &[(String, Option<Value>)],
     options: &Options,

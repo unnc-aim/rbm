@@ -7,7 +7,8 @@ fn completion(arguments: &[&str]) -> Result<CompletionCommand, clap::Error> {
     all.extend(arguments);
     let cli = parse_from(all)?;
     let Commands::Set {
-        command: SetCommand::Completion { command },
+        command: Some(SetCommand::Completion { command }),
+        ..
     } = cli.command
     else {
         panic!("expected the completion command")
@@ -285,11 +286,12 @@ fn set_build_takes_the_options_of_colcon_build() {
         all.extend(arguments);
         let Commands::Set {
             command:
-                SetCommand::Build {
+                Some(SetCommand::Build {
                     settings,
                     global,
                     plan,
-                },
+                }),
+            ..
         } = parse_from(all)?.command
         else {
             panic!("expected `set build`")
@@ -341,7 +343,11 @@ fn set_ros2_takes_the_three_variables_after_its_name() {
     fn ros2(arguments: &[&str]) -> Result<SetCommand, clap::Error> {
         let mut all = vec!["rbm", "set", "ros2"];
         all.extend(arguments);
-        let Commands::Set { command } = parse_from(all)?.command else {
+        let Commands::Set {
+            command: Some(command),
+            ..
+        } = parse_from(all)?.command
+        else {
             panic!("expected `set`")
         };
         Ok(command)
@@ -412,16 +418,15 @@ fn set_ros2_takes_the_three_variables_after_its_name() {
 
 #[test]
 fn an_option_before_its_subcommand_is_refused_with_a_tip() {
-    // `rbm set` takes no option of its own any more: an option of a
-    // subcommand, given before its name, says where it goes.
+    // An option of a subcommand, given before its name, says where it goes.
     for (arguments, tip) in [
         (
             vec!["rbm", "set", "--domain-id", "42"],
             "`--domain-id` is an option of `rbm set ros2`, and goes after the name of the subcommand",
         ),
         (
-            vec!["rbm", "set", "--dry-run"],
-            "`--dry-run` is an option of `rbm set ros2` and `rbm set build`, and goes after the name of the subcommand",
+            vec!["rbm", "set", "--symlink-install"],
+            "`--symlink-install` is an option of `rbm set build`, and goes after the name of the subcommand",
         ),
         (
             vec!["rbm", "submodule", "--force"],

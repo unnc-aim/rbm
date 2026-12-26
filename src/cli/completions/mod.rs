@@ -54,9 +54,47 @@ pub use engine::{config_file_completer, directory_completer, handle_complete_env
 pub(crate) use install::paths::Environment;
 pub(crate) use install::startup::{Account, current_account, fish_config_file};
 
-use super::args::CompletionCommand;
+use super::args::{CompletionCommand, CompletionShell};
 use super::error::CliResult;
 use super::shell::Shell;
+
+/// Whether the completion of `shell` is in place already, in the files of
+/// this user or in those of the machine: there for the wizard of `rbm set`.
+pub(crate) fn in_place(shell: CompletionShell) -> bool {
+    install::in_place(install::resolve_scope(false, true), shell)
+        || install::in_place(install::resolve_scope(true, false), shell)
+}
+
+/// Install the completion of `shells` for this user, or with `global` for
+/// the machine.
+pub(crate) fn install_for(
+    global: bool,
+    shells: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    install::install_command(
+        install::resolve_scope(global, !global),
+        None,
+        shells,
+        false,
+        shell,
+    )
+}
+
+/// Take the completion of `shells` out again, for this user or for the machine.
+pub(crate) fn uninstall_for(
+    global: bool,
+    shells: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    install::uninstall_command(
+        install::resolve_scope(global, !global),
+        None,
+        shells,
+        false,
+        shell,
+    )
+}
 
 pub fn run(command: &CompletionCommand, shell: &Shell) -> CliResult<()> {
     match command {

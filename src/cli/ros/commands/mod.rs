@@ -20,7 +20,7 @@ mod units;
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::{Commands, Given, Options, SetCommand};
+use crate::cli::args::{Commands, CompletionCommand, Given, Options, SetCommand};
 use crate::cli::completions::{self, Account, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root::{self, is_root};
@@ -60,38 +60,69 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             options,
             shell,
         ),
-        Commands::Set { command } => match command {
-            SetCommand::Ros2 {
-                domain_id,
-                rmw,
-                localhost_only,
-                global,
-                confirm,
-            } => {
-                let given =
-                    [domain_id, rmw, localhost_only].map(|option| Given::parse(option.clone()));
-                // Its `--global` names the files of the machine, not a rbm.toml.
-                let mut own = options.clone();
-                own.global = *global;
-                own.force = confirm.force;
-                own.dry_run = confirm.dry_run;
-                set::run(&given, &own, shell)
+        Commands::Set {
+            command,
+            recommended,
+            global,
+            force,
+            dry_run,
+        } => {
+            // The options of `rbm set` alone go before a subcommand as well.
+            let mut own = options.clone();
+            own.global = *global;
+            own.force = *force;
+            own.dry_run = *dry_run;
+            match command {
+                None => set::wizard::run(*recommended, &own, shell),
+                Some(SetCommand::Ros2 {
+                    domain_id,
+                    rmw,
+                    localhost_only,
+                    global: own_global,
+                    confirm: own_confirm,
+                }) => {
+                    no_other(*recommended, "ros2")?;
+                    let given =
+                        [domain_id, rmw, localhost_only].map(|option| Given::parse(option.clone()));
+                    own.global |= *own_global;
+                    own.force |= own_confirm.force;
+                    own.dry_run |= own_confirm.dry_run;
+                    set::run(&given, &own, shell)
+                }
+                Some(SetCommand::Completion { command }) => {
+                    no_other(*recommended, "completion")?;
+                    // Its `--global` names the files of the machine, not a rbm.toml.
+                    let mut command = command.clone();
+                    match &mut command {
+                        CompletionCommand::Install {
+                            global: own, user, ..
+                        }
+                        | CompletionCommand::Uninstall {
+                            global: own, user, ..
+                        } => {
+                            // `--user` after the subcommand wins over it.
+                            if *user {
+                                *own = false;
+                            } else {
+                                *own |= *global;
+                            }
+                        }
+                        CompletionCommand::Generate { .. } => {}
+                    }
+                    completions::run(&command, shell)
+                }
+                Some(SetCommand::Build {
+                    settings,
+                    global: own_global,
+                    plan,
+                }) => {
+                    no_other(*recommended, "build")?;
+                    own.global |= *own_global;
+                    own.dry_run |= plan.dry_run;
+                    set::build::run(settings, &own, shell)
+                }
             }
-            SetCommand::Completion { command } => completions::run(command, shell),
-            SetCommand::Build {
-                settings,
-                global,
-                plan,
-            } => set::build::run(
-                settings,
-                &Options {
-                    global: *global,
-                    dry_run: plan.dry_run,
-                    ..options.clone()
-                },
-                shell,
-            ),
-        },
+        }
         Commands::Install { services, .. } => units::install(options, shell, services),
         Commands::Apply { services, .. } => units::apply(options, shell, services),
         Commands::Uninstall { services, .. } => units::uninstall(options, shell, services),
@@ -120,6 +151,20 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             upgrade::run(releases.as_deref(), plan.dry_run, shell)
         }
     }
+}
+
+/// `--recommended` is the wizard of `rbm set` without its questions: it sets
+/// everything at once, and a subcommand says to do one thing.
+fn no_other(recommended: bool, subcommand: &str) -> CliResult<()> {
+    if recommended {
+        return Err(CliError::with_help(
+            "`rbm set --recommended` takes no subcommand",
+            format!(
+                "it sets everything at once; the options of `rbm set {subcommand}` go after its name"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The file a command acts on: the one selected on the command line, or the
@@ -264,7 +309,11 @@ fn require_journal(shell: &Shell, action: &str) -> CliResult<()> {
 /// A file rbm writes is the business of whoever may write it. Where that is
 /// root alone, root is asked for as by [`require_root`], before the first
 /// question: the command starts over as root.
-fn require_writable(options: &Options, shell: &Shell, path: &Path) -> CliResult<()> {
+pub(in crate::cli::ros) fn require_writable(
+    options: &Options,
+    shell: &Shell,
+    path: &Path,
+) -> CliResult<()> {
     if options.dry_run || is_root() || writable(path) {
         return Ok(());
     }

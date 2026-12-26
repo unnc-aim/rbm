@@ -7,6 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use support::on_a_terminal;
+
 fn home() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join(".bashrc"), "# my bashrc\n").unwrap();
@@ -264,8 +266,8 @@ fn the_completion_is_set_by_set_and_takes_no_option_of_it() {
     let bare = set(home.path(), &["set", "completion"]);
     assert_eq!(Some(2), bare.status.code());
 
-    // `rbm set` takes no option of its own: one of its subcommands, given
-    // before the name of it, is refused with a tip that says where it goes.
+    // An option of a subcommand, given before its name, is refused with a
+    // tip that says where it goes.
     let refused = set(
         home.path(),
         &["set", "--domain-id", "1", "completion", "generate", "bash"],
@@ -557,18 +559,17 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
     );
     assert!(shown.contains("run `rbm set build --global`"), "{shown}");
 
-    // The options of the subcommand go after its own name.
-    let refused = set(
+    // The options of `rbm set` go before the subcommand as well: this is
+    // `rbm set build --global --symlink-install --dry-run`.
+    let before = set_build(
         home.path(),
-        &["set", "--global", "build", "--symlink-install"],
+        &["set", "--global", "--dry-run", "build", "--symlink-install"],
     );
-    assert_eq!(Some(2), refused.status.code());
+    assert!(before.status.success(), "{}", text(&before));
     assert!(
-        text(&refused).contains(
-            "tip: `--global` is an option of `rbm set ros2` and `rbm set build`, and goes after the name of the subcommand"
-        ),
+        text(&before).contains("Planned /etc/colcon/defaults.yaml"),
         "{}",
-        text(&refused)
+        text(&before)
     );
 
     // A dry run plans the file under /etc, and the shells pointed at it.
@@ -591,15 +592,243 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
         "{shown}"
     );
     if !is_root() {
-        let refused = set_build(
-            home.path(),
-            &["set", "build", "--global", "--symlink-install"],
-        );
-        assert_eq!(Some(101), refused.status.code());
+        for arguments in [
+            &["set", "build", "--global", "--symlink-install"][..],
+            &["set", "--global", "build", "--symlink-install"][..],
+        ] {
+            let refused = set_build(home.path(), arguments);
+            assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
+            assert!(
+                text(&refused).contains("rerun it with sudo"),
+                "{}",
+                text(&refused)
+            );
+        }
+    }
+}
+
+/// Whether the wizard has a completion to see to in `home`: where every
+/// shell of this machine has it already, it is neither asked for nor written.
+fn plans_the_completion(home: &Path) -> bool {
+    text(&wizard(home, &["set", "--dry-run"])).contains("the completion of")
+}
+
+/// `rbm set` with the home directory of the test as its home, in a shell
+/// that names no domain and no distribution, so that the questions start the
+/// same way everywhere, and with nobody to answer them.
+fn wizard(home: &Path, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
+        .args(arguments)
+        .env("HOME", home)
+        .env_remove("COLCON_HOME")
+        .env_remove("COLCON_DEFAULTS_FILE")
+        .env_remove("ROS_DOMAIN_ID")
+        .env_remove("ROS_DISTRO")
+        .env_remove("AMENT_PREFIX_PATH")
+        .current_dir(home)
+        .stdin(std::process::Stdio::null());
+    command.output().unwrap()
+}
+
+#[test]
+fn recommended_sets_what_rbm_recommends_without_a_question() {
+    let home = home();
+
+    let output = wizard(home.path(), &["set", "--recommended"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        !text(&output).contains("no terminal to ask on"),
+        "{}",
+        text(&output)
+    );
+    let bashrc = read(&home.path().join(".bashrc"));
+    assert!(bashrc.contains("export ROS_DOMAIN_ID=0\n"), "{bashrc}");
+    assert!(bashrc.contains("export ROS_LOCALHOST_ONLY=1\n"), "{bashrc}");
+    assert!(
+        read(&home.path().join(".colcon/defaults.yaml")).contains("symlink-install: true"),
+        "{}",
+        text(&output)
+    );
+    // Where the completion is not in place for every user already, it goes
+    // into the files of this user.
+    if plans_the_completion(home.path()) {
         assert!(
-            text(&refused).contains("rerun it with sudo"),
+            home.path()
+                .join(".local/share/bash-completion/completions/rbm")
+                .exists(),
             "{}",
-            text(&refused)
+            text(&output)
         );
     }
+    assert!(
+        text(&output).contains("open a new terminal for the change to take effect"),
+        "{}",
+        text(&output)
+    );
+
+    // Again: everything is as asked for already, and nothing is written.
+    let again = wizard(home.path(), &["set", "--recommended"]);
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(
+        text(&again).contains("Unchanged everything is as asked for already"),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(bashrc, read(&home.path().join(".bashrc")));
+}
+
+#[test]
+fn the_wizard_takes_the_recommended_values_where_nobody_answers() {
+    let home = home();
+
+    let output = wizard(home.path(), &["set"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        text(&output).contains("no terminal to ask on, taking the default"),
+        "{}",
+        text(&output)
+    );
+    let bashrc = read(&home.path().join(".bashrc"));
+    assert!(bashrc.contains("export ROS_DOMAIN_ID=0\n"), "{bashrc}");
+    assert!(bashrc.contains("export ROS_LOCALHOST_ONLY=1\n"), "{bashrc}");
+    assert!(
+        read(&home.path().join(".colcon/defaults.yaml")).contains("symlink-install: true"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn a_dry_run_of_the_wizard_plans_and_writes_nothing() {
+    let home = home();
+
+    let output = wizard(home.path(), &["set", "--dry-run"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let shown = text(&output);
+    assert!(shown.contains("Planned "), "{shown}");
+    assert!(shown.contains("add: export ROS_DOMAIN_ID=0"), "{shown}");
+    assert!(
+        shown.contains("add: export ROS_LOCALHOST_ONLY=1"),
+        "{shown}"
+    );
+    assert!(shown.contains("symlink-install"), "{shown}");
+    assert_eq!("# my bashrc\n", read(&home.path().join(".bashrc")));
+    assert!(!home.path().join(".colcon").exists());
+}
+
+#[test]
+fn recommended_takes_no_subcommand() {
+    let home = home();
+
+    let refused = wizard(home.path(), &["set", "--recommended", "ros2"]);
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("`rbm set --recommended` takes no subcommand"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!("# my bashrc\n", read(&home.path().join(".bashrc")));
+}
+
+#[test]
+fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
+    let home = home();
+    let workspace = home.path().join("ws");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("rbm.toml"),
+        "# The robot\n\n[default.environment]\nROS_DOMAIN_ID = 42\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    let output = command
+        .args(["set", "--recommended", "--dry-run"])
+        .env("HOME", home.path())
+        .env_remove("COLCON_HOME")
+        .env_remove("COLCON_DEFAULTS_FILE")
+        .env_remove("ROS_DOMAIN_ID")
+        .current_dir(&workspace)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        text(&output).contains("add: export ROS_DOMAIN_ID=42"),
+        "{}",
+        text(&output)
+    );
+}
+
+/// `rbm set` on a pseudo-terminal, with the home directory of the test as
+/// its home and in the shell of [`wizard`].
+fn wizard_on_a_terminal(home: &Path, wait_for: Option<&str>, keys: &[u8]) -> String {
+    let home = home.to_str().expect("a path of text");
+    let colcon_home = format!("{home}/.colcon");
+    let defaults = format!("{colcon_home}/defaults.yaml");
+    on_a_terminal(
+        Path::new(home),
+        &[
+            ("HOME", home),
+            ("COLCON_HOME", colcon_home.as_str()),
+            ("COLCON_DEFAULTS_FILE", defaults.as_str()),
+            ("ROS_DOMAIN_ID", ""),
+            ("ROS_DISTRO", ""),
+            ("AMENT_PREFIX_PATH", ""),
+        ],
+        &["set"],
+        wait_for,
+        keys,
+    )
+}
+
+#[test]
+fn a_row_under_a_question_answers_them_all() {
+    use support::{DOWN, ENTER};
+
+    let home = home();
+    assert!(
+        wizard(home.path(), &["set", "--recommended"])
+            .status
+            .success()
+    );
+
+    // The last row under the first question: everything rbm wrote goes.
+    let shown = wizard_on_a_terminal(
+        home.path(),
+        Some("ROS_DOMAIN_ID"),
+        &[DOWN, DOWN, DOWN, ENTER].concat(),
+    );
+    assert!(
+        shown.contains("all clear: take out everything rbm wrote"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{shown:?}"
+    );
+    assert!(
+        !read(&home.path().join(".colcon/defaults.yaml")).contains("symlink-install"),
+        "{shown:?}"
+    );
+    assert!(
+        !home
+            .path()
+            .join(".local/share/bash-completion/completions/rbm")
+            .exists(),
+        "{shown:?}"
+    );
+
+    // A typed answer goes where it belongs; the rest takes its default.
+    let keys = [b"42\r".as_slice(), ENTER, ENTER, ENTER, ENTER, ENTER, ENTER].concat();
+    let shown = wizard_on_a_terminal(home.path(), Some("ROS_DOMAIN_ID"), &keys);
+    assert!(
+        shown.contains("ROS_DOMAIN_ID, 0 the default of ROS 2 42"),
+        "{shown:?}"
+    );
+    let bashrc = read(&home.path().join(".bashrc"));
+    assert!(bashrc.contains("export ROS_DOMAIN_ID=42\n"), "{bashrc}");
+    assert!(bashrc.contains("export ROS_LOCALHOST_ONLY=1\n"), "{bashrc}");
 }

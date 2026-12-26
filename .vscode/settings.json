@@ -61,6 +61,7 @@
     "journalctl",
     "Kohan",
     "libc",
+    "librmw",
     "linuxmint",
     "logname",
     "lynxc",

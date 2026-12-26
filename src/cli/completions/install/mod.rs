@@ -163,7 +163,7 @@ impl InstallTarget {
 
     /// Whether the completion file of `shell` is in place as this install would
     /// write it.
-    fn holds(&self, shell: CompletionShell) -> CliResult<bool> {
+    pub(super) fn holds(&self, shell: CompletionShell) -> CliResult<bool> {
         let script = generate_registration(shell)?;
         Ok(startup::holds(
             &self.staged(&self.completion_path(shell)),
@@ -277,6 +277,12 @@ fn need_root(
     } else {
         Ok(())
     }
+}
+
+/// Whether the completion file of `shell` is in place in the files of
+/// `scope`, as an install leaves it.
+pub(super) fn in_place(scope: InstallScope, shell: CompletionShell) -> bool {
+    InstallTarget::resolve(scope, None).is_ok_and(|target| target.holds(shell).unwrap_or(false))
 }
 
 pub(super) fn resolve_scope(global: bool, user: bool) -> InstallScope {

@@ -479,10 +479,23 @@ pub enum Commands {
         command: Option<SubmoduleCommand>,
     },
 
-    /// Write the ROS 2 DDS variables into shell startup files, set up the shell completion and colcon's defaults
+    /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
     Set {
+        /// None for the wizard, which asks; `ros2`, `completion` and `build` do one of them each
         #[command(subcommand)]
-        command: SetCommand,
+        command: Option<SetCommand>,
+        /// Take the values rbm recommends for everything, and ask nothing
+        #[arg(long, display_order = OWN)]
+        recommended: bool,
+        /// For every user of the machine, in /etc, instead of this user
+        #[arg(long, display_order = OWN + 1)]
+        global: bool,
+        /// Ask nothing: every question takes its default, the value rbm recommends
+        #[arg(short, long, display_order = OWN + 2)]
+        force: bool,
+        /// List what would be written, every question taking its default, and write nothing
+        #[arg(short, long, display_order = OWN + 3)]
+        dry_run: bool,
     },
 
     /// Replace the rbm that runs with the latest release
@@ -551,8 +564,15 @@ impl Commands {
                     switches,
                 )
             }
-            // The subcommands have options of their own.
-            Commands::Set { .. } => (None, Switches::default()),
+            // It works on no file of a workspace; its subcommands have options of their own.
+            Commands::Set { force, dry_run, .. } => (
+                None,
+                Switches {
+                    all: false,
+                    force: *force,
+                    dry_run: *dry_run,
+                },
+            ),
             // No file of a workspace is worked on.
             Commands::Upgrade { plan, .. } => (None, Switches::from(plan)),
         }
@@ -845,7 +865,7 @@ pub struct BuildSettings {
     pub cmake_target: Option<String>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum CompletionCommand {
     /// Print the dynamic completion registration script for a shell
     Generate {

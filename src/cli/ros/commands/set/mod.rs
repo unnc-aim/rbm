@@ -1,18 +1,21 @@
-//! `rbm set ros2`: writing the ROS 2 DDS environment into the files a shell
-//! reads.
+//! The ROS 2 DDS environment written into the files a shell reads: by
+//! [`wizard`], which asks for it, and by `rbm set ros2`, which takes it as
+//! flags.
 //!
 //! Only the variables asked for are written. A flag given without a value, or
 //! no flag at all, takes its default after a confirmation, as the earlier tool
 //! did. An assignment that a file already has is changed where it is; the
-//! rest goes into one block of rbm's at the end of the file. What a value may
-//! be, and what Tab offers for it, is in [`values`]. The shell completion is
-//! written for a user by `rbm set completion`, which lives in
+//! rest goes into one block of rbm's at the end of the file, and a variable
+//! without a value is taken out of both. What a value may be, and what Tab
+//! offers for it, is in [`values`]. The shell completion is written for a user
+//! by `rbm set completion`, which lives in
 //! [`crate::cli::completions`]; the defaults of colcon by `rbm set build`,
 //! which is [`build`].
 
 // The completion engine attaches the completers to the flags of the command.
 pub(in crate::cli) mod build;
 pub(in crate::cli) mod values;
+pub(in crate::cli) mod wizard;
 
 use std::path::PathBuf;
 
@@ -90,12 +93,15 @@ fn is_variable_name(text: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
-/// One setting changed or added in a file.
+/// One setting changed, added or taken out in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// Whether the line is new in that file.
     pub added: bool,
+    /// As it is written; of a setting taken out, as the file had it.
     pub line: String,
+    /// The setting was taken out of the file.
+    pub removed: bool,
 }
 
 /// `text` with every variable of `assignments` set, in the spelling of
@@ -103,10 +109,11 @@ pub struct Change {
 ///
 /// An assignment the file already has is changed where it is. What it lacks
 /// goes into the block of rbm's, which also gives up a variable the file
-/// assigns elsewhere now: one place per variable, as a shell would have it.
+/// assigns elsewhere now: one place per variable, as a shell would have it. A
+/// variable without a value is taken out, from wherever the file has it.
 pub fn updated(
     text: &str,
-    assignments: &[(String, String)],
+    assignments: &[(String, Option<String>)],
     syntax: Syntax,
 ) -> (String, Vec<Change>) {
     let (outside, block) = split_block(text);
@@ -117,12 +124,18 @@ pub fn updated(
     let mut seen: Vec<&str> = Vec::new();
     for line in outside.lines() {
         match syntax.variable(line).and_then(asked) {
-            Some((key, value)) => {
+            Some((_, None)) => changes.push(Change {
+                added: false,
+                line: line.trim_start().to_string(),
+                removed: true,
+            }),
+            Some((key, Some(value))) => {
                 let fresh = syntax.line(key, value);
                 if fresh != line {
                     changes.push(Change {
                         added: false,
                         line: fresh.clone(),
+                        removed: false,
                     });
                 }
                 seen.push(key);
@@ -135,14 +148,20 @@ pub fn updated(
     let mut kept: Vec<String> = Vec::new();
     for line in block.lines() {
         match syntax.variable(line).and_then(asked) {
+            Some((_, None)) => changes.push(Change {
+                added: true,
+                line: line.to_string(),
+                removed: true,
+            }),
             // Assigned elsewhere in the file now: the block lets it go.
             Some((key, _)) if seen.contains(&key.as_str()) => {}
-            Some((key, value)) => {
+            Some((key, Some(value))) => {
                 let fresh = syntax.line(key, value);
                 if fresh != line {
                     changes.push(Change {
                         added: true,
                         line: fresh.clone(),
+                        removed: false,
                     });
                 }
                 kept.push(fresh);
@@ -151,6 +170,9 @@ pub fn updated(
         }
     }
     for (key, value) in assignments {
+        let Some(value) = value else {
+            continue;
+        };
         let held = block
             .lines()
             .any(|line| syntax.variable(line) == Some(key.as_str()));
@@ -159,6 +181,7 @@ pub fn updated(
             changes.push(Change {
                 added: true,
                 line: fresh.clone(),
+                removed: false,
             });
             kept.push(fresh);
         }
@@ -207,7 +230,7 @@ fn split_block(text: &str) -> (String, String) {
 }
 
 /// The files to write: those of the machine, or those of the user.
-fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
+pub(in crate::cli) fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
     if options.global {
         return Ok(vec![
             (PathBuf::from("/etc/profile"), Syntax::Shell),
@@ -246,7 +269,7 @@ fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
 pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliResult<()> {
     let [domain, rmw, localhost_only_given] = given;
     let nothing = domain.is_none() && rmw.is_none() && localhost_only_given.is_none();
-    let mut assignments: Vec<(String, String)> = Vec::new();
+    let mut assignments: Vec<(String, Option<String>)> = Vec::new();
     let mut confirmed: Vec<(String, String)> = Vec::new();
     if nothing {
         confirmed = DEFAULTS
@@ -269,7 +292,9 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
                 .map_or("", |(_, value)| *value)
                 .to_string();
             match flag {
-                Some(Given::Value(value)) => assignments.push((key.to_string(), check(value)?)),
+                Some(Given::Value(value)) => {
+                    assignments.push((key.to_string(), Some(check(value)?)));
+                }
                 Some(Given::Bare) => confirmed.push((key.to_string(), default)),
                 None => {}
             }
@@ -277,19 +302,7 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
     }
     // Before the first question: the answer would be asked for again as root,
     // whether for /etc or for a startup file that only root may write.
-    if options.global && !options.dry_run {
-        root::require(
-            shell,
-            CliError::with_help(
-                "`rbm set ros2 --global` writes into /etc, which needs root",
-                "rerun it with sudo",
-            ),
-        )?;
-    }
-    let files = files(options)?;
-    for (path, _) in &files {
-        super::require_writable(options, shell, path)?;
-    }
+    check(options, shell)?;
     if !confirmed.is_empty() {
         let header = if nothing {
             "No flag was given. Their defaults will be written:"
@@ -305,31 +318,69 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
             return Ok(());
         }
     }
-    assignments.extend(confirmed);
+    assignments.extend(confirmed.into_iter().map(|(key, value)| (key, Some(value))));
+    if write(&assignments, options, shell)? {
+        if !options.dry_run {
+            shell.note("open a new terminal for the change to take effect");
+        }
+    } else {
+        shell.note("every file already has these values");
+    }
+    Ok(())
+}
 
+/// Root where it is needed, and a file only root may write: asked for before
+/// the first question, as the answer would be asked for again as root.
+pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
+    if options.global && !options.dry_run {
+        root::require(
+            shell,
+            CliError::with_help(
+                "`rbm set ros2 --global` writes into /etc, which needs root",
+                "rerun it with sudo",
+            ),
+        )?;
+    }
+    for (path, _) in files(options)? {
+        super::require_writable(options, shell, &path)?;
+    }
+    Ok(())
+}
+
+/// The variables written into the startup files: each where its file has it
+/// already, else in the block of rbm's; one without a value is taken out.
+/// Whether anything was changed, or would be.
+pub(in crate::cli) fn write(
+    assignments: &[(String, Option<String>)],
+    options: &Options,
+    shell: &Shell,
+) -> CliResult<bool> {
+    check(options, shell)?;
+    let files = files(options)?;
     let account = current_account().ok();
-    let mut changed = 0;
+    let mut changed = false;
     for (path, syntax) in files {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let (fresh, changes) = updated(&text, &assignments, syntax);
+        let (fresh, changes) = updated(&text, assignments, syntax);
         if changes.is_empty() {
             shell.verbose_status("Unchanged", format!("{} already has them", path.display()));
             continue;
         }
         let changes = changes.iter().map(|change| {
             (
-                if change.added { "add" } else { "set" },
+                if change.removed {
+                    "unset"
+                } else if change.added {
+                    "add"
+                } else {
+                    "set"
+                },
                 change.line.clone(),
             )
         });
-        changed += rewrite(shell, options, account.as_ref(), &path, &fresh, changes)? as usize;
+        changed |= rewrite(shell, options, account.as_ref(), &path, &fresh, changes)?;
     }
-    if changed == 0 {
-        shell.note("every file already has these values");
-    } else if !options.dry_run {
-        shell.note("open a new terminal for the change to take effect");
-    }
-    Ok(())
+    Ok(changed)
 }
 
 /// A file with lines changed in it, when there are any: said to be planned

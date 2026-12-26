@@ -4,9 +4,9 @@ use super::values::{domain_id_completer, localhost_only_completer, rmw_completer
 use super::*;
 
 fn set(text: &str, assignments: &[(&str, &str)], syntax: Syntax) -> (String, Vec<Change>) {
-    let assignments: Vec<(String, String)> = assignments
+    let assignments: Vec<(String, Option<String>)> = assignments
         .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .map(|(key, value)| ((*key).to_string(), Some((*value).to_string())))
         .collect();
     updated(text, &assignments, syntax)
 }
@@ -25,7 +25,8 @@ fn an_assignment_elsewhere_in_the_file_is_changed_where_it_is() {
     assert_eq!(
         vec![Change {
             added: false,
-            line: "export ROS_DOMAIN_ID=42".to_string()
+            line: "export ROS_DOMAIN_ID=42".to_string(),
+            removed: false,
         }],
         changes
     );
@@ -240,4 +241,98 @@ fn every_value_offered_on_tab_says_what_it_is() {
             );
         }
     }
+}
+
+#[test]
+fn a_variable_without_a_value_is_taken_out_from_wherever_the_file_has_it() {
+    let text = format!(
+        "# my rc\nexport ROS_DOMAIN_ID=7\nexport EDITOR=vim\n\n{BEGIN}\nexport ROS_LOCALHOST_ONLY=1\nexport RMW_IMPLEMENTATION=rmw_cyclonedds_cpp\n{END}\n"
+    );
+    let taken = vec![
+        ("ROS_DOMAIN_ID".to_string(), None),
+        ("RMW_IMPLEMENTATION".to_string(), None),
+        ("ROS_LOCALHOST_ONLY".to_string(), None),
+        // A variable the file never had is left out without a word.
+        ("RBM_NEVER_SET".to_string(), None),
+    ];
+    let (fresh, changes) = updated(&text, &taken, Syntax::Shell);
+    assert_eq!("# my rc\nexport EDITOR=vim\n", fresh);
+    assert_eq!(
+        vec![
+            Change {
+                added: false,
+                line: "export ROS_DOMAIN_ID=7".to_string(),
+                removed: true,
+            },
+            Change {
+                added: true,
+                line: "export ROS_LOCALHOST_ONLY=1".to_string(),
+                removed: true,
+            },
+            Change {
+                added: true,
+                line: "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp".to_string(),
+                removed: true,
+            },
+        ],
+        changes
+    );
+
+    // A file without any of it is left as it is, and nothing is reported.
+    let (fresh, changes) = updated("# my rc\n", &taken, Syntax::Shell);
+    assert_eq!("# my rc\n", fresh);
+    assert!(changes.is_empty());
+}
+
+#[test]
+fn the_three_rows_under_a_question_set_everything() {
+    use super::wizard::{Completion, Setup};
+    use crate::cli::ros::colcon::defaults::Value;
+
+    fn pair((name, value): &(String, Option<String>)) -> (&str, Option<String>) {
+        (name.as_str(), value.clone())
+    }
+    fn option((name, value): &(String, Option<Value>)) -> (&str, Option<Value>) {
+        (name.as_str(), value.clone())
+    }
+
+    // What rbm recommends: CycloneDDS only where it is installed.
+    let with = Setup::recommended("42", true);
+    assert_eq!(
+        vec![
+            ("ROS_DOMAIN_ID", Some("42".to_string())),
+            ("RMW_IMPLEMENTATION", Some("rmw_cyclonedds_cpp".to_string())),
+            ("ROS_LOCALHOST_ONLY", Some("1".to_string())),
+        ],
+        with.ros.iter().map(pair).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        [("symlink-install", Some(Value::Bool(true)))],
+        with.colcon.iter().map(option).collect::<Vec<_>>()[..]
+    );
+    assert_eq!(Completion::Install, with.completion);
+    let without = Setup::recommended("42", false);
+    assert_eq!(2, without.ros.len());
+    assert_eq!(with.colcon, without.colcon);
+
+    // What ROS 2 and colcon start with, written out.
+    let defaults = Setup::defaults();
+    assert_eq!(
+        vec![
+            ("ROS_DOMAIN_ID", Some("0".to_string())),
+            ("RMW_IMPLEMENTATION", None),
+            ("ROS_LOCALHOST_ONLY", Some("0".to_string())),
+        ],
+        defaults.ros.iter().map(pair).collect::<Vec<_>>()
+    );
+    assert_eq!(7, defaults.colcon.len());
+    assert!(defaults.colcon.iter().all(|(_, value)| value.is_none()));
+    assert_eq!(Completion::Leave, defaults.completion);
+
+    // Nothing of rbm's left.
+    let clear = Setup::clear();
+    assert_eq!(3, clear.ros.len());
+    assert!(clear.ros.iter().all(|(_, value)| value.is_none()));
+    assert_eq!(defaults.colcon, clear.colcon);
+    assert_eq!(Completion::Remove, clear.completion);
 }
