@@ -181,7 +181,7 @@ A long one is written a key on a line, `environment.ROS_DOMAIN_ID = 42`, which r
   …
 ```
 
-In `rbm`, `set` runs as the user. It writes the startup files of the shells that are installed, or whose file is there already: `~/.bashrc`, `~/.bash_profile` or `~/.profile`, `~/.zshrc` and `~/.config/fish/config.fish`. `/etc/profile` and `/etc/environment` are written only with `--global`, as root. An assignment a file already has is changed where it is, never duplicated, and the rest goes into one block of `rbm`'s at the end of the file. See [ROS DDS environment](../../README.md#ros-dds-environment-rbm-set).
+In `rbm`, `set` runs as the user. It writes the startup files of the shells that are installed, or whose file is there already: `~/.bashrc`, `~/.bash_profile` or `~/.profile`, `~/.zshrc` and `~/.config/fish/config.fish`. `/etc/profile` and `/etc/environment` are written only with `--global`, as root. An assignment a file already has is changed where it is, never duplicated, and the rest goes into one block of `rbm`'s at the end of the file. See [ROS DDS environment](../../README.md#ros-dds-environment-rbm-set-ros2).
 
 ### Errors were Python's
 
