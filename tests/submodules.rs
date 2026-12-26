@@ -340,7 +340,7 @@ fn status_says_what_the_services_do_as_json() {
     std::fs::create_dir_all(&units).unwrap();
     std::fs::write(
         units.join("base.service"),
-        "# Managed by rbm from /gone/rbm.toml\n[Unit]\nDescription=Base unit\n",
+        "[Unit]\nDescription=Base unit\n\n# Managed by rbm from /gone/rbm.toml\n",
     )
     .unwrap();
     let machine = run(

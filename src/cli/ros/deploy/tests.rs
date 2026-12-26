@@ -319,6 +319,50 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
 }
 
 #[test]
+fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
+    let fixture = Fixture::new(SERVICES);
+    apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+
+    // The file as rbm wrote it before the line that says where the unit came
+    // from moved to the end: with the line first, alone and over the footer.
+    let path = fixture.unit_file("d.service");
+    let d = fixture.units().remove(3);
+    let rendered = unit::render(&d);
+    let (written, _) = rendered.rsplit_once("# rbm checksum: ").unwrap();
+    let body = format!(
+        "{}\n",
+        written.split("\n\n# Managed by rbm from ").next().unwrap()
+    );
+    let first = format!("# Managed by rbm from {}\n", d.origin.display());
+    for rest in [body.to_string(), written.to_string()] {
+        fs::write(
+            &path,
+            format!("{first}{rest}# rbm checksum: {}\n", unit::checksum(&rest)),
+        )
+        .unwrap();
+        fixture.human.clear();
+        apply(&fixture.session(true, false, false), &fixture.units()).unwrap();
+
+        assert_eq!(rendered, fs::read_to_string(&path).unwrap());
+        assert!(
+            !fixture
+                .calls()
+                .contains(&"restart -- d.service".to_string()),
+            "{:?}",
+            fixture.calls()
+        );
+        assert!(
+            fixture
+                .human
+                .text()
+                .contains("Unchanged d.service (stop = \"manual\"), left running"),
+            "{}",
+            fixture.human.text()
+        );
+    }
+}
+
+#[test]
 fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
     let fixture = Fixture::new(SERVICES);
     apply(&fixture.session(true, false, false), &fixture.units()).unwrap();

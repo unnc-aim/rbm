@@ -235,10 +235,17 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         let in_place = holds(&unit_file, &content);
 
         // A service that is kept running is left alone unless its unit file
-        // would change; then it takes a stop to put the change in place.
+        // would change; then it takes a stop to put the change in place. A
+        // change in the lines of rbm alone is written over it, as systemd
+        // reads the same unit from the file as before.
         let mut changed = false;
         if unit.stop == Policy::Manual && !session.include_manual && unit_file.is_file() {
-            if in_place {
+            let as_read = !in_place && unit::reads_the_same(&unit_file, unit);
+            if in_place || as_read {
+                if as_read {
+                    write_unit(session, &unit_file, &content, &unit.unit)?;
+                    wrote = true;
+                }
                 session.shell.status(
                     "Unchanged",
                     format!("{} (stop = \"manual\"), left running", unit.unit),

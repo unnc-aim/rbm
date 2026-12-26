@@ -266,8 +266,8 @@ fn orphans_on_this_machine() -> usize {
         .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
         .filter_map(|text| {
             text.lines()
-                .next()
-                .and_then(|line| line.strip_prefix("# Managed by rbm from "))
+                .rev()
+                .find_map(|line| line.strip_prefix("# Managed by rbm from "))
                 .map(str::to_string)
         })
         .filter(|origin| !Path::new(origin).is_file())
@@ -474,7 +474,7 @@ fn prune_asks_for_root_only_once_something_is_found_to_prune() {
     // list and the question, which is answered with no.
     std::fs::write(
         machine.units.join("ghost.service"),
-        "# Managed by rbm from /gone/robot/rbm.toml\n[Unit]\nDescription=g\n",
+        "[Unit]\nDescription=g\n\n# Managed by rbm from /gone/robot/rbm.toml\n",
     )
     .unwrap();
     let shown = machine.on_a_terminal(
