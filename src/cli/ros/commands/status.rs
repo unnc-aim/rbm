@@ -1,8 +1,7 @@
-//! `rbm status`: what the services are doing, in the layout of
-//! `mmr instance list`. This workspace's group comes first, then the rest of
-//! the family after a divider; `--machine` shows every unit of rbm's on this
-//! machine, grouped by the file it came from. The columns are as wide as
-//! their widest cell, and in a narrow terminal the right-hand ones are cut
+//! `rbm status`: what the services are doing. This workspace's group comes first,
+//! then the rest of the family after a divider; `--machine` shows every unit of
+//! rbm's on this machine, grouped by the file it came from. The columns are as wide 
+//! as their widest cell, and in a narrow terminal the right-hand ones are cut
 //! short. With `--json` the same services come as one document for a tool to
 //! read.
 
@@ -441,8 +440,7 @@ fn machine_status(shell: &Shell, options: &Options, long: bool, json: bool) -> C
     Ok(())
 }
 
-/// The services with their state, in the layout of `mmr instance list`: this
-/// workspace's group first, then the rest of the family after a divider.
+/// The services with their state: this workspace's group first, then the rest of the family after a divider.
 fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states: &[UnitState]) {
     let summary = Summary::of(
         groups

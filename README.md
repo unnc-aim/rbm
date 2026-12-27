@@ -934,12 +934,14 @@ The same snippet is kept as a compiled doctest in `src/cli/completions/mod.rs`.
 
 Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The workflow bumps `Cargo.toml` and `Cargo.lock`, commits the bump to the branch it ran on, tags `v0.1.0`, and publishes:
 
-1. Builds `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`, each with its `install.sh` tarball, and runs the installer on the build machine
+1. Builds `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on x86_64 machines, the second cross-built and started under qemu, and `aarch64-apple-darwin` and `x86_64-apple-darwin` on Macs, each with its `install.sh` tarball, and runs the installer on every build machine but the cross-built one
 1. Packages `.deb`, `.rpm`, `.apk` and Arch Linux archives
 1. Installs them in Ubuntu, Debian, Fedora, Rocky Linux, Arch Linux, openSUSE and Alpine containers and checks that completion works in bash, zsh and fish
 1. Publishes the GitHub Release with `SHA256SUMS`
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
+
+Every push to `develop` that changes more than documentation runs the **Beta** workflow, the Linux steps above for that commit, and publishes them as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade` stays with the releases.
 
 The container checks can also be run locally:
 
