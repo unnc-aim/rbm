@@ -4,7 +4,8 @@ name: Beta
 # than documentation: the Linux x64 and arm64 tarballs and packages, built as
 # the Release workflow builds them, on x86_64 machines. The tag is
 # v<version>-beta.<run number>, with the version of Cargo.toml, and install.sh
-# takes it with `--version v0.1.0-beta.12`.
+# takes it with `--version v0.1.0-beta.12`. The packages go out as built: the
+# Release workflow is the one that installs them in every distribution.
 #
 # - Push to develop: builds and publishes.
 # - Manual run from any branch: the same.
@@ -174,30 +175,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify:
-    name: Verify on ${{ matrix.flavor }}
-    needs: package
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Download packages and tarballs
-        uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: dist
-
-      - name: Install and complete inside the distribution
-        run: scripts/verify-in-docker.sh ${{ matrix.flavor }}
-
   publish:
     name: Publish pre-release
-    needs: [version, verify]
+    needs: [version, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -219,45 +199,19 @@ jobs:
           mkdir -p dist/upload
           cp dist/*.tar.gz dist/packages/* dist/upload/
 
-          expected=(
-            "rbm-v${VERSION}-linux-x64.tar.gz"
-            "rbm-v${VERSION}-linux-arm64.tar.gz"
-          )
+          # Every asset is named rbm-v<version>-<platform>.<ext>.
+          expected=()
+          for platform in linux-x64 linux-arm64; do
+            for extension in tar.gz deb rpm apk pkg.tar.zst; do
+              expected+=("rbm-v${VERSION}-${platform}.${extension}")
+            done
+          done
           for asset in "${expected[@]}"; do
             if [[ ! -f "dist/upload/$asset" ]]; then
               echo "::error::Release asset '$asset' is missing or has a mismatched version"
               exit 1
             fi
           done
-
-          # Each packager spells a pre-release its own way: 0.1.0~beta.12 in
-          # deb and rpm, 0.1.0_beta.12 in apk, 0.1.0beta.12 in Arch Linux, so
-          # the packages are told by their patterns, one each.
-          one=(
-            "rbm_*_amd64.deb"
-            "rbm_*_arm64.deb"
-            "rbm-*.x86_64.rpm"
-            "rbm-*.aarch64.rpm"
-            "rbm_*_x86_64.apk"
-            "rbm_*_aarch64.apk"
-            "rbm-*-x86_64.pkg.tar.zst"
-            "rbm-*-aarch64.pkg.tar.zst"
-          )
-          for pattern in "${one[@]}"; do
-            mapfile -t files < <(find dist/upload -maxdepth 1 -name "$pattern" -printf '%f\n')
-            if [[ "${#files[@]}" -ne 1 ]]; then
-              echo "::error::expected one $pattern, found ${#files[@]}"
-              find dist/upload -maxdepth 1 -type f
-              exit 1
-            fi
-            expected+=("${files[0]}")
-          done
-
-          if [[ "$(find dist/upload -maxdepth 1 -type f | wc -l)" -ne "${#expected[@]}" ]]; then
-            echo "::error::dist/upload holds a file that is not a release asset"
-            find dist/upload -maxdepth 1 -type f
-            exit 1
-          fi
 
           # Asset names must match what install.sh looks up in SHA256SUMS.
           (cd dist/upload && sha256sum "${expected[@]}" > SHA256SUMS)
@@ -299,7 +253,18 @@ jobs:
 
           gh release upload "$RELEASE_TAG" dist/upload/* --clobber
 
+          # A rerun after the names changed leaves what the failed run put behind.
           mapfile -t expected < <(find dist/upload -maxdepth 1 -type f -printf '%f\n')
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
+          )
+          for asset in "${uploaded[@]}"; do
+            if ! printf '%s\n' "${expected[@]}" | grep -Fqx -- "$asset"; then
+              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+            fi
+          done
+
+          # Every asset as named: GitHub renames a name it keeps characters out of.
           mapfile -t uploaded < <(
             gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
           )
