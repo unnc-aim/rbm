@@ -147,9 +147,12 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
         Commands::List { machine, .. } => list::run(options, shell, *machine),
         Commands::Prune { .. } => units::prune(options, shell),
         Commands::Submodule { command, .. } => submodule::run(command.as_ref(), options, shell),
-        Commands::Upgrade { releases, plan } => {
-            upgrade::run(releases.as_deref(), plan.dry_run, shell)
-        }
+        Commands::Upgrade {
+            releases,
+            beta,
+            release,
+            plan,
+        } => upgrade::run(releases.as_deref(), *beta, *release, plan.dry_run, shell),
     }
 }
 

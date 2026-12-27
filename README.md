@@ -106,14 +106,15 @@ sudo apt install ./rbm-v0.1.0-linux-x64.deb
 
 ### Upgrade
 
-An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest release in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
+An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest one in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
 
 ```bash
-rbm upgrade
-rbm upgrade --dry-run
+rbm upgrade              # the latest release
+rbm upgrade --beta       # the latest beta
+rbm upgrade --release    # the latest release again, whatever runs
 ```
 
-`--releases URL` names another index, as `RBM_RELEASES_URL` does for the installer. Packages are upgraded by the package manager.
+`--beta` takes the latest pre-release of the index, the `v0.1.0-beta.12` that the Beta workflow publishes, whatever runs; `--release` takes the latest release also where a plain upgrade would say that a newer rbm runs. `--releases URL` names another index, as `RBM_RELEASES_URL` does for the installer: the latest release is where its `latest` leads, and the latest beta is the first pre-release of its `releases.atom` feed. Packages are upgraded by the package manager.
 
 ### Compatibility
 
@@ -218,7 +219,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
-- **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index. **Requires root for all users.** See [Upgrade](#upgrade).
+- **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
 
 ### Exit codes
 
@@ -941,7 +942,7 @@ Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The 
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
 
-Every push to `develop` that changes more than documentation runs the **Beta** workflow, the Linux steps above for that commit, and publishes them as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade` stays with the releases.
+Every push to `develop` that changes more than documentation runs the **Beta** workflow, which builds and packages that commit for Linux as above and publishes the result as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade --beta` brings the latest.
 
 The container checks can also be run locally:
 

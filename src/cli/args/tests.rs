@@ -458,8 +458,13 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
 }
 
 #[test]
-fn upgrade_takes_an_index_and_a_dry_run() {
-    let Commands::Upgrade { releases, plan } = parse_from([
+fn upgrade_takes_an_index_a_channel_and_a_dry_run() {
+    let Commands::Upgrade {
+        releases,
+        beta,
+        release,
+        plan,
+    } = parse_from([
         "rbm",
         "upgrade",
         "--releases",
@@ -474,17 +479,41 @@ fn upgrade_takes_an_index_and_a_dry_run() {
         Some("https://example.com/rbm/releases".to_string()),
         releases
     );
+    assert!(!beta && !release);
     assert!(!plan.dry_run);
 
     // Both stand alone, and the release index takes what it is given.
-    let Commands::Upgrade { releases, plan } =
-        parse_from(["rbm", "upgrade", "-d"]).unwrap().command
+    let Commands::Upgrade {
+        releases,
+        beta,
+        release,
+        plan,
+    } = parse_from(["rbm", "upgrade", "-d"]).unwrap().command
     else {
         panic!("expected `upgrade`")
     };
     assert_eq!(None, releases);
+    assert!(!beta && !release);
     assert!(plan.dry_run);
     assert!(parse_from(["rbm", "upgrade", "--releases"]).is_err());
+
+    // One channel or the other: the beta or the release.
+    let Commands::Upgrade { beta, release, .. } = parse_from(["rbm", "upgrade", "--beta", "-d"])
+        .unwrap()
+        .command
+    else {
+        panic!("expected `upgrade`")
+    };
+    assert!(beta && !release);
+    let Commands::Upgrade { beta, release, .. } =
+        parse_from(["rbm", "upgrade", "--release"]).unwrap().command
+    else {
+        panic!("expected `upgrade`")
+    };
+    assert!(!beta && release);
+    let error = parse_from(["rbm", "upgrade", "--beta", "--release"]).expect_err("one channel");
+    assert_eq!(2, error.exit_code());
+    assert!(error.to_string().contains("cannot be used with"), "{error}");
 }
 
 #[test]

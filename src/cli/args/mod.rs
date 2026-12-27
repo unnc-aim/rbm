@@ -531,6 +531,12 @@ pub enum Commands {
         /// Take the release from this index, in place of GitHub
         #[arg(long, value_name = "URL", display_order = OWN)]
         releases: Option<String>,
+        /// Take the latest beta in place of the latest release
+        #[arg(long, display_order = OWN + 1, conflicts_with = "release")]
+        beta: bool,
+        /// Take the latest release from a beta, or from a newer rbm, too
+        #[arg(long, display_order = OWN + 2)]
+        release: bool,
         #[command(flatten)]
         plan: Plan,
     },

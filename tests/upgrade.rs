@@ -1,6 +1,7 @@
 //! `rbm upgrade` against an index of releases on this machine: rbm installed
 //! for one user in a home of the test, and a release served as GitHub serves
-//! one, which takes the place of the rbm that runs.
+//! one, which takes the place of the rbm that runs; a feed of the releases
+//! serves the betas.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -46,6 +47,9 @@ struct Served {
     /// What `SHA256SUMS` says of the archive.
     checksum: String,
     archive: Vec<u8>,
+    /// What the feed of the releases, `releases.atom`, names, the newest
+    /// first; nothing served where it is `None`.
+    feed: Option<String>,
 }
 
 impl Index {
@@ -96,6 +100,7 @@ impl Index {
                 latest: latest.to_string(),
                 checksum: sha256(&path),
                 archive,
+                feed: Some(feed(&["v9.9.9"])),
             })),
         };
         let served = Arc::clone(&index.served);
@@ -147,6 +152,11 @@ impl Index {
     fn claim(&self, checksum: &str) {
         self.served.lock().unwrap().checksum = checksum.to_string();
     }
+
+    /// What the feed of the releases names from now on, the newest first.
+    fn serve_feed(&self, tags: &[&str]) {
+        self.served.lock().unwrap().feed = Some(feed(tags));
+    }
 }
 
 /// Answer as GitHub does: `latest` leads to the release, which has its
@@ -187,6 +197,10 @@ fn answer(listener: TcpListener, served: Arc<Mutex<Served>>, base: String) {
                         (404, "Not Found", String::new(), Vec::new())
                     }
                 }
+                Some(".atom") => match served.feed {
+                    Some(body) => (200, "OK", String::new(), body.into_bytes()),
+                    None => (404, "Not Found", String::new(), Vec::new()),
+                },
                 // The page of a tag, the list of releases, or any other page.
                 Some(_) => (200, "OK", String::new(), Vec::new()),
                 None => (404, "Not Found", String::new(), Vec::new()),
@@ -199,6 +213,17 @@ fn answer(listener: TcpListener, served: Arc<Mutex<Served>>, base: String) {
         let _ = stream.write_all(&body);
         let _ = stream.flush();
     }
+}
+
+/// A feed as GitHub writes one, with `tags` newest first.
+fn feed(tags: &[&str]) -> String {
+    tags.iter()
+        .map(|tag| {
+            format!(
+                "<entry>\n<id>tag:github.com,2008:Repository/1/{tag}</id>\n<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/unnc-aim/rbm/releases/tag/{tag}\"/>\n<title>rbm {tag}</title>\n</entry>\n"
+            )
+        })
+        .collect()
 }
 
 /// The path a request asked for, read to the end of its head.
@@ -372,6 +397,117 @@ fn a_dry_run_says_what_would_happen_and_changes_nothing() {
     );
     assert!(!stderr(&output).contains("Updating"), "{}", shown(&output));
     assert_eq!(current(), index.version());
+}
+
+#[test]
+fn the_latest_beta_comes_from_the_feed_of_the_index() {
+    if !ready() {
+        return;
+    }
+    let index = Index::new("tag/v9.9.9");
+    index.serve_feed(&["v9.9.9", "v9.9.9-beta.7", "v9.9.9-beta.6"]);
+    // The first pre-release of the feed.
+    let output = index.upgrade(&["--beta", "--dry-run"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Checking rbm {CURRENT} against the latest beta")),
+        "{}",
+        shown(&output)
+    );
+    assert!(
+        stderr(&output).contains(&format!(
+            "Planned update of rbm {CURRENT} to 9.9.9-beta.7 at {}",
+            index.installed().display()
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), index.version());
+
+    let output = index.upgrade(&["--beta"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Updating rbm {CURRENT} to 9.9.9-beta.7 at")),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(new(), index.version());
+}
+
+#[test]
+fn the_latest_release_is_brought_to_a_newer_rbm_when_it_is_named() {
+    if !ready() {
+        return;
+    }
+    // A plain upgrade leaves the newer rbm alone; `--release` does not.
+    let index = Index::new("tag/v0.0.1");
+    let planned = index.upgrade(&["--release", "--dry-run"]);
+    assert_eq!(Some(0), planned.status.code(), "{}", shown(&planned));
+    assert!(
+        stderr(&planned).contains(&format!(
+            "Planned update of rbm {CURRENT} to 0.0.1 at {}",
+            index.installed().display()
+        )),
+        "{}",
+        shown(&planned)
+    );
+    assert_eq!(current(), index.version());
+
+    let output = index.upgrade(&["--release"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Updating rbm {CURRENT} to 0.0.1 at")),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(new(), index.version());
+}
+
+#[test]
+fn an_index_with_no_beta_leaves_rbm_as_it_is() {
+    if !ready() {
+        return;
+    }
+    // Releases only.
+    let releases = Index::new("tag/v9.9.9");
+    releases.serve_feed(&["v9.9.9", "v9.9.8"]);
+    let output = releases.upgrade(&["--beta"]);
+    assert_eq!(Some(101), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!(
+            "error: no rbm beta has been published at {}",
+            releases.releases
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), releases.version());
+
+    // No feed at all.
+    let none = Index::new("tag/v9.9.9");
+    none.served.lock().unwrap().feed = None;
+    let output = none.upgrade(&["--beta"]);
+    assert_eq!(Some(101), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!(
+            "error: could not read the releases at {}.atom",
+            none.releases
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), none.version());
+
+    // Both channels at once.
+    let both = Index::new("tag/v9.9.9");
+    let output = both.upgrade(&["--beta", "--release"]);
+    assert_eq!(Some(2), output.status.code(), "{}", shown(&output));
+    assert!(
+        shown(&output).contains("cannot be used with"),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), both.version());
 }
 
 #[test]
