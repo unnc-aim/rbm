@@ -1,37 +1,59 @@
 //! Deploying workspaces: writing the unit files, starting them, bringing
-//! systemd in line with the files, and taking everything down again.
+//! the service manager in line with the files, and taking everything down
+//! again.
 //!
 //! Two settings on a service keep it out of the commands that take no names:
 //! `start = "manual"` ("start this only on demand") and `stop = "manual"`
-//! ("keep this running"). Both give way to `--all`.
+//! ("keep this running"). Both give way to `--all`, and to the service being
+//! named on the command line.
 //!
-//! [`self::unit`] turns a service into a unit file, and reads back what rbm
-//! wrote into one; [`registry`] says which units on the machine are rbm's,
-//! and [`systemd`] spells out the calls to `systemctl`.
+//! A command that finds its work done says so: a unit file in place as its
+//! service describes it is left as it is, a service that is active, or enabled,
+//! as asked is not started again, and a service that is installed nowhere, and
+//! that the service manager knows nothing of, is not uninstalled.
+//!
+//! [`self::unit`] turns a service into a unit file for systemd and
+//! [`self::plist`] into one for launchd, and both read back what rbm wrote
+//! into one; [`registry`] says which files on the machine are rbm's, and
+//! [`self::systemd`] and [`self::launchd`] spell out the calls to `systemctl`
+//! and to `launchctl`, over what the two share in [`manager`].
 
+pub(super) mod launchd;
+mod manager;
+mod marker;
+pub(super) mod plist;
 pub(super) mod registry;
 pub(super) mod systemd;
 pub(super) mod unit;
+
+pub(crate) use manager::command_line;
+pub(super) use manager::{Manager, UnitState};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::cli::error::{CliError, CliResult};
-use crate::cli::ros::config::{Family, Policy, Unit, Workspace};
+use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace};
 use crate::cli::ros::terminal::diff::unified;
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
 
 use registry::Registry;
-use systemd::Systemd;
 
 /// Everything the operations need around them.
 pub struct Session<'a> {
     pub shell: &'a Shell,
-    pub systemd: Systemd<'a>,
+    /// The service manager of the machine: systemd, or launchd on macOS.
+    pub manager: Box<dyn Manager + 'a>,
     pub prompts: Prompts<'a>,
     /// Include the services kept out of the group by `start` or `stop`.
     pub include_manual: bool,
+    /// The services were named on the command line, as `start` and `stop`
+    /// name theirs: what `start = "manual"` and `stop = "manual"` keep out of
+    /// a group does not keep a named service from being started or taken
+    /// down. A kept-running service is still asked about when its unit
+    /// changes.
+    pub chosen: bool,
 }
 
 /// What came out of writing the unit files.
@@ -39,25 +61,26 @@ pub struct Session<'a> {
 pub struct Installed {
     /// Every service whose unit file is in place, started or not.
     pub units: Vec<String>,
+    /// In place as the file describes them already: nothing was written.
+    pub unchanged: Vec<String>,
+    /// Left alone by `apply`, being active, and enabled where the file says
+    /// so, already.
+    pub settled: Vec<String>,
     /// To enable for boot and start now.
     pub enable_now: Vec<String>,
     /// To start only: `enable = false`.
     pub start_only: Vec<String>,
-    /// To restart: kept running by `stop = "manual"`, but their unit changed.
+    /// To restart: running a unit file that this run wrote again, kept
+    /// running by `stop = "manual"` or not.
     pub restart: Vec<String>,
     /// To enable for boot only: unchanged, and kept running.
     pub enable_only: Vec<String>,
     /// Installed but not started: `start = "manual"`.
     pub deferred_start: Vec<String>,
-    /// Not installed: a setup script is missing, or a file was in the way.
+    /// Not installed: a source script is missing, or a file was in the way.
     pub skipped: Vec<String>,
-}
-
-impl Installed {
-    /// The units that `apply` starts or restarts.
-    fn started(&self) -> usize {
-        self.enable_now.len() + self.start_only.len() + self.restart.len()
-    }
+    /// Written by this install: put in place, or brought up to date.
+    pub written: Vec<String>,
 }
 
 /// The services of a tree, filled in.
@@ -99,23 +122,132 @@ fn their(units: &[String]) -> &'static str {
     if units.len() == 1 { "its" } else { "their" }
 }
 
-/// Write the unit files and reload systemd; nothing is started.
+/// `is` or `are`, as one unit or many reads.
+pub fn is_are(units: &[String]) -> &'static str {
+    if units.len() == 1 { "is" } else { "are" }
+}
+
+/// The services that `uninstall` keeps running: those with
+/// `stop = "manual"`, unless `--all` was given or they are among the named.
+pub fn kept(units: &[Unit], include_manual: bool, chosen: bool) -> Vec<String> {
+    units
+        .iter()
+        .filter(|unit| unit.stop == Policy::Manual && !include_manual && !chosen)
+        .map(|unit| unit.unit.clone())
+        .collect()
+}
+
+/// Whether the unit file of `unit` holds what `rbm.toml` describes now.
+pub fn unchanged(unit: &Unit) -> bool {
+    holds(&unit_file(unit), &render(unit))
+}
+
+/// The file of a unit as rbm writes it: a unit file for systemd, a plist
+/// for launchd.
+fn render(unit: &Unit) -> String {
+    match unit.flavour {
+        Flavour::Systemd => unit::render(unit),
+        Flavour::Launchd => plist::render(unit),
+    }
+}
+
+/// What the file of a unit says of itself, by the manager it is for.
+fn inspect(text: &str, flavour: Flavour) -> marker::OnDisk {
+    match flavour {
+        Flavour::Systemd => unit::inspect(text),
+        Flavour::Launchd => plist::inspect(text),
+    }
+}
+
+/// Whether the file at `path` runs the service as `unit` describes, so that
+/// one kept running need not be stopped for it to be written over: systemd
+/// reads the same unit where only the lines of rbm differ, and a plist, of
+/// one layout only, has to be as rbm writes it.
+fn reads_the_same(path: &Path, unit: &Unit) -> bool {
+    match unit.flavour {
+        Flavour::Systemd => unit::reads_the_same(path, unit),
+        Flavour::Launchd => holds(path, &plist::render(unit)),
+    }
+}
+
+/// Whether the unit file at `path` is in place with exactly this `content`.
+fn holds(path: &Path, content: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|deployed| deployed == content)
+}
+
+/// Whether writing the unit files would write anything. Asked before root is,
+/// so that an `install` which finds every file in place asks for no password.
+pub fn anything_to_write(units: &[Unit]) -> bool {
+    units.iter().any(|unit| !unchanged(unit))
+}
+
+/// Whether `apply` would find every service as the files want it, so that
+/// nothing is left for root: nothing to write, and each service that would be
+/// started or enabled active, and enabled, already. Asked before root is, as
+/// [`anything_to_write`] is.
+pub fn settled(manager: &dyn Manager, units: &[Unit], include_manual: bool, chosen: bool) -> bool {
+    if anything_to_write(units) {
+        return false;
+    }
+    let names = units
+        .iter()
+        .map(|unit| unit.unit.clone())
+        .collect::<Vec<_>>();
+    let Some(known) = manager.known(&names) else {
+        return false;
+    };
+    units.iter().all(|unit| {
+        // A service that starts only on demand is left as it is.
+        if !(include_manual || chosen || unit.start == Policy::Auto) {
+            return true;
+        }
+        known.iter().any(|state| {
+            state.id == unit.unit
+                && state.active_state == "active"
+                && (!unit.enable || state.unit_file_state == "enabled")
+        })
+    })
+}
+
+/// The units of `units` that are installed on the machine: those with a unit
+/// file in one of `directories`, and of the rest those the manager knows from
+/// wherever, as a service whose file was moved or deleted by hand still runs.
+/// Asked before root is, as [`anything_to_write`] is, so that an `uninstall`
+/// with none asks for no password.
+pub fn installed(manager: &dyn Manager, directories: &[PathBuf], units: &[Unit]) -> Vec<String> {
+    let (found, missing): (Vec<&Unit>, Vec<&Unit>) = units
+        .iter()
+        .partition(|unit| unit_file_of(directories, &unit.unit, unit.flavour).is_some());
+    let names = missing
+        .iter()
+        .map(|unit| unit.unit.clone())
+        .collect::<Vec<_>>();
+    let known = manager.known(&names).unwrap_or_default();
+    found
+        .iter()
+        .map(|unit| unit.unit.clone())
+        .chain(
+            missing
+                .iter()
+                .filter(|unit| {
+                    known
+                        .iter()
+                        .any(|state| state.id == unit.unit && state.load_state != "not-found")
+                })
+                .map(|unit| unit.unit.clone()),
+        )
+        .collect()
+}
+
+/// Write the unit files; nothing is started, and nothing is enabled for
+/// boot: that is for `apply`, and for the manager, which has every file read
+/// again.
 pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
     let mut installed = Installed::default();
-    let mut wrote = false;
+    let mut written: Vec<String> = Vec::new();
     for unit in units {
-        if !unit.directory.is_dir() {
-            return Err(CliError::with_help(
-                format!(
-                    "the directory of {} is not a directory: {}",
-                    unit.unit,
-                    unit.directory.display()
-                ),
-                "fix `dir` in the config, or create the directory".to_string(),
-            ));
-        }
         let missing: Vec<PathBuf> = unit
-            .setup
+            .source_scripts
             .iter()
             .filter(|script| !script.is_file())
             .cloned()
@@ -124,10 +256,10 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
             for script in &missing {
                 session
                     .shell
-                    .warning(format!("setup script not found: {}", script.display()));
+                    .warning(format!("source script not found: {}", script.display()));
             }
             session.shell.warning(format!(
-                "skipping {}: if it runs a package installed with ROS, give the service its own `setup`; if it needs this workspace, build the workspace first",
+                "skipping {}: if it runs a package installed with ROS, give the service its own `source_scripts`; if it needs this workspace, build the workspace first",
                 unit.unit
             ));
             installed.skipped.push(unit.unit.clone());
@@ -135,18 +267,27 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         }
 
         let unit_file = unit_file(unit);
-        let content = unit::render(unit);
+        let content = render(unit);
+        let in_place = holds(&unit_file, &content);
 
         // A service that is kept running is left alone unless its unit file
-        // would change; then it takes a stop to put the change in place.
+        // would change; then it takes a stop to put the change in place. A
+        // change in the lines of rbm alone is written over it, as the
+        // manager runs the same service from the file as before.
         let mut changed = false;
         if unit.stop == Policy::Manual && !session.include_manual && unit_file.is_file() {
-            if std::fs::read_to_string(&unit_file).is_ok_and(|deployed| deployed == content) {
+            let as_read = !in_place && reads_the_same(&unit_file, unit);
+            if in_place || as_read {
+                if as_read {
+                    write_unit(session, &unit_file, &content, unit)?;
+                    written.push(unit.unit.clone());
+                }
                 session.shell.status(
                     "Unchanged",
                     format!("{} (stop = \"manual\"), left running", unit.unit),
                 );
                 installed.units.push(unit.unit.clone());
+                installed.unchanged.push(unit.unit.clone());
                 if unit.enable {
                     installed.enable_only.push(unit.unit.clone());
                 }
@@ -156,7 +297,7 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
                 "{} is kept running (stop = \"manual\"), but its configuration changed",
                 unit.unit
             ));
-            if !session.prompts.yes_no("Stop and reinstall it?", true) {
+            if !session.prompts.yes_no("Stop and reinstall it?", true)? {
                 session.shell.status(
                     "Unchanged",
                     format!("{} (stop = \"manual\"), left as it is", unit.unit),
@@ -170,15 +311,22 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
             changed = true;
         }
 
-        if !confirm_replacement(session, &unit_file, unit, &content)? {
-            installed.skipped.push(unit.unit.clone());
-            continue;
+        if in_place {
+            // In place as the file describes it, from an install before: left
+            // as it is, and nothing for systemd to reload.
+            session.shell.status("Unchanged", &unit.unit);
+            installed.unchanged.push(unit.unit.clone());
+        } else {
+            if !confirm_replacement(session, &unit_file, unit, &content)? {
+                installed.skipped.push(unit.unit.clone());
+                continue;
+            }
+            write_unit(session, &unit_file, &content, unit)?;
+            written.push(unit.unit.clone());
         }
-        write_unit(session, &unit_file, &content, &unit.unit)?;
-        wrote = true;
 
         installed.units.push(unit.unit.clone());
-        if session.include_manual || unit.start == Policy::Auto {
+        if session.include_manual || session.chosen || unit.start == Policy::Auto {
             if unit.enable {
                 installed.enable_now.push(unit.unit.clone());
             } else {
@@ -192,9 +340,10 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         }
     }
 
-    if wrote {
-        session.systemd.daemon_reload()?;
+    if !written.is_empty() {
+        session.manager.reload()?;
     }
+    installed.written = written;
     if !installed.deferred_start.is_empty() {
         session.shell.note(format!(
             "installed but not started (start = \"manual\"): {}",
@@ -209,11 +358,59 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
     Ok(installed)
 }
 
-/// Install, then bring the services up the way the files describe.
-pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
-    let installed = install(session, units)?;
+/// The units these files deployed before and no longer define.
+pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
+    let registry = Registry::read(&family.unit_dirs());
+    family
+        .tree
+        .iter()
+        .flat_map(|workspace| registry.from(&workspace.key()))
+        .filter(|previous| !units.iter().any(|unit| unit.unit == **previous))
+        .collect()
+}
+
+/// Bring the machine in line with the files. What they no longer define is
+/// taken down first; then the unit files are written, and every service is
+/// brought up the way its file describes it. A service that is up as its file
+/// wants it already is left alone, and one that runs a unit file written again
+/// is restarted, so that it runs what the file says now. A service whose unit
+/// file is missing a source script is left as it is, running or not.
+pub fn apply(session: &Session, family: &Family, units: &[Unit], whole: bool) -> CliResult<()> {
+    if whole {
+        let stale = stale(family, units);
+        if stale.is_empty() {
+            session
+                .shell
+                .verbose_status("Checked", "no unit of these files is gone from them");
+        } else {
+            remove(
+                session,
+                &family.unit_dirs(),
+                &stale,
+                "no longer in the config",
+            )?;
+        }
+    }
+
+    let mut installed = install(session, units)?;
     // On a dry run the planned commands say everything there is to say.
-    let live = !session.systemd.is_dry_run();
+    let live = !session.manager.is_dry_run();
+
+    // A service that starts only on demand is kept from the next boot: under
+    // launchd a file in place would come there by itself.
+    session.manager.park(&installed.deferred_start)?;
+
+    // A service that is active, and enabled where the file says so, already
+    // is left alone; one that runs a file written again is restarted.
+    settle(session.manager.as_ref(), &mut installed);
+
+    // Under launchd one service is started after another, by hand as it were:
+    // what a service needs up first goes before it.
+    if session.manager.flavour() == Flavour::Launchd {
+        installed.enable_now = in_order(units, &installed.enable_now);
+        installed.start_only = in_order(units, &installed.start_only);
+        installed.restart = in_order(units, &installed.restart);
+    }
 
     if !installed.enable_now.is_empty() {
         if live {
@@ -226,7 +423,7 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
                 ),
             );
         }
-        session.systemd.enable_now(&installed.enable_now)?;
+        session.manager.enable_now(&installed.enable_now)?;
     }
     if !installed.enable_only.is_empty() {
         if live {
@@ -239,7 +436,7 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
                 ),
             );
         }
-        session.systemd.enable(&installed.enable_only)?;
+        session.manager.enable(&installed.enable_only)?;
     }
     if !installed.start_only.is_empty() {
         if live {
@@ -252,20 +449,21 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
                 ),
             );
         }
-        session.systemd.start(&installed.start_only)?;
+        session.manager.start_only(&installed.start_only)?;
     }
+
     if !installed.restart.is_empty() {
         if live {
             session.shell.status(
                 "Restarting",
                 format!(
-                    "{}: {} configuration changed",
+                    "{}: {} unit file changed",
                     join(&installed.restart),
                     their(&installed.restart)
                 ),
             );
         }
-        session.systemd.restart(&installed.restart)?;
+        session.manager.restart(&installed.restart)?;
     }
 
     if !live {
@@ -274,19 +472,32 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
             .status("Finished", "dry run: nothing was changed");
         return Ok(());
     }
+    // One that is restarted counts as restarted, and as nothing else.
+    let restarted = |unit: &String| installed.restart.contains(unit);
+    let started = installed
+        .enable_now
+        .iter()
+        .chain(&installed.start_only)
+        .filter(|unit| !restarted(unit))
+        .count();
+    let on_demand = installed
+        .deferred_start
+        .iter()
+        .filter(|unit| !restarted(unit))
+        .count();
     let kept = installed
         .units
         .len()
-        .saturating_sub(installed.started() + installed.deferred_start.len());
-    session.shell.status(
-        "Finished",
-        format!(
-            "{} started, {} installed on demand, {} kept running",
-            installed.started(),
-            installed.deferred_start.len(),
-            kept
-        ),
-    );
+        .saturating_sub(started + installed.restart.len() + on_demand + installed.settled.len());
+    let mut count = format!("{started} started");
+    if !installed.restart.is_empty() {
+        count += &format!(", {} restarted", installed.restart.len());
+    }
+    if !installed.settled.is_empty() {
+        count += &format!(", {} running already", installed.settled.len());
+    }
+    count += &format!(", {on_demand} installed on demand, {kept} kept running");
+    session.shell.status("Finished", count);
     if !installed.start_only.is_empty() {
         session.shell.note(format!(
             "{} will not start on boot (enable = false)",
@@ -296,75 +507,112 @@ pub fn apply(session: &Session, units: &[Unit]) -> CliResult<()> {
     Ok(())
 }
 
-/// Bring systemd in line with the files: stop what it deployed before, remove
-/// what the files no longer define, then apply.
-pub fn update(session: &Session, family: &Family) -> CliResult<()> {
-    let registry = Registry::read(&family.unit_dirs());
-    let previous: Vec<String> = family
-        .tree
-        .iter()
-        .flat_map(|workspace| registry.from(&workspace.key()))
-        .collect();
-    let units = units(&family.tree);
-
-    // A service whose setup script is missing stays as it is, running or not.
-    let ready: Vec<String> = units
-        .iter()
-        .filter(|unit| unit.setup.iter().all(|script| script.is_file()))
-        .map(|unit| unit.unit.clone())
-        .collect();
-    let guarded: Vec<String> = units
-        .iter()
-        .filter(|unit| unit.stop == Policy::Manual && !session.include_manual)
-        .map(|unit| unit.unit.clone())
-        .collect();
-
-    let stop_before: Vec<String> = previous
-        .iter()
-        .filter(|unit| ready.contains(unit) && !guarded.contains(unit))
-        .cloned()
-        .collect();
-    if !stop_before.is_empty() {
-        session.shell.status(
-            "Stopping",
-            format!("{} before updating them", join(&stop_before)),
-        );
-        let mut arguments = vec!["stop", "--"];
-        arguments.extend(stop_before.iter().map(String::as_str));
-        session
-            .systemd
-            .run_leniently(&session.systemd.systemctl_path(), &arguments);
+/// The services among `chosen`, each after those of `units` that it requires,
+/// as far as they are among them too; the rest as written. What requires the
+/// other in a circle comes as written.
+fn in_order(units: &[Unit], chosen: &[String]) -> Vec<String> {
+    fn first(units: &[Unit], chosen: &[String], unit: &str, order: &mut Vec<String>) {
+        if order.iter().any(|done| done == unit) || !chosen.iter().any(|name| name == unit) {
+            return;
+        }
+        // Down before what it requires, so that a circle ends, and up again
+        // under it.
+        order.push(unit.to_string());
+        let itself = order.len() - 1;
+        let required: Vec<String> = units
+            .iter()
+            .find(|candidate| candidate.unit == unit)
+            .map(|unit| unit.requires.clone())
+            .unwrap_or_default();
+        // What a unit requires is named as its manager knows it: a label
+        // under launchd, where the services here are named as units.
+        for name in &required {
+            let required = units
+                .iter()
+                .find(|candidate| candidate.flavour.identity(&candidate.unit) == *name)
+                .map(|unit| unit.unit.clone());
+            if let Some(required) = required {
+                first(units, chosen, &required, order);
+            }
+        }
+        let unit = order.remove(itself);
+        order.push(unit);
     }
-
-    let stale: Vec<String> = previous
-        .iter()
-        .filter(|previous| !units.iter().any(|unit| &unit.unit == *previous))
-        .cloned()
-        .collect();
-    if stale.is_empty() {
-        session
-            .shell
-            .verbose_status("Checked", "no stale units belong to these files");
-    } else {
-        remove(
-            session,
-            &family.unit_dirs(),
-            &stale,
-            "no longer in the config",
-        )?;
+    let mut order = Vec::new();
+    for unit in chosen {
+        first(units, chosen, unit, &mut order);
     }
+    order
+}
 
-    apply(session, &units)
+/// Take out of what `apply` would enable or start the services that are up
+/// as their files want them already, and count them as settled. A service
+/// that runs a unit file written again in this run is restarted instead: it
+/// still runs what the file said before. It is enabled too where the file says
+/// so and it is not, and one that starts only on demand is left running.
+fn settle(manager: &dyn Manager, installed: &mut Installed) {
+    let Some(known) = manager.known(&installed.units) else {
+        return;
+    };
+    let running = |unit: &String| {
+        known
+            .iter()
+            .any(|state| state.id == *unit && state.active_state == "active")
+    };
+    let enabled = |unit: &String| {
+        known
+            .iter()
+            .any(|state| state.id == *unit && state.unit_file_state == "enabled")
+    };
+    let mut restart = Vec::new();
+    let mut takes_change = |unit: &String| {
+        let runs_the_old_file = running(unit) && installed.written.contains(unit);
+        if runs_the_old_file {
+            restart.push(unit.clone());
+        }
+        runs_the_old_file
+    };
+
+    installed.enable_now.retain(|unit| {
+        if takes_change(unit) {
+            return !enabled(unit);
+        }
+        if running(unit) && enabled(unit) {
+            installed.settled.push(unit.clone());
+            return false;
+        }
+        true
+    });
+    installed.start_only.retain(|unit| {
+        if takes_change(unit) {
+            return false;
+        }
+        if running(unit) {
+            installed.settled.push(unit.clone());
+            return false;
+        }
+        true
+    });
+    // One that starts only on demand is left to whoever started it, unless
+    // its unit file changed: then it is restarted, and left running.
+    for unit in &installed.deferred_start {
+        takes_change(unit);
+    }
+    // One kept running whose file changed, which said yes to the stop, is
+    // restarted whether it runs or not.
+    for unit in &installed.restart {
+        if !restart.contains(unit) {
+            restart.push(unit.clone());
+        }
+    }
+    installed.restart = restart;
 }
 
 /// Stop, disable and remove the services. A service that is kept running
-/// stays unless `--all` was given.
+/// stays unless `--all` was given, or it is among the services named; one
+/// whose unit file is not in place is not installed, and is said so.
 pub fn uninstall(session: &Session, units: &[Unit]) -> CliResult<()> {
-    let kept: Vec<String> = units
-        .iter()
-        .filter(|unit| unit.stop == Policy::Manual && !session.include_manual)
-        .map(|unit| unit.unit.clone())
-        .collect();
+    let kept = kept(units, session.include_manual, session.chosen);
     let removed: Vec<String> = units
         .iter()
         .filter(|unit| !kept.contains(&unit.unit))
@@ -389,13 +637,32 @@ pub fn uninstall(session: &Session, units: &[Unit]) -> CliResult<()> {
     }
 
     let directories = directories(units);
-    session.systemd.disable_now(&removed);
-    for unit in &removed {
+    let in_place = installed(session.manager.as_ref(), &directories, units);
+    let (present, absent): (Vec<String>, Vec<String>) = removed
+        .iter()
+        .cloned()
+        .partition(|unit| in_place.contains(unit));
+    if present.is_empty() {
+        session.shell.note(format!(
+            "nothing to uninstall: {} {} not installed",
+            join(&absent),
+            is_are(&absent)
+        ));
+        return Ok(());
+    }
+    if !absent.is_empty() {
+        session
+            .shell
+            .note(format!("not installed: {}", join(&absent)));
+    }
+
+    session.manager.take_down(&present);
+    for unit in &present {
         remove_unit_file(session, &directories, unit)?;
     }
-    session.systemd.daemon_reload()?;
-    session.systemd.reset_failed();
-    if session.systemd.is_dry_run() {
+    session.manager.reload()?;
+    session.manager.forget_failures();
+    if session.manager.is_dry_run() {
         // The planned commands have said everything there is to say.
         session
             .shell
@@ -403,7 +670,7 @@ pub fn uninstall(session: &Session, units: &[Unit]) -> CliResult<()> {
     } else {
         session
             .shell
-            .status("Finished", format!("uninstalled {}", join(&removed)));
+            .status("Finished", format!("uninstalled {}", join(&present)));
     }
     Ok(())
 }
@@ -418,12 +685,12 @@ fn remove(
     session
         .shell
         .status("Removing", format!("{}: {why}", join(units)));
-    session.systemd.disable_now(units);
+    session.manager.take_down(units);
     for unit in units {
         remove_unit_file(session, directories, unit)?;
     }
-    session.systemd.daemon_reload()?;
-    session.systemd.reset_failed();
+    session.manager.reload()?;
+    session.manager.forget_failures();
     Ok(())
 }
 
@@ -447,31 +714,34 @@ pub fn prune(
             if units.len() == 1 { "" } else { "s" }
         ),
     );
+    // The names in one column, so that where each comes from lines up; a unit
+    // name is ASCII, so its length is its width.
+    let width = units.iter().map(|(unit, _)| unit.len()).max().unwrap_or(0);
     for (unit, origin) in units {
         session
             .shell
-            .result(format!("{unit}  from {}", origin.display()));
+            .result(format!("{unit:<width$}  from {}", origin.display()));
     }
     if !session
         .prompts
-        .yes_no("Stop, disable and remove them?", true)
+        .yes_no("Stop, disable and remove them?", true)?
     {
         session.shell.note("nothing was pruned");
         return Ok(());
     }
     let names: Vec<String> = units.iter().map(|(unit, _)| unit.clone()).collect();
-    if session.systemd.is_dry_run() {
+    if session.manager.is_dry_run() {
         session
             .shell
             .status("Planned", format!("remove {}", join(&names)));
         return Ok(());
     }
-    session.systemd.disable_now(&names);
+    session.manager.take_down(&names);
     for unit in &names {
         remove_unit_file(session, directories, unit)?;
     }
-    session.systemd.daemon_reload()?;
-    session.systemd.reset_failed();
+    session.manager.reload()?;
+    session.manager.forget_failures();
     session
         .shell
         .status("Finished", format!("pruned {}", join(&names)));
@@ -493,22 +763,36 @@ pub fn directories(units: &[Unit]) -> Vec<PathBuf> {
 }
 
 pub fn unit_file(unit: &Unit) -> PathBuf {
-    unit_file_in(&unit.unit_dir, &unit.unit)
+    unit_file_in(&unit.unit_dir, &unit.unit, unit.flavour)
 }
 
-fn unit_file_in(directory: &Path, unit: &str) -> PathBuf {
-    directory.join(unit)
+/// Where the file of a unit goes, by the name its manager files it under:
+/// `talker.service` under systemd, `talker.plist` under launchd.
+fn unit_file_in(directory: &Path, unit: &str, flavour: Flavour) -> PathBuf {
+    directory.join(flavour.file_name(&flavour.identity(unit)))
+}
+
+/// The unit file of `unit`, in whichever of `directories` it is.
+fn unit_file_of(directories: &[PathBuf], unit: &str, flavour: Flavour) -> Option<PathBuf> {
+    directories
+        .iter()
+        .map(|directory| unit_file_in(directory, unit, flavour))
+        .find(|path| path.exists())
+}
+
+/// Where a service writes its log under launchd, which has no journal:
+/// `talker.log`, by its label, in the directory its file names.
+pub fn log_file(unit: &Unit) -> PathBuf {
+    unit.log_dir
+        .join(format!("{}.log", unit.flavour.identity(&unit.unit)))
 }
 
 fn remove_unit_file(session: &Session, directories: &[PathBuf], unit: &str) -> CliResult<()> {
-    let unit_file = directories
-        .iter()
-        .map(|directory| unit_file_in(directory, unit))
-        .find(|path| path.exists());
-    let Some(unit_file) = unit_file else {
+    let flavour = session.manager.flavour();
+    let Some(unit_file) = unit_file_of(directories, unit, flavour) else {
         return Ok(());
     };
-    if session.systemd.is_dry_run() {
+    if session.manager.is_dry_run() {
         session
             .shell
             .status("Planned", format!("remove {}", unit_file.display()));
@@ -526,16 +810,19 @@ fn remove_unit_file(session: &Session, directories: &[PathBuf], unit: &str) -> C
     Ok(())
 }
 
-fn write_unit(session: &Session, unit_file: &Path, content: &str, unit: &str) -> CliResult<()> {
-    if session.systemd.is_dry_run() {
+fn write_unit(session: &Session, unit_file: &Path, content: &str, unit: &Unit) -> CliResult<()> {
+    if session.manager.is_dry_run() {
         session.shell.status(
             "Planned",
-            format!("write {unit} to {}", unit_file.display()),
+            format!("write {} to {}", unit.unit, unit_file.display()),
         );
         return Ok(());
     }
     if let Some(parent) = unit_file.parent() {
         std::fs::create_dir_all(parent).map_err(|error| denied(error, unit_file))?;
+    }
+    if unit.flavour == Flavour::Launchd {
+        prepare_log(session, unit)?;
     }
     std::fs::write(unit_file, content).map_err(|error| denied(error, unit_file))?;
     std::fs::set_permissions(unit_file, std::fs::Permissions::from_mode(0o644)).map_err(
@@ -545,6 +832,42 @@ fn write_unit(session: &Session, unit_file: &Path, content: &str, unit: &str) ->
         },
     )?;
     session.shell.status("Writing", unit_file.display());
+    Ok(())
+}
+
+/// Under launchd the service writes its log to a file of its own, which has
+/// to be there before launchd opens it: the directory of the logs, and an
+/// empty file. Written by root, it is root's until it is given to the user
+/// of the service.
+fn prepare_log(session: &Session, unit: &Unit) -> CliResult<()> {
+    let log = log_file(unit);
+    if let Some(directory) = log.parent() {
+        std::fs::create_dir_all(directory).map_err(|error| denied(error, directory))?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|error| denied(error, &log))?;
+    if uzers::get_effective_uid() == 0
+        && let Some(account) = uzers::get_user_by_name(&unit.user)
+    {
+        let group = unit
+            .group
+            .as_deref()
+            .and_then(uzers::get_group_by_name)
+            .map_or(account.primary_group_id(), |group| group.gid());
+        std::os::unix::fs::chown(&log, Some(account.uid()), Some(group)).map_err(|error| {
+            anyhow::Error::new(error).context(format!(
+                "could not give {} to {}",
+                log.display(),
+                unit.user
+            ))
+        })?;
+    }
+    session
+        .shell
+        .verbose_status("Logging", log.display().to_string());
     Ok(())
 }
 
@@ -578,7 +901,7 @@ fn confirm_replacement(
     if deployed == content {
         return Ok(true);
     }
-    let on_disk = unit::inspect(&deployed);
+    let on_disk = inspect(&deployed, unit.flavour);
     let foreign = on_disk.origin.is_none();
     let claimed = on_disk
         .origin
@@ -599,7 +922,7 @@ fn confirm_replacement(
         _ => "edited by hand since rbm wrote it".to_string(),
     };
 
-    if session.systemd.is_dry_run() {
+    if session.manager.is_dry_run() {
         session.shell.status(
             "Planned",
             format!("replace {}, which was {}", unit.unit, state),
@@ -617,7 +940,9 @@ fn confirm_replacement(
             &format!("What rbm.toml describes ({})", unit.unit),
         ));
     }
-    let replace = session.prompts.yes_no("Replace it?", !foreign && !claimed);
+    let replace = session
+        .prompts
+        .yes_no("Replace it?", !foreign && !claimed)?;
     if replace && !session.prompts.will_ask() {
         session
             .shell

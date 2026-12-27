@@ -63,14 +63,14 @@ fn startup_files_follow_where_each_shell_reads_them() {
     let home = Path::new("/home/ros");
     assert_eq!(
         vec![PathBuf::from("/home/ros/.zshenv")],
-        startup_files(CompletionShell::Zsh, home)
+        startup_files(CompletionShell::Zsh, home, None)
     );
     assert_eq!(
         vec![PathBuf::from("/home/ros/.config/fish/config.fish")],
-        startup_files(CompletionShell::Fish, home)
+        startup_files(CompletionShell::Fish, home, None)
     );
     // No login file yet: .profile is the one that will be created.
-    let files = startup_files(CompletionShell::Bash, home);
+    let files = startup_files(CompletionShell::Bash, home, None);
     assert_eq!(
         vec![
             PathBuf::from("/home/ros/.bashrc"),
@@ -82,10 +82,38 @@ fn startup_files_follow_where_each_shell_reads_them() {
 }
 
 #[test]
+fn fish_reads_its_config_file_under_xdg_config_home() {
+    let home = Path::new("/home/ros");
+    let config = Path::new("/tmp/probe/.config");
+    // fish reads $XDG_CONFIG_HOME/fish/config.fish then, and nothing else.
+    assert_eq!(
+        vec![PathBuf::from("/tmp/probe/.config/fish/config.fish")],
+        startup_files(CompletionShell::Fish, home, Some(config))
+    );
+    // The variable may have changed since a block was written.
+    assert_eq!(
+        vec![
+            PathBuf::from("/tmp/probe/.config/fish/config.fish"),
+            PathBuf::from("/home/ros/.config/fish/config.fish"),
+        ],
+        every_startup_file(CompletionShell::Fish, home, Some(config))
+    );
+    // The default directory named by the variable is one place, not two.
+    assert_eq!(
+        vec![PathBuf::from("/home/ros/.config/fish/config.fish")],
+        every_startup_file(
+            CompletionShell::Fish,
+            home,
+            Some(Path::new("/home/ros/.config"))
+        )
+    );
+}
+
+#[test]
 fn bash_hook_prefers_the_login_file_that_exists() {
     let home = TempDir::new().unwrap();
     fs::write(home.path().join(".bash_profile"), "echo hi\n").unwrap();
-    let files = startup_files(CompletionShell::Bash, home.path());
+    let files = startup_files(CompletionShell::Bash, home.path(), None);
     assert_eq!(
         vec![
             home.path().join(".bashrc"),
@@ -217,6 +245,29 @@ fn a_startup_file_behind_a_symlink_is_edited_at_its_target() {
             .file_type()
             .is_symlink()
     );
+}
+
+#[test]
+fn a_file_is_in_place_only_as_write_text_would_leave_it() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("rbm");
+    assert!(!holds(&path, "script\n", None), "what is not there");
+
+    write_text(&path, "script\n", None).unwrap();
+    assert!(holds(&path, "script\n", None));
+    assert!(
+        !holds(&path, "another\n", None),
+        "another script is to be written"
+    );
+
+    // Written for someone: only theirs is in place.
+    let other = Owner { uid: 1, gid: 1 };
+    assert!(!holds(&path, "script\n", Some(other)));
+    let own = Owner {
+        uid: uzers::get_effective_uid(),
+        gid: uzers::get_effective_gid(),
+    };
+    assert!(holds(&path, "script\n", Some(own)));
 }
 
 #[test]

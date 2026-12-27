@@ -2,7 +2,7 @@
 # Remove an rbm installation created by install.sh.
 #
 # Runs on Linux distributions and on macOS with the stock bash and BSD tools.
-# `rbm completions uninstall` takes care of the completion files and of the
+# `rbm set completion uninstall` takes care of the completion files and of the
 # startup-file blocks; this script removes the binary around it.
 
 # `sh uninstall.sh` cannot read what follows; switch to bash before any of it.
@@ -178,11 +178,11 @@ ask_yes_no "Remove $BIN, its shell completions, and the rbm startup file blocks?
 }
 
 if [[ "$SCOPE" == "system" ]]; then
-  privileged "$BIN" completions uninstall --global ${ROOT:+--root "$ROOT"}
+  privileged "$BIN" set completion uninstall --global ${ROOT:+--root "$ROOT"}
   privileged rm -f -- "$BIN"
 else
   # rbm resolves the user it uninstalls for itself: whoever ran sudo.
-  run "$BIN" completions uninstall --user ${ROOT:+--root "$ROOT"}
+  run "$BIN" set completion uninstall --user ${ROOT:+--root "$ROOT"}
   rm -f -- "$BIN"
   rmdir "$(dirname -- "$BIN")" 2>/dev/null || true
 fi

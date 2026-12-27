@@ -13,6 +13,8 @@
 //!   [`install::paths`] knows, and adds the startup-file hook some shells need,
 //!   which [`install::startup`] writes. Both work the same on Linux
 //!   distributions and on macOS.
+//! - [`run`] is `rbm set completion`: print the script of a shell, or install
+//!   and remove the files.
 //!
 //! Dynamic values are completed by attaching a custom completer to an argument.
 //! This example is compiled by `cargo test`, so it cannot drift from the
@@ -45,22 +47,62 @@
 pub(crate) mod engine;
 mod install;
 
+pub(crate) use engine::values::package_completer;
 pub(crate) use engine::values::service_completer;
-pub use engine::{config_file_completer, handle_complete_env};
+pub(crate) use engine::values::submodule_completer;
+pub use engine::{config_file_completer, directory_completer, handle_complete_env};
 pub(crate) use install::paths::Environment;
-pub(crate) use install::startup::{Account, current_account, is_root};
+pub(crate) use install::startup::{Account, current_account, fish_config_file};
 
-use super::args::CompletionsCommand;
+use super::args::{CompletionCommand, CompletionShell};
 use super::error::CliResult;
 use super::shell::Shell;
 
-pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
+/// Whether the completion of `shell` is in place already, in the files of
+/// this user or in those of the machine: there for the panel of `rbm set`.
+pub(crate) fn in_place(shell: CompletionShell) -> bool {
+    install::in_place(install::resolve_scope(false, true), shell)
+        || install::in_place(install::resolve_scope(true, false), shell)
+}
+
+/// Install the completion of `shells` for this user, or with `global` for
+/// the machine.
+pub(crate) fn install_for(
+    global: bool,
+    shells: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    install::install_command(
+        install::resolve_scope(global, !global),
+        None,
+        shells,
+        false,
+        shell,
+    )
+}
+
+/// Take the completion of `shells` out again, for this user or for the machine.
+pub(crate) fn uninstall_for(
+    global: bool,
+    shells: &[CompletionShell],
+    shell: &Shell,
+) -> CliResult<()> {
+    install::uninstall_command(
+        install::resolve_scope(global, !global),
+        None,
+        shells,
+        false,
+        shell,
+    )
+}
+
+pub fn run(command: &CompletionCommand, shell: &Shell) -> CliResult<()> {
     match command {
-        CompletionsCommand::Generate { shell: target } => {
+        CompletionCommand::Generate { shell: target } => {
             shell.result_raw(&engine::scripts::generate_registration(*target)?);
             Ok(())
         }
-        CompletionsCommand::Install {
+        CompletionCommand::Install {
             shell: shells,
             global,
             user,
@@ -73,7 +115,7 @@ pub fn run(command: &CompletionsCommand, shell: &Shell) -> CliResult<()> {
             *no_rc,
             shell,
         ),
-        CompletionsCommand::Uninstall {
+        CompletionCommand::Uninstall {
             shell: shells,
             global,
             user,

@@ -3,15 +3,18 @@ mod color;
 mod completions;
 mod context;
 mod error;
+mod logo;
+mod root;
 mod ros;
 mod shell;
 pub mod style;
 #[cfg(test)]
 mod test_support;
+mod upgrade;
 
 use std::sync::LazyLock;
 
-use args::{Cli, Commands};
+use args::Cli;
 use context::CommandContext;
 pub use error::{CliError, CliResult};
 use shell::ShellOptions;
@@ -56,10 +59,7 @@ pub fn run() -> i32 {
 fn dispatch(cli: &Cli, context: &CommandContext) -> CliResult {
     // Read first: a file option given to a command that has none is refused.
     let options = args::Options::from(cli)?;
-    match &cli.command {
-        Commands::Completions { command } => completions::run(command, context.shell()),
-        command => ros::run(command, &options, context.shell()),
-    }
+    ros::run(&cli.command, &options, context.shell())
 }
 
 fn verbosity(cli: &Cli) -> Verbosity {

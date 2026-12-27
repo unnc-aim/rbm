@@ -43,6 +43,7 @@ pub(crate) fn captured_shell() -> (Shell, SharedWriter, SharedWriter) {
         false,
         false,
         None,
+        None,
         Box::new(human.clone()),
         Box::new(result.clone()),
     );
@@ -58,6 +59,7 @@ pub(crate) fn text_shell() -> (Shell, SharedWriter) {
         },
         false,
         false,
+        None,
         None,
         Box::new(human.clone()),
         Box::new(std::io::sink()),

@@ -11,15 +11,47 @@ use super::{LONG_VERSION, VERSION};
 
 /// Where a help page lists an option, after the common ones, which come first
 /// as they do in Cargo: the command's own, then its switches, then the file
-/// it acts on.
+/// it acts on. Tab offers the same three as blocks of their own, the first
+/// of them first; see [`block`]. Every option has a place on a page: one
+/// without is listed with help, at 999.
 const OWN: usize = 10;
-const SWITCHES: usize = 20;
-const SCOPE: usize = 30;
+const SWITCHES: usize = 40;
+const SCOPE: usize = 50;
 const COMMON: usize = 0;
+
+/// A block of the options Tab offers, the first of them first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::cli) enum Block {
+    /// What the command sets.
+    Own,
+    /// Its switches, and the file it acts on.
+    Switches,
+    /// What every command takes.
+    Common,
+    /// Help, and version.
+    Last,
+}
+
+/// The block an option is offered in: what the command sets first, on its
+/// own, then its switches and the file it acts on, then what every command
+/// takes, and help last. The option's place on its help page says which it
+/// is; `id` is the name clap knows it by.
+pub(in crate::cli) fn block(id: &str, place: usize) -> Block {
+    match id {
+        "help" | "version" => Block::Last,
+        _ if place >= SWITCHES => Block::Switches,
+        _ if place >= OWN => Block::Own,
+        _ => Block::Common,
+    }
+}
+
+/// What rbm is, in one line: the `about` of the command, and the line under
+/// the picture over its help page.
+const ABOUT: &str = "Boot Manager for ROS projects";
 
 #[derive(Debug, Parser)]
 #[command(name = "rbm")]
-#[command(about = "Boot Manager for ROS projects")]
+#[command(about = ABOUT)]
 #[command(
     version = VERSION,
     long_version = std::sync::LazyLock::force(&LONG_VERSION).as_str(),
@@ -90,7 +122,7 @@ pub struct Scope {
     )]
     pub user: bool,
 
-    /// Act on the rbm.toml of the whole machine, /etc/rbm.toml
+    /// Act on the rbm.toml of the whole machine, /etc/rbm/rbm.toml
     #[arg(
         long,
         conflicts_with_all = ["config", "user"],
@@ -106,7 +138,7 @@ impl Scope {
     }
 }
 
-/// The switches of the commands that change what systemd runs.
+/// The switches of the commands that change what the service manager runs.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Switches {
     /// Include services with start or stop set to manual
@@ -167,35 +199,128 @@ impl From<&Selection> for Switches {
     }
 }
 
+/// The switch of `build`, and of `set build`: the first runs colcon as it is,
+/// the second writes a file, and neither asks anything.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Plan {
+    /// List what would be done without changing anything
+    #[arg(short, long, display_order = SWITCHES + 2)]
+    pub dry_run: bool,
+}
+
+impl From<&Plan> for Switches {
+    fn from(plan: &Plan) -> Self {
+        Switches {
+            all: false,
+            force: false,
+            dry_run: plan.dry_run,
+        }
+    }
+}
+
+/// What the wizard of `rbm add` would ask, answered on the command line
+/// instead, for a package that is named. What is left out is asked for, unless
+/// `--yes` takes the default.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Choices {
+    /// Run the package by this launch file, as `--list` names it
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "target",
+        conflicts_with = "run",
+        display_order = OWN + 4
+    )]
+    pub launch: Option<String>,
+    /// Run the package by this executable, as `--list` names it
+    #[arg(
+        long,
+        value_name = "EXECUTABLE",
+        requires = "target",
+        display_order = OWN + 5
+    )]
+    pub run: Option<String>,
+    /// A value for a launch argument, as ROS takes it on its command line
+    #[arg(
+        long,
+        value_name = "NAME:=VALUE",
+        action = clap::ArgAction::Append,
+        requires = "target",
+        conflicts_with = "run",
+        display_order = OWN + 6
+    )]
+    pub argument: Vec<String>,
+    /// A parameter for the node, as ROS 2 takes it on its command line
+    #[arg(
+        long,
+        value_name = "KEY:=VALUE",
+        action = clap::ArgAction::Append,
+        requires = "run",
+        display_order = OWN + 7
+    )]
+    pub param: Vec<String>,
+    /// A parameter file of the package, for the node
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "run",
+        display_order = OWN + 8
+    )]
+    pub params_file: Option<String>,
+    /// The name of the unit, in place of the one rbm works out
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "target",
+        display_order = OWN + 9
+    )]
+    pub name: Option<String>,
+    /// What the service does, as `rbm status` shows it
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "target",
+        display_order = OWN + 10
+    )]
+    pub description: Option<String>,
+    /// Overwrite a service of that name that is in the file already
+    #[arg(long, display_order = OWN + 11)]
+    pub replace: bool,
+    /// Ask nothing: the first way to run it, and the defaults for the rest
+    #[arg(short, long, display_order = SWITCHES)]
+    pub yes: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Create rbm.toml for the workspace in the current directory
     Init {
+        /// Write a short file: the commands, one example service and the sections
+        #[arg(long, display_order = OWN)]
+        minimal: bool,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
         confirm: Confirmation,
     },
 
-    /// Write the unit files without starting them
+    /// Put the service files in place without starting them
+    #[command(visible_alias = "i")]
     Install {
+        /// Services to install, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
         switches: Switches,
     },
 
-    /// Write the unit files, then start them and enable them on boot
-    #[command(visible_alias = "up")]
+    /// Put the service files in place and bring the services up, and take down what the file no longer has
     Apply {
-        #[command(flatten)]
-        scope: Scope,
-        #[command(flatten)]
-        switches: Switches,
-    },
-
-    /// Stop the services, drop what the file no longer has, start the rest
-    Update {
+        /// Services to apply, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -203,8 +328,10 @@ pub enum Commands {
     },
 
     /// Stop, disable, and remove the services
-    #[command(visible_alias = "down")]
     Uninstall {
+        /// Services to uninstall, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -212,7 +339,6 @@ pub enum Commands {
     },
 
     /// Start services (default: all that start on their own)
-    #[command(visible_alias = "on")]
     Start {
         /// Services to start, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -224,7 +350,6 @@ pub enum Commands {
     },
 
     /// Stop services (default: all that are not kept running)
-    #[command(visible_alias = "off")]
     Stop {
         /// Services to stop, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -236,7 +361,6 @@ pub enum Commands {
     },
 
     /// Restart services (default: all that are neither on demand nor kept running)
-    #[command(visible_alias = "cycle")]
     Restart {
         /// Services to restart, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
@@ -275,17 +399,20 @@ pub enum Commands {
         /// Services to show (default: every service of this workspace, then of those above it)
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
-        /// Show the full `systemctl status`, with the last log lines
+        /// Show the full status from the service manager, with the last log lines
         #[arg(short, long, display_order = OWN)]
         long: bool,
         /// Show every unit rbm manages on this machine, whichever file declares it
         #[arg(long, display_order = OWN + 1)]
         machine: bool,
+        /// Print the services as one JSON document, for a tool to read
+        #[arg(long, conflicts_with = "long", display_order = OWN + 2)]
+        json: bool,
         #[command(flatten)]
         scope: Scope,
     },
 
-    /// Show what the services wrote to the journal
+    /// Show what the services wrote to their logs
     #[command(visible_alias = "log")]
     Logs {
         /// Services to show (default: every service of this workspace and its submodules)
@@ -327,59 +454,85 @@ pub enum Commands {
 
     /// Add services by looking into the packages of the workspace
     Add {
-        /// A package name, or a path in the workspace
-        #[arg(value_name = "TARGET")]
+        /// A package by name, or a path in the workspace
+        #[arg(
+            value_name = "TARGET",
+            add = super::completions::package_completer()
+        )]
         target: Option<String>,
-        /// Add every package of the workspace
+        /// Add every package that is offered
         #[arg(long, display_order = OWN)]
         all_packages: bool,
-        /// Run `rbm update` afterwards
+        /// Also offer the packages from outside the workspace, after its own
         #[arg(short, long, display_order = OWN + 1)]
-        update: bool,
+        external: bool,
+        /// Run `rbm apply` afterwards
+        #[arg(short, long, display_order = OWN + 2)]
+        apply: bool,
+        /// Print what could be added, with the launch files, executables and arguments of each package, as JSON
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "all_packages", "apply", "launch", "run", "argument", "param", "params_file",
+                "name", "description", "replace", "yes"
+            ],
+            display_order = OWN + 3
+        )]
+        list: bool,
         #[command(flatten)]
         scope: Scope,
-    },
-
-    /// Write ROS DDS variables into shell startup files
-    Set {
-        /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
-        #[arg(
-            long,
-            value_name = "N",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            display_order = OWN
-        )]
-        domain_id: Option<String>,
-        /// RMW_IMPLEMENTATION, as cyclonedds, fastrtps or an rmw_* name
-        #[arg(
-            long,
-            value_name = "NAME",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            display_order = OWN + 1
-        )]
-        rmw: Option<String>,
-        /// ROS_LOCALHOST_ONLY, 0 or 1
-        #[arg(
-            long,
-            value_name = "0|1",
-            num_args = 0..=1,
-            default_missing_value = "?",
-            display_order = OWN + 2
-        )]
-        localhost_only: Option<String>,
-        /// Write into /etc for every user instead of the files of this user
-        #[arg(long, display_order = OWN + 3)]
-        global: bool,
         #[command(flatten)]
-        confirm: Confirmation,
+        choices: Choices,
     },
 
-    /// Generate, install, or remove dynamic shell completions
-    Completions {
+    /// Build with colcon: the packages the named services run, or the whole workspace
+    Build {
+        /// Services whose packages to build, by unit name or without the suffix
+        #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
+        services: Vec<String>,
+        /// Options for `colcon build`, after `--`
+        #[arg(last = true, value_name = "COLCON")]
+        colcon: Vec<OsString>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        plan: Plan,
+    },
+
+    /// Show the directories registered below a workspace, register one, or take one out
+    Submodule {
+        #[command(flatten)]
+        scope: Scope,
         #[command(subcommand)]
-        command: CompletionsCommand,
+        command: Option<SubmoduleCommand>,
+    },
+
+    /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
+    Set {
+        /// None for the panel, which asks; `ros2`, `completion` and `build` do one of them each
+        #[command(subcommand)]
+        command: Option<SetCommand>,
+        /// Take the values rbm recommends for everything, and ask nothing
+        #[arg(long, display_order = OWN)]
+        recommended: bool,
+        /// For every user of the machine, in /etc, instead of this user
+        #[arg(long, display_order = SCOPE)]
+        global: bool,
+        /// Ask nothing: the values rbm recommends, without the panel
+        #[arg(short, long, display_order = SWITCHES)]
+        force: bool,
+        /// List what would be written and write nothing; saving the panel only lists
+        #[arg(short, long, display_order = SWITCHES + 1)]
+        dry_run: bool,
+    },
+
+    /// Replace the rbm that runs with the latest release
+    Upgrade {
+        /// Take the release from this index, in place of GitHub
+        #[arg(long, value_name = "URL", display_order = OWN)]
+        releases: Option<String>,
+        #[command(flatten)]
+        plan: Plan,
     },
 }
 
@@ -388,11 +541,16 @@ impl Commands {
     /// for a command that has no file to act on.
     fn options(&self) -> (Option<&Scope>, Switches) {
         match self {
-            Commands::Init { scope, confirm } => (Some(scope), Switches::from(confirm)),
-            Commands::Install { scope, switches }
-            | Commands::Apply { scope, switches }
-            | Commands::Update { scope, switches }
-            | Commands::Uninstall { scope, switches } => (Some(scope), switches.clone()),
+            Commands::Init { scope, confirm, .. } => (Some(scope), Switches::from(confirm)),
+            Commands::Install {
+                scope, switches, ..
+            }
+            | Commands::Apply {
+                scope, switches, ..
+            }
+            | Commands::Uninstall {
+                scope, switches, ..
+            } => (Some(scope), switches.clone()),
             Commands::Start {
                 scope, selection, ..
             }
@@ -415,8 +573,36 @@ impl Commands {
                 (Some(scope), Switches::default())
             }
             Commands::Prune { scope, confirm } => (Some(scope), Switches::from(confirm)),
-            Commands::Set { confirm, .. } => (None, Switches::from(confirm)),
-            Commands::Completions { .. } => (None, Switches::default()),
+            Commands::Build { scope, plan, .. } => (Some(scope), Switches::from(plan)),
+            Commands::Submodule { scope, command } => {
+                // The file options go before or after the subcommand, as
+                // before any command; the one after it wins.
+                let (inner, switches) = match command {
+                    None => (None, Switches::default()),
+                    Some(SubmoduleCommand::Status { scope, .. }) => {
+                        (Some(scope), Switches::default())
+                    }
+                    Some(
+                        SubmoduleCommand::Add { scope, confirm, .. }
+                        | SubmoduleCommand::Remove { scope, confirm, .. },
+                    ) => (Some(scope), Switches::from(confirm)),
+                };
+                (
+                    inner.filter(|inner| inner.given()).or(Some(scope)),
+                    switches,
+                )
+            }
+            // It works on no file of a workspace; its subcommands have options of their own.
+            Commands::Set { force, dry_run, .. } => (
+                None,
+                Switches {
+                    all: false,
+                    force: *force,
+                    dry_run: *dry_run,
+                },
+            ),
+            // No file of a workspace is worked on.
+            Commands::Upgrade { plan, .. } => (None, Switches::from(plan)),
         }
     }
 }
@@ -471,7 +657,6 @@ impl Commands {
             Commands::Init { .. } => "init",
             Commands::Install { .. } => "install",
             Commands::Apply { .. } => "apply",
-            Commands::Update { .. } => "update",
             Commands::Uninstall { .. } => "uninstall",
             Commands::Start { .. } => "start",
             Commands::Stop { .. } => "stop",
@@ -482,9 +667,11 @@ impl Commands {
             Commands::Logs { .. } => "logs",
             Commands::List { .. } => "list",
             Commands::Prune { .. } => "prune",
+            Commands::Build { .. } => "build",
             Commands::Add { .. } => "add",
+            Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",
-            Commands::Completions { .. } => "completions",
+            Commands::Upgrade { .. } => "upgrade",
         }
     }
 }
@@ -509,8 +696,205 @@ impl Given {
     }
 }
 
+/// What `rbm submodule` does: look, register, or take out.
 #[derive(Debug, Subcommand)]
-pub enum CompletionsCommand {
+pub enum SubmoduleCommand {
+    /// Show every registered directory, and what each registers in turn
+    Status {
+        /// Registered directories to show, by their path from this workspace
+        #[arg(value_name = "PATH", add = super::completions::submodule_completer())]
+        paths: Vec<String>,
+        /// Print the directories as one JSON document, nested as they are registered, for a tool to read
+        #[arg(long, display_order = OWN)]
+        json: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Register a directory below the workspace that has an rbm.toml of its own
+    Add {
+        /// Directories to register (default: pick from those below that are not registered)
+        #[arg(value_name = "PATH", add = super::completions::submodule_completer())]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+    /// Take directories out of the list again; nothing is uninstalled
+    Remove {
+        /// Registered directories to take out
+        #[arg(
+            value_name = "PATH",
+            required = true,
+            add = super::completions::submodule_completer()
+        )]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+}
+
+/// What `rbm set` writes. Each subcommand takes its own options, after its name.
+#[derive(Debug, Subcommand)]
+pub enum SetCommand {
+    /// Write ROS_DOMAIN_ID, RMW_IMPLEMENTATION and ROS_LOCALHOST_ONLY into the startup files of the shells
+    Ros2 {
+        /// ROS_DOMAIN_ID; given without a value, the default of 0 is confirmed first
+        #[arg(
+            long,
+            value_name = "N",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::domain_id_completer(),
+            display_order = OWN
+        )]
+        domain_id: Option<String>,
+        /// RMW_IMPLEMENTATION, as cyclonedds, fastrtps or an rmw_* name
+        #[arg(
+            long,
+            value_name = "NAME",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::rmw_completer(),
+            display_order = OWN + 1
+        )]
+        rmw: Option<String>,
+        /// ROS_LOCALHOST_ONLY, 0 or 1
+        #[arg(
+            long,
+            value_name = "0|1",
+            num_args = 0..=1,
+            default_missing_value = "?",
+            add = super::ros::commands::set::values::localhost_only_completer(),
+            display_order = OWN + 2
+        )]
+        localhost_only: Option<String>,
+        /// Write into /etc for every user instead of the files of this user
+        #[arg(long, display_order = SCOPE)]
+        global: bool,
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
+    /// Generate, install, or remove the dynamic shell completion
+    Completion {
+        #[command(subcommand)]
+        command: CompletionCommand,
+    },
+    /// Set defaults for `colcon build`: ~/.colcon/defaults.yaml, or the whole machine
+    Build {
+        #[command(flatten)]
+        settings: BuildSettings,
+        /// Write /etc/colcon/defaults.yaml, and point every shell of the machine at it
+        #[arg(long, display_order = SCOPE)]
+        global: bool,
+        #[command(flatten)]
+        plan: Plan,
+    },
+}
+
+/// On or off, as the flags of `rbm set build` take them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    /// Write the option into the defaults
+    On,
+    /// Take the option out of them
+    Off,
+}
+
+/// What `colcon build --executor` takes, and `off`, which takes the option
+/// out of the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Executor {
+    /// The default of colcon: every package that can be built at once
+    Parallel,
+    /// One package at a time
+    Sequential,
+    /// Take the option out of the defaults
+    #[value(hide = true)]
+    Off,
+}
+
+/// The options of `colcon build` that `rbm set build` writes as defaults. A
+/// flag given without a value is on; each of them takes `off` to be taken out
+/// of the file again.
+#[derive(Debug, Clone, Default, Args)]
+pub struct BuildSettings {
+    /// `--symlink-install` of colcon build: link the sources instead of copying them
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("symlink-install"),
+        display_order = OWN
+    )]
+    pub symlink_install: Option<Switch>,
+
+    /// `--merge-install` of colcon build: one install prefix for every package
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("merge-install"),
+        display_order = OWN + 1
+    )]
+    pub merge_install: Option<Switch>,
+
+    /// `--continue-on-error` of colcon build: go on with the other packages when one fails
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        add = super::ros::commands::set::build::values::switch_completer("continue-on-error"),
+        display_order = OWN + 2
+    )]
+    pub continue_on_error: Option<Switch>,
+
+    /// `--executor` of colcon build: parallel, the default of colcon, or sequential
+    #[arg(
+        long,
+        value_name = "EXECUTOR|OFF",
+        value_enum,
+        add = super::ros::commands::set::build::values::executor_completer(),
+        display_order = OWN + 3
+    )]
+    pub executor: Option<Executor>,
+
+    /// `--parallel-workers` of colcon build: the most packages at once, 0 for no limit
+    #[arg(
+        long,
+        value_name = "N|OFF",
+        add = super::ros::commands::set::build::values::parallel_workers_completer(),
+        display_order = OWN + 4
+    )]
+    pub parallel_workers: Option<String>,
+
+    /// `--cmake-args` of colcon build, in one line; it takes what follows, so it goes last
+    #[arg(
+        long,
+        value_name = "ARGS|OFF",
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::build::values::off_completer(),
+        display_order = OWN + 5
+    )]
+    pub cmake_args: Option<String>,
+
+    /// `--cmake-target` of colcon build: this target instead of the default one
+    #[arg(
+        long,
+        value_name = "TARGET|OFF",
+        add = super::ros::commands::set::build::values::off_completer(),
+        display_order = OWN + 6
+    )]
+    pub cmake_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CompletionCommand {
     /// Print the dynamic completion registration script for a shell
     Generate {
         /// Target shell
@@ -529,16 +913,21 @@ pub enum CompletionsCommand {
         )]
         shell: Vec<CompletionShell>,
         /// Install into system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        #[arg(long, conflicts_with = "user", display_order = SCOPE)]
         global: bool,
         /// Install into the current user's completion directories
-        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
+        #[arg(long, conflicts_with = "global", display_order = SCOPE + 1)]
         user: bool,
         /// Leave shell startup files alone, even where a shell needs a hook to load its completion
-        #[arg(long, display_order = OWN + 3)]
+        #[arg(long, display_order = SWITCHES)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
+        #[arg(
+            long,
+            value_name = "DIR",
+            add = super::completions::directory_completer(),
+            display_order = SCOPE + 2
+        )]
         root: Option<PathBuf>,
     },
     /// Remove previously installed shell completion files and startup-file hooks
@@ -553,16 +942,21 @@ pub enum CompletionsCommand {
         )]
         shell: Vec<CompletionShell>,
         /// Remove from system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        #[arg(long, conflicts_with = "user", display_order = SCOPE)]
         global: bool,
         /// Remove from the current user's completion directories
-        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
+        #[arg(long, conflicts_with = "global", display_order = SCOPE + 1)]
         user: bool,
         /// Leave shell startup files alone and only remove the completion files
-        #[arg(long, display_order = OWN + 3)]
+        #[arg(long, display_order = SWITCHES)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
-        #[arg(long, value_name = "DIR", display_order = OWN + 4)]
+        #[arg(
+            long,
+            value_name = "DIR",
+            add = super::completions::directory_completer(),
+            display_order = SCOPE + 2
+        )]
         root: Option<PathBuf>,
     },
 }
@@ -599,8 +993,102 @@ where
     T: Into<OsString> + Clone,
 {
     let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
-    let matches = command_with_color(clap_color_choice(&args)).try_get_matches_from(args)?;
+    let mut command = command_with_color(clap_color_choice(&args));
+    let matches = match command.try_get_matches_from_mut(args) {
+        Ok(matches) => matches,
+        Err(mut error) => {
+            misplaced(&mut error, &mut command);
+            return Err(error);
+        }
+    };
     Cli::from_arg_matches(&matches)
+}
+
+/// An option given before the name of the subcommand that takes it, as
+/// `rbm set --domain-id 42`: clap can only say it is unexpected, so a tip
+/// says which subcommand it is an option of.
+fn misplaced(error: &mut clap::Error, command: &mut Command) {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::UnknownArgument {
+        return;
+    }
+    let invalid = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(argument)) => argument.clone(),
+        _ => return,
+    };
+    // The usage, `rbm set [OPTIONS] <COMMAND>`, names the command that
+    // refused it; only a command of its own has subcommands to point at.
+    let path = match error.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage)) => usage
+            .to_string()
+            .split_whitespace()
+            .skip(1)
+            .filter(|word| !word.starts_with(['[', '<']))
+            .skip(1)
+            .map(str::to_string)
+            .collect::<Vec<String>>(),
+        _ => return,
+    };
+    if path.is_empty() {
+        return;
+    }
+    let Some(at) = path.iter().try_fold(&mut *command, |at, name| {
+        at.find_subcommand_mut(name.as_str())
+    }) else {
+        return;
+    };
+    let short = invalid
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'));
+    let takes = |argument: &clap::Arg| {
+        if let Some(short) = short {
+            argument.get_short() == short.chars().next()
+        } else {
+            argument.get_long()
+                == Some(
+                    invalid
+                        .trim_start_matches('-')
+                        .split('=')
+                        .next()
+                        .unwrap_or_default(),
+                )
+        }
+    };
+    let takers = at
+        .get_subcommands()
+        .filter(|sub| sub.get_arguments().any(takes))
+        .map(Command::get_name)
+        .collect::<Vec<&str>>();
+    if takers.is_empty() {
+        return;
+    }
+    let mut of = String::new();
+    for (index, taker) in takers.iter().enumerate() {
+        of.push_str(if index == 0 {
+            ""
+        } else if index + 1 == takers.len() {
+            " and "
+        } else {
+            ", "
+        });
+        of.push_str(&format!("`rbm {} {taker}`", path.join(" ")));
+    }
+    let tips = match error.remove(ContextKind::Suggested) {
+        Some(ContextValue::StyledStrs(mut tips)) => {
+            tips.push(
+                format!(
+                    "`{invalid}` is an option of {of}, and goes after the name of the subcommand"
+                )
+                .into(),
+            );
+            tips
+        }
+        _ => vec![
+            format!("`{invalid}` is an option of {of}, and goes after the name of the subcommand")
+                .into(),
+        ],
+    };
+    error.insert(ContextKind::Suggested, ContextValue::StyledStrs(tips));
 }
 
 pub fn command() -> Command {
@@ -608,7 +1096,8 @@ pub fn command() -> Command {
 }
 
 /// The sections of the main help page in Cargo's order: options before
-/// commands. Subcommands keep clap's default page.
+/// commands, and over them the name of rbm as a picture. Subcommands keep
+/// clap's default page.
 fn top_level_help(color: clap::ColorChoice) -> String {
     // clap's template language cannot style a title of its own, so the heading
     // is styled here; clap drops the escapes when color is off.
@@ -622,8 +1111,12 @@ fn top_level_help(color: clap::ColorChoice) -> String {
     } else {
         format!("{}", super::style::HEADER.render_reset())
     };
+    let logo = super::logo::over(ABOUT, color);
+    // A blank line over the picture and under its line. clap takes one empty
+    // line off the top of a page, as what a section left unused, so two make
+    // the one over the picture.
     format!(
-        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
+        "\n\n{logo}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{reset}\n{{options}}\n\n{heading}Commands:{reset}\n{{subcommands}}{{after-help}}"
     )
 }
 

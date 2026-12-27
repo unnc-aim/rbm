@@ -20,7 +20,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use uzers::os::unix::UserExt;
@@ -125,11 +125,6 @@ fn login_shell(recorded: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/bash"))
 }
 
-/// Whether the process runs as root and may write the system directories.
-pub fn is_root() -> bool {
-    uzers::get_effective_uid() == 0
-}
-
 /// Shell code that rbm keeps in a startup file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hook {
@@ -214,11 +209,15 @@ fn escape(text: &str) -> String {
 }
 
 /// The startup files a hook for `shell` has to be in to take effect.
-pub fn startup_files(shell: CompletionShell, home: &Path) -> Vec<PathBuf> {
+pub fn startup_files(
+    shell: CompletionShell,
+    home: &Path,
+    config_home: Option<&Path>,
+) -> Vec<PathBuf> {
     match shell {
         // Read by every zsh, before .zshrc and therefore before any compinit.
         CompletionShell::Zsh => vec![home.join(".zshenv")],
-        CompletionShell::Fish => vec![home.join(".config/fish/config.fish")],
+        CompletionShell::Fish => vec![fish_config_file(config_home, home)],
         // Desktop terminals open non-login shells, which read .bashrc; macOS
         // Terminal and console logins open login shells, which read the first
         // existing one of the other files.
@@ -237,13 +236,34 @@ pub fn startup_files(shell: CompletionShell, home: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Where fish looks for its `config.fish`: under `XDG_CONFIG_HOME` when that
+/// names a directory, and under the home directory otherwise. The directory of
+/// the completion files follows the same rule.
+pub fn fish_config_file(config_home: Option<&Path>, home: &Path) -> PathBuf {
+    config_home
+        .map(|directory| directory.join("fish/config.fish"))
+        .unwrap_or_else(|| home.join(".config/fish/config.fish"))
+}
+
 /// Every startup file a managed block for `shell` was ever written to. Removal
 /// goes through all of them: the login file bash uses may have appeared after
-/// the block was written, and the shell itself may have been removed since.
-pub fn every_startup_file(shell: CompletionShell, home: &Path) -> Vec<PathBuf> {
+/// the block was written, the shell itself may have been removed since, and
+/// `XDG_CONFIG_HOME` may have changed since fish's block was written.
+pub fn every_startup_file(
+    shell: CompletionShell,
+    home: &Path,
+    config_home: Option<&Path>,
+) -> Vec<PathBuf> {
     match shell {
         CompletionShell::Zsh => vec![home.join(".zshenv")],
-        CompletionShell::Fish => vec![home.join(".config/fish/config.fish")],
+        CompletionShell::Fish => {
+            let mut files = vec![fish_config_file(config_home, home)];
+            let default = home.join(".config/fish/config.fish");
+            if !files.contains(&default) {
+                files.push(default);
+            }
+            files
+        }
         CompletionShell::Bash => [".bashrc", ".bash_profile", ".bash_login", ".profile"]
             .into_iter()
             .map(|name| home.join(name))
@@ -398,6 +418,16 @@ pub fn write_text(path: &Path, content: &str, owner: Option<Owner>) -> io::Resul
         std::os::unix::fs::chown(path, Some(owner.uid), Some(owner.gid))?;
     }
     Ok(())
+}
+
+/// Whether `path` holds `content` already, and is `owner`'s where one is
+/// given: as [`write_text`] would leave it, so that there is nothing to write.
+pub fn holds(path: &Path, content: &str, owner: Option<Owner>) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    read(path).is_ok_and(|text| text == content)
+        && owner.is_none_or(|owner| metadata.uid() == owner.uid && metadata.gid() == owner.gid)
 }
 
 fn create_directories(directory: &Path, owner: Option<Owner>) -> io::Result<()> {

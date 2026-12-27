@@ -177,6 +177,7 @@ mod tests {
             false,
             false,
             None,
+            None,
             Box::new(human.clone()),
             Box::new(std::io::sink()),
         );

@@ -32,6 +32,15 @@ impl Distro {
         self.prefix.join("setup.bash")
     }
 
+    /// Whether the middleware of CycloneDDS is installed in this distribution:
+    /// its library, or what the package has under `share`.
+    pub fn has_cyclonedds(&self) -> bool {
+        ["librmw_cyclonedds_cpp.so", "librmw_cyclonedds_cpp.dylib"]
+            .iter()
+            .any(|library| self.prefix.join("lib").join(library).is_file())
+            || self.prefix.join("share/rmw_cyclonedds_cpp").is_dir()
+    }
+
     /// The distribution in `prefix`, when there is one: it has a setup script.
     pub fn in_prefix(name: &str, prefix: &Path) -> Option<Distro> {
         if !prefix.join("setup.bash").is_file() {
@@ -140,6 +149,17 @@ mod tests {
         );
         // A prefix without a setup script is no distribution.
         assert!(Distro::in_prefix("empty", TempDir::new().unwrap().path()).is_none());
+    }
+
+    #[test]
+    fn cyclonedds_is_found_by_its_library_or_its_package() {
+        let (root, plain) = distro("jazzy", &["bin/ros2"]);
+        assert!(!plain.has_cyclonedds());
+        std::fs::create_dir_all(root.path().join("jazzy/lib")).unwrap();
+        std::fs::write(root.path().join("jazzy/lib/librmw_cyclonedds_cpp.so"), "").unwrap();
+        assert!(plain.has_cyclonedds());
+        let (_root, humble) = distro("humble", &["share/rmw_cyclonedds_cpp/package.xml"]);
+        assert!(humble.has_cyclonedds());
     }
 
     #[test]

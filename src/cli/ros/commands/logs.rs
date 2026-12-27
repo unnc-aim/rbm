@@ -1,12 +1,16 @@
-//! `rbm logs`: what the services wrote to the journal.
+//! `rbm logs`: what the services wrote, to the journal under systemd and to
+//! a file of their own under launchd.
+
+use std::path::PathBuf;
 
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
-use crate::cli::ros::deploy::{self, systemd::Systemd};
+use crate::cli::ros::config::Flavour;
+use crate::cli::ros::deploy::{self, log_file};
 use crate::cli::shell::Shell;
 
 use super::lifecycle::named;
-use super::{locate, pass_on};
+use super::{locate, manager, pass_on, require_journal};
 
 pub(super) fn run(
     options: &Options,
@@ -16,18 +20,32 @@ pub(super) fn run(
     lines: usize,
 ) -> CliResult<()> {
     let family = locate(options, shell)?;
-    let units = if requested.is_empty() {
-        deploy::units(&family.tree)
-            .into_iter()
-            .map(|unit| unit.unit)
-            .collect()
+    let flavour = family.flavour()?;
+    let all = deploy::units(&family.tree);
+    let names = if requested.is_empty() {
+        all.iter().map(|unit| unit.unit.clone()).collect()
     } else {
         named(&family, requested)?
     };
-    if units.is_empty() {
+    let services: Vec<(String, PathBuf)> = all
+        .iter()
+        .filter(|unit| names.contains(&unit.unit))
+        .map(|unit| (unit.unit.clone(), log_file(unit)))
+        .collect();
+    if services.is_empty() {
         shell.result("No services found");
         return Ok(());
     }
-    let systemd = Systemd::new(shell, options.verbose, options.dry_run);
-    pass_on(systemd.journal(&units, lines, !recent)?)
+    // The journal is root's, or a group's; the files of launchd are read as
+    // they are.
+    if flavour == Flavour::Systemd {
+        require_journal(shell, "logs")?;
+    }
+    for (unit, file) in &services {
+        if flavour == Flavour::Launchd && !file.is_file() {
+            shell.note(format!("no log of {unit} yet"));
+        }
+    }
+    let manager = manager(shell, options, family.unit_dirs(), flavour);
+    pass_on(manager.logs(&services, lines, !recent)?)
 }

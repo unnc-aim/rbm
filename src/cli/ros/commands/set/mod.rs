@@ -1,34 +1,35 @@
-//! `rbm set`: writing the ROS DDS environment into the files a shell reads.
+//! The ROS 2 DDS environment written into the files a shell reads: by
+//! [`panel`], which asks for it with everything else a shell needs, and by
+//! `rbm set ros2`, which takes it as flags.
 //!
 //! Only the variables asked for are written. A flag given without a value, or
 //! no flag at all, takes its default after a confirmation, as the earlier tool
 //! did. An assignment that a file already has is changed where it is; the
-//! rest goes into one block of rbm's at the end of the file.
+//! rest goes into one block of rbm's at the end of the file, and a variable
+//! without a value is taken out of both. What a value may be, and what Tab
+//! offers for it, is in [`values`]. The shell completion is written for a user
+//! by `rbm set completion`, which lives in
+//! [`crate::cli::completions`]; the defaults of colcon by `rbm set build`,
+//! which is [`build`].
+
+// The completion engine attaches the completers to the flags of the command.
+pub(in crate::cli) mod build;
+pub(in crate::cli) mod panel;
+pub(in crate::cli) mod values;
 
 use std::path::PathBuf;
 
 use crate::cli::args::{CompletionShell, Given, Options};
-use crate::cli::completions::{Environment, current_account, is_root};
+use crate::cli::completions::{Account, Environment, current_account, fish_config_file};
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
+use values::{DEFAULTS, domain_id, localhost_only, resolve_rmw};
 
 /// The block rbm keeps in a startup file.
 const BEGIN: &str = "# >>> rbm ROS environment >>>";
 const END: &str = "# <<< rbm ROS environment <<<";
-
-/// The defaults of the three flags.
-const DEFAULTS: [(&str, &str); 3] = [
-    ("ROS_DOMAIN_ID", "0"),
-    ("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"),
-    ("ROS_LOCALHOST_ONLY", "1"),
-];
-
-/// Short names of the middleware ROS 2 ships with.
-const RMW: [(&str, &str); 2] = [
-    ("cyclonedds", "rmw_cyclonedds_cpp"),
-    ("fastrtps", "rmw_fastrtps_cpp"),
-];
 
 /// How a file spells an environment variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,25 @@ impl Syntax {
         }
     }
 
+    /// The value a line gives a variable, read as a shell reads the line:
+    /// `None` where the line assigns something else, or nothing.
+    fn value(self, line: &str, key: &str) -> Option<String> {
+        if self.variable(line) != Some(key) {
+            return None;
+        }
+        let line = line.trim_start();
+        Some(match self {
+            // Spaces around the `=` are allowed, as in writing.
+            Syntax::Shell | Syntax::Environment => unquoted(line.split_once('=')?.1),
+            // `set -gx KEY value`: the word after the key, quoted as fish
+            // reads it.
+            Syntax::Fish => shlex::split(line)?
+                .into_iter()
+                .skip_while(|word| word != key)
+                .nth(1)?,
+        })
+    }
+
     /// The variable a line assigns, when it assigns one.
     fn variable(self, line: &str) -> Option<&str> {
         let line = line.trim_start();
@@ -83,6 +103,41 @@ impl Syntax {
     }
 }
 
+/// The value in what follows the `=` of an assignment, as a shell reads it:
+/// in double quotes, with what a backslash escapes as it is, in single quotes,
+/// or a bare word up to the next space.
+fn unquoted(text: &str) -> String {
+    let text = text.trim_start();
+    let mut characters = text.chars();
+    match characters.next() {
+        Some('"') => {
+            let mut value = String::new();
+            let mut escaped = false;
+            for character in characters {
+                if escaped {
+                    value.push(character);
+                    escaped = false;
+                } else {
+                    match character {
+                        '\\' => escaped = true,
+                        '"' => break,
+                        character => value.push(character),
+                    }
+                }
+            }
+            value
+        }
+        Some('\'') => characters
+            .take_while(|character| *character != '\'')
+            .collect(),
+        _ => text
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
 /// Whether `text` looks like a variable name.
 fn is_variable_name(text: &str) -> bool {
     let mut characters = text.chars();
@@ -92,12 +147,15 @@ fn is_variable_name(text: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
-/// One setting changed or added in a file.
+/// One setting changed, added or taken out in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// Whether the line is new in that file.
     pub added: bool,
+    /// As it is written; of a setting taken out, as the file had it.
     pub line: String,
+    /// The setting was taken out of the file.
+    pub removed: bool,
 }
 
 /// `text` with every variable of `assignments` set, in the spelling of
@@ -105,10 +163,11 @@ pub struct Change {
 ///
 /// An assignment the file already has is changed where it is. What it lacks
 /// goes into the block of rbm's, which also gives up a variable the file
-/// assigns elsewhere now: one place per variable, as a shell would have it.
+/// assigns elsewhere now: one place per variable, as a shell would have it. A
+/// variable without a value is taken out, from wherever the file has it.
 pub fn updated(
     text: &str,
-    assignments: &[(String, String)],
+    assignments: &[(String, Option<String>)],
     syntax: Syntax,
 ) -> (String, Vec<Change>) {
     let (outside, block) = split_block(text);
@@ -119,12 +178,18 @@ pub fn updated(
     let mut seen: Vec<&str> = Vec::new();
     for line in outside.lines() {
         match syntax.variable(line).and_then(asked) {
-            Some((key, value)) => {
+            Some((_, None)) => changes.push(Change {
+                added: false,
+                line: line.trim_start().to_string(),
+                removed: true,
+            }),
+            Some((key, Some(value))) => {
                 let fresh = syntax.line(key, value);
                 if fresh != line {
                     changes.push(Change {
                         added: false,
                         line: fresh.clone(),
+                        removed: false,
                     });
                 }
                 seen.push(key);
@@ -137,14 +202,20 @@ pub fn updated(
     let mut kept: Vec<String> = Vec::new();
     for line in block.lines() {
         match syntax.variable(line).and_then(asked) {
+            Some((_, None)) => changes.push(Change {
+                added: true,
+                line: line.to_string(),
+                removed: true,
+            }),
             // Assigned elsewhere in the file now: the block lets it go.
             Some((key, _)) if seen.contains(&key.as_str()) => {}
-            Some((key, value)) => {
+            Some((key, Some(value))) => {
                 let fresh = syntax.line(key, value);
                 if fresh != line {
                     changes.push(Change {
                         added: true,
                         line: fresh.clone(),
+                        removed: false,
                     });
                 }
                 kept.push(fresh);
@@ -153,6 +224,9 @@ pub fn updated(
         }
     }
     for (key, value) in assignments {
+        let Some(value) = value else {
+            continue;
+        };
         let held = block
             .lines()
             .any(|line| syntax.variable(line) == Some(key.as_str()));
@@ -161,6 +235,7 @@ pub fn updated(
             changes.push(Change {
                 added: true,
                 line: fresh.clone(),
+                removed: false,
             });
             kept.push(fresh);
         }
@@ -208,46 +283,8 @@ fn split_block(text: &str) -> (String, String) {
     (outside, block)
 }
 
-/// The middleware identifier a name stands for.
-fn resolve_rmw(value: &str) -> CliResult<String> {
-    if let Some((_, identifier)) = RMW.iter().find(|(name, _)| *name == value) {
-        return Ok((*identifier).to_string());
-    }
-    if value.starts_with("rmw_") {
-        return Ok(value.to_string());
-    }
-    let names = RMW
-        .iter()
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(CliError::with_help(
-        format!("unknown RMW implementation '{value}'"),
-        format!("use one of: {names}, or an rmw_* identifier"),
-    ))
-}
-
-fn domain_id(value: &str) -> CliResult<String> {
-    // Above 232 the participants of a domain no longer fit in the ports.
-    match value.parse::<u16>() {
-        Ok(number @ 0..=232) => Ok(number.to_string()),
-        _ => Err(CliError::failure(format!(
-            "'{value}' is not a ROS domain id: a number from 0 to 232"
-        ))),
-    }
-}
-
-fn localhost_only(value: &str) -> CliResult<String> {
-    match value {
-        "0" | "1" => Ok(value.to_string()),
-        _ => Err(CliError::failure(format!(
-            "'{value}' is not ROS_LOCALHOST_ONLY: 0 or 1"
-        ))),
-    }
-}
-
 /// The files to write: those of the machine, or those of the user.
-fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
+pub(in crate::cli) fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
     if options.global {
         return Ok(vec![
             (PathBuf::from("/etc/profile"), Syntax::Shell),
@@ -271,7 +308,8 @@ fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
         (CompletionShell::Zsh, home.join(".zshrc"), Syntax::Shell),
         (
             CompletionShell::Fish,
-            home.join(".config/fish/config.fish"),
+            // Where fish looks for it, as the completion install does.
+            fish_config_file(account.config_home.as_deref(), home),
             Syntax::Fish,
         ),
     ] {
@@ -282,10 +320,47 @@ fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax)>> {
     Ok(files)
 }
 
+/// What the files say a variable is set to: the value where they agree, or
+/// where only some of them have it; `None` where none does. Where they
+/// disagree, the value of the first comes with the others after it, each by
+/// its file, so that no one of them passes for what every file has.
+pub(in crate::cli) fn current(variable: &str, files: &[(PathBuf, Syntax)]) -> Option<String> {
+    let found: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, syntax)| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            // A file that assigns it twice ends with the last one, as a shell does.
+            text.lines()
+                .filter_map(|line| syntax.value(line, variable))
+                .next_back()
+                .map(|value| (named(path), value))
+        })
+        .collect();
+    let (_, value) = found.first()?;
+    let elsewhere: Vec<String> = found[1..]
+        .iter()
+        .filter(|(_, other)| other != value)
+        .map(|(file, other)| format!("{other} in {file}"))
+        .collect();
+    Some(if elsewhere.is_empty() {
+        value.clone()
+    } else {
+        format!("{value} ({})", elsewhere.join(", "))
+    })
+}
+
+/// A file by its name, as the one next to the others of its directory.
+fn named(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliResult<()> {
     let [domain, rmw, localhost_only_given] = given;
     let nothing = domain.is_none() && rmw.is_none() && localhost_only_given.is_none();
-    let mut assignments: Vec<(String, String)> = Vec::new();
+    let mut assignments: Vec<(String, Option<String>)> = Vec::new();
     let mut confirmed: Vec<(String, String)> = Vec::new();
     if nothing {
         confirmed = DEFAULTS
@@ -308,12 +383,17 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
                 .map_or("", |(_, value)| *value)
                 .to_string();
             match flag {
-                Some(Given::Value(value)) => assignments.push((key.to_string(), check(value)?)),
+                Some(Given::Value(value)) => {
+                    assignments.push((key.to_string(), Some(check(value)?)));
+                }
                 Some(Given::Bare) => confirmed.push((key.to_string(), default)),
                 None => {}
             }
         }
     }
+    // Before the first question: the answer would be asked for again as root,
+    // whether for /etc or for a startup file that only root may write.
+    check(options, shell)?;
     if !confirmed.is_empty() {
         let header = if nothing {
             "No flag was given. Their defaults will be written:"
@@ -324,70 +404,124 @@ pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliR
         for (key, value) in &confirmed {
             shell.note(format!("  {key}={value}"));
         }
-        if !Prompts::new(shell, options.force, options.dry_run).yes_no("Proceed?", true) {
+        if !Prompts::new(shell, options.force, options.dry_run).yes_no("Proceed?", true)? {
             shell.note("nothing was changed");
             return Ok(());
         }
     }
-    assignments.extend(confirmed);
-
-    if options.global && !options.dry_run && !is_root() {
-        return Err(CliError::with_help(
-            "`rbm set --global` writes into /etc, which needs root",
-            "rerun it with sudo".to_string(),
-        ));
+    assignments.extend(confirmed.into_iter().map(|(key, value)| (key, Some(value))));
+    if write(&assignments, options, shell)? {
+        if !options.dry_run {
+            shell.note("open a new terminal for the change to take effect");
+        }
+    } else {
+        shell.note("every file already has these values");
     }
+    Ok(())
+}
+
+/// Root where it is needed, and a file only root may write: asked for before
+/// the first question, as the answer would be asked for again as root.
+pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
+    if options.global && !options.dry_run {
+        root::require(
+            shell,
+            CliError::with_help(
+                "`rbm set ros2 --global` writes into /etc, which needs root",
+                "rerun it with sudo",
+            ),
+        )?;
+    }
+    for (path, _) in files(options)? {
+        super::require_writable(options, shell, &path)?;
+    }
+    Ok(())
+}
+
+/// The variables written into the startup files: each where its file has it
+/// already, else in the block of rbm's; one without a value is taken out.
+/// Whether anything was changed, or would be.
+pub(in crate::cli) fn write(
+    assignments: &[(String, Option<String>)],
+    options: &Options,
+    shell: &Shell,
+) -> CliResult<bool> {
+    check(options, shell)?;
+    let files = files(options)?;
     let account = current_account().ok();
-    let mut changed = 0;
-    for (path, syntax) in files(options)? {
+    let mut changed = false;
+    for (path, syntax) in files {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let (fresh, changes) = updated(&text, &assignments, syntax);
+        let (fresh, changes) = updated(&text, assignments, syntax);
         if changes.is_empty() {
             shell.verbose_status("Unchanged", format!("{} already has them", path.display()));
             continue;
         }
-        if options.dry_run {
-            shell.status("Planned", path.display());
-            for change in &changes {
-                let verb = if change.added { "add" } else { "set" };
-                shell.human(format!("      {verb}: {}", change.line));
-            }
-            changed += 1;
-            continue;
+        let changes = changes.iter().map(|change| {
+            (
+                if change.removed {
+                    "unset"
+                } else if change.added {
+                    "add"
+                } else {
+                    "set"
+                },
+                change.line.clone(),
+            )
+        });
+        changed |= rewrite(shell, options, account.as_ref(), &path, &fresh, changes)?;
+    }
+    Ok(changed)
+}
+
+/// A file with lines changed in it, when there are any: said to be planned
+/// with each change, or written, as root for the user who asked. Whether it
+/// was changed, or would be.
+fn rewrite(
+    shell: &Shell,
+    options: &Options,
+    account: Option<&Account>,
+    path: &std::path::Path,
+    fresh: &str,
+    changes: impl IntoIterator<Item = (&'static str, String)>,
+) -> CliResult<bool> {
+    let changes = changes.into_iter().collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    if options.dry_run {
+        shell.status("Planned", path.display());
+        for (verb, line) in &changes {
+            shell.human(format!("      {verb}: {line}"));
         }
-        if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                anyhow::Error::new(error).context(format!("could not create {}", parent.display()))
-            })?;
-        }
-        std::fs::write(&path, &fresh).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                CliError::with_help(
-                    format!("cannot write {}", path.display()),
-                    "it needs root; rerun the command with sudo".to_string(),
-                )
-            } else {
-                anyhow::Error::new(error)
-                    .context(format!("could not write {}", path.display()))
-                    .into()
-            }
+        return Ok(true);
+    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            anyhow::Error::new(error).context(format!("could not create {}", parent.display()))
         })?;
-        if let Some(owner) = account.as_ref().and_then(|account| account.owner.as_ref())
-            && is_root()
-            && !options.global
-        {
-            // Written by root for the user who asked: the file is theirs.
-            let _ = std::os::unix::fs::chown(&path, Some(owner.uid), Some(owner.gid));
+    }
+    std::fs::write(path, fresh).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            CliError::with_help(
+                format!("cannot write {}", path.display()),
+                "it needs root; rerun the command with sudo".to_string(),
+            )
+        } else {
+            anyhow::Error::new(error)
+                .context(format!("could not write {}", path.display()))
+                .into()
         }
-        shell.status("Updated", path.display());
-        changed += 1;
+    })?;
+    if let Some(owner) = account.and_then(|account| account.owner.as_ref())
+        && is_root()
+        && !options.global
+    {
+        // Written by root for the user who asked: the file is theirs.
+        let _ = std::os::unix::fs::chown(path, Some(owner.uid), Some(owner.gid));
     }
-    if changed == 0 {
-        shell.note("every file already has these values");
-    } else if !options.dry_run {
-        shell.note("open a new terminal for the change to take effect");
-    }
-    Ok(())
+    shell.status("Updated", path.display());
+    Ok(true)
 }
 
 #[cfg(test)]

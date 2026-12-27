@@ -31,10 +31,11 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
+      # develop is not there before the first push to main: the step below makes it.
       - name: Fetch branches
         run: |
           git fetch origin main
-          git fetch origin develop
+          git fetch origin develop || true
 
       - name: Check if develop branch exists
         id: check-develop

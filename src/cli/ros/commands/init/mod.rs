@@ -1,26 +1,32 @@
-//! Creating `rbm.toml` for a workspace: from what the machine has, or from
-//! the `ros2_services.yaml` of `ros2-systemd-manager` when there is one, which
-//! [`legacy`] reads.
+//! Creating `rbm.toml` for a workspace from what the machine has.
 //!
 //! Inside a workspace already, the new file joins it: the question is asked
 //! once, and the directory is registered in the `submodules` of the file above.
 
-mod legacy;
-
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::Options;
-use crate::cli::completions::{current_account, is_root};
+use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::root::{self, is_root};
 use crate::cli::ros::config::edit;
-use crate::cli::ros::config::{FILE_NAME, SYSTEM_FILE, Workspace};
+use crate::cli::ros::config::{FILE_NAME, Flavour, SYSTEM_FILE, Workspace};
 use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
 
-use legacy::LEGACY_FILE;
+pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
+    if create(options, minimal, shell)? {
+        shell.note("add services with `rbm add`, then start them with `rbm apply`");
+    }
+    Ok(())
+}
 
-pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
+/// Write the file, and register the new workspace in the one above when
+/// agreed: whether anything was written. With `minimal` the file is the short
+/// one. `rbm submodule add` writes a file for a directory without one the same
+/// way.
+pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResult<bool> {
     let prompts = Prompts::new(shell, options.force, options.dry_run);
     let identity = Identity::current()?;
     let target = target(options, &identity)?;
@@ -31,30 +37,30 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
             "edit it, or rerun with `--force` to write it again".to_string(),
         ));
     }
+    // Before the first question: the answer would be asked for again as root.
+    if options.global && !options.dry_run {
+        root::require(
+            shell,
+            CliError::with_help(
+                format!("`rbm init --global` writes {SYSTEM_FILE}, which needs root"),
+                "rerun it with sudo",
+            ),
+        )?;
+    }
+    // The same goes for a directory, or a file, that only root may write.
+    super::require_writable(options, shell, &target)?;
 
-    // From the file of the earlier tool, when that is what is wanted.
-    let content = match legacy::read(&target.with_file_name(LEGACY_FILE))? {
-        Some(legacy)
-            if prompts.yes_no(
-                &format!(
-                    "{LEGACY_FILE} is here, from ros2-systemd-manager; turn it into {FILE_NAME}?"
-                ),
-                true,
-            ) =>
-        {
-            legacy::to_toml(&legacy, &directory)
-        }
-        _ => template(
-            &identity,
-            Distro::pick(
-                &Distro::installed(Path::new(ROS_ROOT)),
-                None,
-                Distro::from_environment(Path::new(ROS_ROOT)),
-            )
-            .as_ref(),
-            std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
-        ),
-    };
+    let content = template(
+        Distro::pick(
+            &Distro::installed(Path::new(ROS_ROOT)),
+            None,
+            Distro::from_environment(Path::new(ROS_ROOT)),
+        )
+        .as_ref(),
+        std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
+        minimal,
+        Flavour::machine(),
+    );
     if let Err(error) = Workspace::parse(&directory, &target, &content) {
         // rbm wrote the file itself.
         return Err(CliError::failure(format!(
@@ -72,7 +78,7 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
             "This directory is inside the workspace of {}; register it there?",
             above.display()
         );
-        if prompts.yes_no(&question, true) {
+        if prompts.yes_no(&question, true)? {
             registered = Some((above, relative));
         }
     }
@@ -85,13 +91,7 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
                 format!("register this directory in {}", above.display()),
             );
         }
-        return Ok(());
-    }
-    if options.global && !is_root() {
-        return Err(CliError::with_help(
-            format!("`rbm init --global` writes {SYSTEM_FILE}, which needs root"),
-            "rerun it with sudo".to_string(),
-        ));
+        return Ok(false);
     }
     if let Some(parent) = target.parent().filter(|parent| !parent.exists()) {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -118,8 +118,7 @@ pub fn run(options: &Options, shell: &Shell) -> CliResult<()> {
             );
         }
     }
-    shell.note("add services with `rbm add`, then start them with `sudo rbm apply`");
-    Ok(())
+    Ok(true)
 }
 
 /// The file to write: the one selected, or `rbm.toml` in the current directory.
@@ -158,11 +157,10 @@ fn enclosing(directory: &Path) -> CliResult<Option<(PathBuf, String)>> {
     Ok(Some((above.path, relative)))
 }
 
-/// Who the services of a new file run as: whoever runs rbm, and the user who
-/// asked for root when root runs it.
+/// The home of whoever runs rbm. A new file names neither an account nor a
+/// shell: the services run as whoever deploys them, and an account or a shell
+/// read off one machine would be wrong on the next.
 struct Identity {
-    user: String,
-    group: String,
     home: PathBuf,
     /// The user who asked for root, when root is running.
     owner: Option<(u32, u32)>,
@@ -171,118 +169,261 @@ struct Identity {
 impl Identity {
     fn current() -> CliResult<Self> {
         let account = current_account()?;
-        let owner = account.owner.map(|owner| (owner.uid, owner.gid));
-        let (uid, gid) = owner.unwrap_or((uzers::get_effective_uid(), uzers::get_effective_gid()));
-        let user = uzers::get_user_by_uid(uid)
-            .map(|user| user.name().to_string_lossy().into_owned())
-            .unwrap_or_else(|| uid.to_string());
-        let group = uzers::get_group_by_gid(gid)
-            .map(|group| group.name().to_string_lossy().into_owned())
-            .unwrap_or_else(|| gid.to_string());
         Ok(Identity {
-            user,
-            group,
             home: account.home,
-            owner,
+            owner: account.owner.map(|owner| (owner.uid, owner.gid)),
         })
     }
 }
 
-/// A new file: how the services will run, and nothing running yet.
-fn template(identity: &Identity, distro: Option<&Distro>, domain: Option<&str>) -> String {
-    // catkin builds a ROS 1 workspace into `devel`, colcon a ROS 2 one into
-    // `install`; and nothing in ROS 1 runs before a master does.
-    let ros1 = distro.is_some_and(|distro| distro.generation == Generation::Ros1);
-    let setup = match distro {
-        Some(distro) => format!(
-            "setup = [{}, {}]",
-            string(&distro.setup_script().to_string_lossy()),
-            string(if ros1 {
-                "devel/setup.bash"
+mod launchd;
+mod systemd;
+
+/// A new file for the workspace, naming no account and no shell. With
+/// `minimal`, what there is to edit and nothing more: the commands, one
+/// commented service with every key, and the sections. Otherwise laid out like
+/// the one `ros2-systemd-manager` scaffolds: notes on what a service can say,
+/// the commands, the sections filled in from the machine, and a commented
+/// example of each kind of service. Nothing runs until a service is added.
+/// The file is for the manager of the machine, systemd or launchd.
+fn template(
+    distro: Option<&Distro>,
+    domain: Option<&str>,
+    minimal: bool,
+    flavour: Flavour,
+) -> String {
+    let machine = Machine::of(distro, domain, flavour);
+    match (flavour, minimal) {
+        (Flavour::Systemd, false) => systemd::with_notes(&machine),
+        (Flavour::Systemd, true) => systemd::without_notes(&machine),
+        (Flavour::Launchd, false) => launchd::with_notes(&machine),
+        (Flavour::Launchd, true) => launchd::without_notes(&machine),
+    }
+}
+
+/// What a new file takes from the machine it is written on.
+struct Machine {
+    /// catkin builds a ROS 1 workspace into `devel`, colcon a ROS 2 one into
+    /// `install`; and nothing in ROS 1 runs before a master does.
+    ros1: bool,
+    /// The setup script of the ROS installation, Jazzy as the example on a
+    /// machine without one.
+    ros_setup: String,
+    /// The `source_scripts` of `[default]` as a line, commented out without
+    /// an installation to source.
+    source_scripts: String,
+    /// The variables of `[default]` as lines, one a variable: the domain of
+    /// the shell when there is one, and others that robots often set,
+    /// commented. An inline table stays on one line, which an editor that
+    /// knows TOML 1.0 only insists on; `environment.KEY = value` spreads them.
+    variables: String,
+    /// A commented `roscore` for ROS 1, and nothing for ROS 2.
+    master: &'static str,
+}
+
+impl Machine {
+    fn of(distro: Option<&Distro>, domain: Option<&str>, flavour: Flavour) -> Self {
+        let ros1 = distro.is_some_and(|distro| distro.generation == Generation::Ros1);
+        // Jazzy is the example on a machine without a distribution.
+        let ros_setup = distro
+            .map_or_else(
+                || Path::new("/opt/ros/jazzy/setup.bash").to_path_buf(),
+                Distro::setup_script,
+            )
+            .to_string_lossy()
+            .into_owned();
+        let workspace_setup = if ros1 {
+            "devel/setup.bash"
+        } else {
+            "install/setup.bash"
+        };
+        let source_scripts = format!(
+            "{} = [{}, {}]",
+            if distro.is_some() {
+                "source_scripts"
             } else {
-                "install/setup.bash"
-            })
-        ),
-        None => "# setup = [\"/opt/ros/jazzy/setup.bash\", \"install/setup.bash\"]".to_string(),
-    };
-    // A domain is what ROS 2 networks are told apart by; ROS 1 is told
-    // where to find a machine.
-    let (example, domain) = match (domain, ros1) {
-        (_, true) => (
-            " For example ROS_IP = 192.168.1.10, for other machines to find this one.".to_string(),
-            String::new(),
-        ),
-        (Some(domain), false) => (String::new(), format!("ROS_DOMAIN_ID = {domain}\n")),
-        (None, false) => (
-            " For example ROS_DOMAIN_ID = 0, to tell networks apart.".to_string(),
-            String::new(),
-        ),
-    };
-    let master = if ros1 {
-        "# ROS 1 needs a master before anything else runs.\n\
-         # [[service]]\n# name = \"roscore\"\n# command = \"roscore\"\n#\n"
+                "# source_scripts"
+            },
+            string(&ros_setup),
+            string(workspace_setup)
+        );
+        // A domain is what ROS 2 networks are told apart by; ROS 1 is told
+        // where to find a machine. systemd has a journal, launchd a log file
+        // per service.
+        let unbuffered = (
+            "environment.PYTHONUNBUFFERED = \"1\"",
+            if flavour == Flavour::Launchd {
+                "a Python node prints to its log at once"
+            } else {
+                "a Python node prints to the journal at once"
+            },
+        );
+        let variables = if ros1 {
+            table(
+                &[],
+                &[
+                    (
+                        "environment.ROS_IP = \"192.168.1.10\"",
+                        "for other machines to find this one",
+                    ),
+                    (
+                        "environment.ROS_MASTER_URI = \"http://192.168.1.10:11311\"",
+                        "where roscore runs, when on another machine",
+                    ),
+                    unbuffered,
+                ],
+            )
+        } else {
+            match domain {
+                Some(domain) => table(
+                    &[(
+                        &format!("environment.ROS_DOMAIN_ID = {domain}"),
+                        "tells networks apart",
+                    )],
+                    &[
+                        (
+                            "environment.ROS_LOCALHOST_ONLY = \"1\"",
+                            "no other machine on the network",
+                        ),
+                        (
+                            "environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"",
+                            "needs the package of that implementation installed",
+                        ),
+                        unbuffered,
+                    ],
+                ),
+                None => table(
+                    &[],
+                    &[
+                        ("environment.ROS_DOMAIN_ID = 0", "tells networks apart"),
+                        (
+                            "environment.ROS_LOCALHOST_ONLY = \"1\"",
+                            "no other machine on the network",
+                        ),
+                        (
+                            "environment.RMW_IMPLEMENTATION = \"rmw_cyclonedds_cpp\"",
+                            "needs the package of that implementation installed",
+                        ),
+                        unbuffered,
+                    ],
+                ),
+            }
+        };
+        Machine {
+            ros1,
+            ros_setup,
+            source_scripts,
+            variables,
+            master: if ros1 {
+                "# ROS 1 needs a master before anything else runs.\n\
+                 # [[services]]\n\
+                 # name = \"roscore\"\n\
+                 # command = \"roscore\"\n\
+                 #\n"
+            } else {
+                ""
+            },
+        }
+    }
+}
+
+/// Lines of a table, a comment at the end of each, the comments in one
+/// column: `real` as it is written, `commented` with a `# ` in front, to take
+/// in by removing it.
+fn table(real: &[(&str, &str)], commented: &[(&str, &str)]) -> String {
+    // The width of the longest line, with a space to spare before a comment.
+    let longest = real
+        .iter()
+        .chain(commented)
+        .map(|(line, _)| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    real.iter()
+        .map(|(line, comment)| format!("{line:width$} # {comment}\n", width = longest + 2))
+        // The `# ` in front of a commented line is part of its width.
+        .chain(
+            commented
+                .iter()
+                .map(|(line, comment)| format!("# {line:longest$} # {comment}\n")),
+        )
+        .collect()
+}
+
+/// The commands of the file, each on the nearest rbm.toml by default; what
+/// `install` and `apply` write is the manager's to say. `rbm set ros2` is ROS 2's.
+fn commands(ros1: bool, files: &str) -> String {
+    let rest = if ros1 {
+        "and start, stop, restart, enable, disable, logs, list and prune."
     } else {
-        ""
-    };
-    let (launch, requires) = if ros1 {
-        ("roslaunch robot_bringup robot.launch", "roscore")
-    } else {
-        ("ros2 launch robot_bringup robot.launch.py", "power")
+        "and start, stop, restart, enable, disable, logs, list, prune and set."
     };
     format!(
-        r#"# Services of this workspace as systemd units. The file covers everything
-# below this directory, and `rbm` works on the nearest one.
-#
-#   rbm add          add services by looking into the packages of the workspace
-#   sudo rbm apply   write the unit files, start the services, start them on boot
-#   rbm status       see what the services are doing
-#
-# A service is a [[service]] table at the end of this file, and becomes
-# <name>.service. Everything but name and command is optional:
-#
-{master}# [[service]]
-# name = "bringup"
-# command = "{launch}"
-# description = "What it does, as systemd shows it"
-# # Units that must be up first; services of this file.
-# requires = ["{requires}"]
-# # Lines for the [Service] section, as systemd takes them.
-# options = ["CPUAffinity=2 3"]
-# # How systemd restarts this one, in place of [runtime].
-# restart = "always"
-# restart_sec = 10
-# # Where it runs, and where relative `setup` paths start; this directory.
-# dir = "."
-# # Started only when named, and not on boot.
-# start = "manual"
-# # Stopped, disabled or removed only when named.
-# stop = "manual"
-# # Start on boot, which is the default.
-# enable = true
-#
-# Directories below this one that have an rbm.toml of their own, at any depth:
-# the commands run here cover them too.
-# submodules = ["perception", "src/driver_ws"]
+        r#"# Supported commands, each on the nearest rbm.toml by default:
+#   rbm add             ask which packages to run, and write the services
+#   rbm install         write the {files}; nothing is started
+#   rbm apply           write the {files}, start the services, enable them on boot,
+#                       restart those whose file changed, and take down what the
+#                       file no longer has
+#   rbm uninstall       stop, disable and remove the services
+#   rbm status          see what the services are doing
+# {rest}
+#   --all               include the services with start or stop set to manual
+#   --dry-run           list what would be done without changing anything
+#   --force             take yes for every question
+# The commands that need root ask for the password themselves in a terminal;
+# `--dry-run` needs no root, and in a script `sudo` goes in front.
+"#
+    )
+}
 
-# How the services run, unless one of them says otherwise. A service sets
-# user, group, home, setup, restart or restart_sec of its own.
-[runtime]
-user = {user}
-group = {group}
-home = {home}
-shell = "/bin/bash"
-restart = "on-failure"
+/// The `[default]` of the full file: what every service takes.
+fn every_service(machine: &Machine) -> String {
+    format!(
+        "# What every service takes, unless one of them says otherwise: the variables,
+# the restart policy and the source scripts. Without `user`, the
+# services run as whoever deploys this file, with that user's group and home;
+# without `shell`, with the login shell of that user when that is Bash, Zsh,
+# a POSIX shell or Fish, and with `/bin/bash` when it is not.
+[default]
+# Variables for every service, a string, an integer or a boolean each; a service
+# adds its own with `environment`, on top of these or in place of their values.
+# An inline table stays on one line; `environment.KEY = value` writes them one
+# a line, and reads the same. Some that robots often set are commented here,
+# ready to take in by removing the `# `.
+{variables}restart = \"on-failure\"
 restart_sec = 3
-# Scripts a shell sources before it runs a command; relative to this directory.
-{setup}
+# Scripts a shell sources before it runs a command, in order; a relative path
+# starts at this directory.
+{source_scripts}
+",
+        variables = machine.variables,
+        source_scripts = machine.source_scripts,
+    )
+}
 
-# Environment variables for every service. A service adds its own with
-# environment = {{ KEY = "value" }}.{example}
-[environment]
-{domain}"#,
-        user = string(&identity.user),
-        group = string(&identity.group),
-        home = string(&identity.home.to_string_lossy()),
+/// The `[default]` of the short file.
+fn how_they_run(machine: &Machine) -> String {
+    format!(
+        "# How the services run, unless one of them says otherwise: without `user` and
+# `shell`, the services run as whoever deploys this file, in that user's group
+# and home, with that login shell when it is Bash, Zsh, a POSIX shell or Fish
+# and with `/bin/bash` when it is not. A service sets user, group, home,
+# source_scripts, restart, restart_sec or environment of its own.
+[default]
+# Variables for every service, a string, an integer or a boolean each; a service
+# adds its own with `environment`, on top of these or in place of their values.
+# An inline table stays on one line; `environment.KEY = value` writes them one
+# a line, and reads the same. Some that robots often set are commented here,
+# ready to take in by removing the `# `.
+{variables}restart = \"on-failure\"
+restart_sec = 3
+# Scripts a shell sources before it runs a command; a relative path
+# starts at this directory.
+{source_scripts}
+",
+        variables = machine.variables,
+        source_scripts = machine.source_scripts,
     )
 }
 
@@ -301,15 +442,6 @@ fn string(text: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-/// A list of strings as TOML writes it.
-fn list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|item| string(item))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]

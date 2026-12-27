@@ -147,6 +147,15 @@ fn staged_system_install_and_uninstall_round_trip() {
         human.text()
     );
 
+    // Again: the file is as this install writes it, and nothing is written.
+    human.clear();
+    install(&target, CompletionShell::Bash, false, &shell).unwrap();
+    assert!(
+        human.text().contains("Unchanged bash completion"),
+        "{}",
+        human.text()
+    );
+
     uninstall(&target, CompletionShell::Bash, &shell).unwrap();
     assert!(!expected.exists());
 }
@@ -187,6 +196,36 @@ fn staged_user_install_never_touches_startup_files() {
             .join("home/ros/.local/share/zsh/site-functions/_rbm")
             .exists()
     );
+}
+
+#[test]
+fn the_hook_of_fish_follows_xdg_config_home() {
+    let home = TempDir::new().unwrap();
+    let mut own = account(home.path().to_path_buf());
+    own.config_home = Some(home.path().join("xdg"));
+    let target = InstallTarget::new(InstallScope::User, None, own, Environment::default());
+    let (shell, _) = text_shell();
+    let selected = vec![CompletionShell::Fish];
+
+    install_hooks(&target, &selected, &shell).unwrap();
+    let file = home.path().join("xdg/fish/config.fish");
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .contains(startup::BLOCK_BEGIN),
+    );
+    assert!(
+        !home.path().join(".config/fish/config.fish").exists(),
+        "fish reads nothing under ~/.config while XDG_CONFIG_HOME is set"
+    );
+    // The completion file is under the same directory.
+    assert_eq!(
+        home.path().join("xdg/fish/completions/rbm.fish"),
+        target.completion_path(CompletionShell::Fish)
+    );
+
+    uninstall_hooks(&target, &selected, &shell).unwrap();
+    assert!(!file.exists());
 }
 
 #[test]
