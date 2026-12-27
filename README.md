@@ -98,10 +98,10 @@ On macOS the script runs with the bash 3.2 that ships with the system, and it in
 
 ### Distribution packages
 
-Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64` and `aarch64`. They install `rbm` to `/usr/bin` with the completion files at the conventional paths of that distribution.
+Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64` and `aarch64`. They install `rbm` to `/usr/bin` with the completion files at the conventional paths of that distribution, and each is named as the tarball of its platform is: `rbm-v<version>-linux-x64.deb`.
 
 ```bash
-sudo apt install ./rbm_0.1.0-1_amd64.deb
+sudo apt install ./rbm-v0.1.0-linux-x64.deb
 ```
 
 ### Upgrade

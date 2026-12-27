@@ -290,14 +290,14 @@ jobs:
             "rbm-v${version}-linux-arm64.tar.gz"
             "rbm-v${version}-macos-arm64.tar.gz"
             "rbm-v${version}-macos-x64.tar.gz"
-            "rbm_${version}-1_amd64.deb"
-            "rbm_${version}-1_arm64.deb"
-            "rbm-${version}-1.x86_64.rpm"
-            "rbm-${version}-1.aarch64.rpm"
-            "rbm_${version}-r1_x86_64.apk"
-            "rbm_${version}-r1_aarch64.apk"
-            "rbm-${version}-1-x86_64.pkg.tar.zst"
-            "rbm-${version}-1-aarch64.pkg.tar.zst"
+            "rbm-v${version}-linux-x64.deb"
+            "rbm-v${version}-linux-arm64.deb"
+            "rbm-v${version}-linux-x64.rpm"
+            "rbm-v${version}-linux-arm64.rpm"
+            "rbm-v${version}-linux-x64.apk"
+            "rbm-v${version}-linux-arm64.apk"
+            "rbm-v${version}-linux-x64.pkg.tar.zst"
+            "rbm-v${version}-linux-arm64.pkg.tar.zst"
           )
           for asset in "${expected[@]}"; do
             if [[ ! -f "dist/upload/$asset" ]]; then
@@ -351,6 +351,17 @@ jobs:
 
           gh release upload "$RELEASE_TAG" dist/upload/* --clobber
 
+          # A rerun after the names changed leaves what the failed run put behind.
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
+          )
+          for asset in "${uploaded[@]}"; do
+            if ! printf '%s\n' "${expected[@]}" | grep -Fqx -- "$asset"; then
+              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+            fi
+          done
+
+          # Every asset as named: GitHub renames a name it keeps characters out of.
           mapfile -t uploaded < <(
             gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
           )
