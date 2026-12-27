@@ -11,8 +11,11 @@
 //! terminal is asked straight into how to run it, with what arguments, and
 //! under what name; under every question that has a default stands the choice
 //! of every default instead, for that package alone or for it and all that
-//! follow. The result is appended to the file, around whatever comments and
-//! services are already there.
+//! follow. The last question names the file the services go to by its path,
+//! and where other configs are that this user may write, the files above it,
+//! the one in the home directory and the one of the whole machine, it chooses
+//! between them. The result is appended to the file, around whatever comments
+//! and services are already there.
 //!
 //! A tool with an interface of its own, such as an editor, has the wizard's
 //! answers said for it. `--list` prints what would be offered as JSON. What
@@ -27,10 +30,11 @@ use serde::Serialize;
 
 use crate::cli::args::{Choices, Options};
 use crate::cli::completions::engine::matching::closest;
+use crate::cli::completions::{Account, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::colcon::sources::package_name;
 use crate::cli::ros::config::edit::{self, Entry};
-use crate::cli::ros::config::{Flavour, Workspace, is_unit_name};
+use crate::cli::ros::config::{FILE_NAME, Flavour, SYSTEM_FILE, Workspace, is_unit_name};
 use crate::cli::ros::inspect::distro::Generation;
 use crate::cli::ros::inspect::introspect::{self, Argument, Package};
 use crate::cli::ros::terminal::prompt::{self, Prompts};
@@ -297,34 +301,7 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
                     ));
                 }
             } else {
-                match taken {
-                    Some(replace) => replace,
-                    None => {
-                        let answer = prompt::or_cancel(prompt::select(
-                            shell,
-                            &format!("'{name}' is in the file already. What now?"),
-                            &[
-                                "Overwrite it",
-                                "Overwrite, and the ones that follow",
-                                "Skip it",
-                                "Skip it, and the ones that follow",
-                            ],
-                            0,
-                        ))?;
-                        match answer {
-                            0 => true,
-                            1 => {
-                                taken = Some(true);
-                                true
-                            }
-                            2 => false,
-                            _ => {
-                                taken = Some(false);
-                                false
-                            }
-                        }
-                    }
-                }
+                overwrite(shell, &name, &mut taken)?
             };
             if exists && !replace {
                 shell.note(format!("skipping {name}, which is in the file already"));
@@ -364,32 +341,219 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
             shell.human(format!("      source_scripts = [{}]", quoted.join(", ")));
         }
     }
-    if !choices.yes
-        && !Prompts::new(shell, false, false).yes_no("Write them to the config?", true)?
-    {
+    // Where the services go: the file they were planned for, and under it
+    // the other configs there are, chosen here.
+    let others = other_configs(options, &family.others, &workspace)?;
+    let target = if choices.yes {
+        Some(path.clone())
+    } else if others.is_empty() {
+        Prompts::new(shell, false, false)
+            .yes_no(&format!("Write them to {}?", path.display()), true)?
+            .then(|| path.clone())
+    } else {
+        let labels: Vec<String> = std::iter::once(path.display().to_string())
+            .chain(
+                others
+                    .iter()
+                    .map(|other| format!("{}{}", other.path.display(), other.remark)),
+            )
+            .chain(std::iter::once("write nothing".to_string()))
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        // The last row writes nothing.
+        let at = prompt::or_cancel(prompt::select(
+            shell,
+            "Write them to which config?",
+            &labels,
+            0,
+        ))?;
+        if at == 0 {
+            Some(path.clone())
+        } else {
+            others.get(at - 1).map(|other| other.path.clone())
+        }
+    };
+    let Some(target) = target else {
+        shell.note("nothing was written");
+        return Ok(());
+    };
+    // Into another file, a service is one of that file's.
+    let entries: Vec<(Entry, bool)> = if target == path {
+        planned
+            .iter()
+            .map(|service| (service.entry.clone(), service.exists))
+            .collect()
+    } else {
+        elsewhere(shell, &target, &planned, &found.present, &mut taken)?
+    };
+    if entries.is_empty() {
         shell.note("nothing was written");
         return Ok(());
     }
-    if std::fs::read_to_string(&path).is_ok_and(|now| now != original) {
+    // Another file is read as it is chosen: the services were settled against
+    // what it says now.
+    let original = if target == path {
+        original
+    } else {
+        std::fs::read_to_string(&target).map_err(|error| {
+            anyhow::Error::new(error).context(format!("could not read {}", target.display()))
+        })?
+    };
+    if std::fs::read_to_string(&target).is_ok_and(|now| now != original) {
         return Err(CliError::failure(format!(
             "{} changed while the wizard was open; run `rbm add` again",
-            path.display()
+            target.display()
         )));
     }
-    let entries: Vec<(Entry, bool)> = planned
-        .iter()
-        .map(|service| (service.entry.clone(), service.exists))
-        .collect();
-    edit::write_services(&path, &entries).map_err(|error| CliError::failure(error.to_string()))?;
+    edit::write_services(&target, &entries)
+        .map_err(|error| CliError::failure(error.to_string()))?;
     shell.status(
         "Finished",
-        format!("wrote {} service(s) to {}", planned.len(), path.display()),
+        format!("wrote {} service(s) to {}", entries.len(), target.display()),
     );
     if apply {
-        return super::units::apply(options, shell, &[]);
+        let scoped = pointing_at(options, &target)?;
+        return super::units::apply(&scoped, shell, &[]);
     }
     shell.note("`rbm apply` brings the services online");
     Ok(())
+}
+
+/// A config the services may go to besides the one they were planned for.
+struct Other {
+    path: PathBuf,
+    /// What tells it apart under its path, as a choice says it.
+    remark: &'static str,
+}
+
+/// The other configs the services may go to, where the command line named no
+/// file and this user may write them: the files above the workspace's, the
+/// nearest first; then the one in the home directory and the one of the whole
+/// machine, where they are there.
+fn other_configs(
+    options: &Options,
+    around: &[Workspace],
+    own: &Workspace,
+) -> CliResult<Vec<Other>> {
+    let mut others: Vec<Other> = Vec::new();
+    if options.config.is_none() && !options.user && !options.global {
+        // Only what is above it, not what the files above register beside it.
+        others.extend(
+            around
+                .iter()
+                .filter(|workspace| {
+                    own.directory.starts_with(&workspace.directory)
+                        && !same_file(&own.path, &workspace.path)
+                })
+                .map(|workspace| Other {
+                    path: workspace.path.clone(),
+                    remark: ", above",
+                }),
+        );
+    }
+    let Account { home, .. } = current_account()?;
+    let named = [
+        (home.join(FILE_NAME), ", in the home directory"),
+        (PathBuf::from(SYSTEM_FILE), ", of the whole machine"),
+    ];
+    for (path, remark) in named {
+        // One that cannot be read is not offered.
+        if path.is_file()
+            && Workspace::open(&path).is_ok()
+            && !same_file(&path, &own.path)
+            && !others.iter().any(|other| same_file(&path, &other.path))
+        {
+            others.push(Other { path, remark });
+        }
+    }
+    // A file only root may write would have to ask for root here, after every
+    // answer: it is root's to choose, as root.
+    others.retain(|other| super::may_write(&other.path));
+    Ok(others)
+}
+
+/// The services as they go into a file other than the one they were planned
+/// for: with the source scripts they were found through, of their own, as
+/// that file says nothing of the workspace. A name the file has already is
+/// asked about as before.
+fn elsewhere(
+    shell: &Shell,
+    path: &Path,
+    planned: &[Planned],
+    scripts: &[PathBuf],
+    taken: &mut Option<bool>,
+) -> CliResult<Vec<(Entry, bool)>> {
+    let file = Workspace::open(path)?;
+    let mut entries = Vec::new();
+    for service in planned {
+        let name = &service.entry.name;
+        let exists = file
+            .services()
+            .iter()
+            .any(|known| same_unit(&known.name, name));
+        if exists && !overwrite(shell, name, taken)? {
+            shell.note(format!(
+                "skipping {name}, which is in {} already",
+                path.display()
+            ));
+            continue;
+        }
+        let mut entry = service.entry.clone();
+        entry.source_scripts = Some(spelled(scripts));
+        entries.push((entry, exists));
+    }
+    Ok(entries)
+}
+
+/// The options of the `rbm apply` that follows, for the file the services
+/// went to: selected as `--global` and `--user` select the two of theirs, and
+/// by its path any other.
+fn pointing_at(options: &Options, path: &Path) -> CliResult<Options> {
+    let mut scoped = Options {
+        config: None,
+        user: false,
+        global: false,
+        ..options.clone()
+    };
+    if same_file(path, Path::new(SYSTEM_FILE)) {
+        scoped.global = true;
+    } else if same_file(path, &current_account()?.home.join(FILE_NAME)) {
+        scoped.user = true;
+    } else {
+        scoped.config = Some(path.to_path_buf());
+    }
+    Ok(scoped)
+}
+
+/// Whether two paths are the same file, as far as can be told.
+fn same_file(first: &Path, second: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    real(first) == real(second)
+}
+
+/// What to do about a name that the file has already: overwrite it, or skip
+/// it. An answer that says so holds for the rest.
+fn overwrite(shell: &Shell, name: &str, taken: &mut Option<bool>) -> CliResult<bool> {
+    if let Some(replace) = *taken {
+        return Ok(replace);
+    }
+    let answer = prompt::or_cancel(prompt::select(
+        shell,
+        &format!("'{name}' is in the file already. What now?"),
+        &[
+            "Overwrite it",
+            "Overwrite, and the ones that follow",
+            "Skip it",
+            "Skip it, and the ones that follow",
+        ],
+        0,
+    ))?;
+    match answer {
+        1 => *taken = Some(true),
+        3 => *taken = Some(false),
+        _ => {}
+    }
+    Ok(answer < 2)
 }
 
 /// What the wizard would offer, as one JSON document for a tool to read: every

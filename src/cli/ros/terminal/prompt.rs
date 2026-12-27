@@ -393,17 +393,17 @@ impl Terminal {
             // drawn again.
             let room = width.saturating_sub(3);
             let own = tail(&entered, room);
-            let shown = if !entered.is_empty() {
-                own.to_string()
-            } else if let Some(default) = default {
-                color.dim(tail(default, room))
-            } else if required {
-                color.dim(tail("required", room))
-            } else {
-                String::new()
+            let (offered, shown) = match (&entered, default) {
+                // What was typed, in its color.
+                (typed, _) if !typed.is_empty() => (false, own.to_string()),
+                // What Enter gives for nothing stands dim: Tab takes it.
+                (_, Some(default)) => (true, color.dim(tail(default, room))),
+                (_, None) if required => (false, color.dim(tail("required", room))),
+                _ => (false, String::new()),
             };
             let line = Line {
                 shown,
+                offered,
                 rows,
                 on,
                 complaint,
@@ -438,6 +438,13 @@ impl Terminal {
                     }
                     if !entered.trim().is_empty() || !required {
                         return Ok(Some(Typed::Text(entered.trim().to_string())));
+                    }
+                }
+                // Tab or Right takes what Enter gives for nothing, where what
+                // is typed is the start of it: to change it from there.
+                KeyCode::Tab | KeyCode::Right if on.is_none() => {
+                    if let Some(whole) = completed(&entered, default) {
+                        entered = whole;
                     }
                 }
                 // Typing anything, or erasing it, is back on the text.
@@ -559,6 +566,13 @@ fn spelled(command: impl Command) -> String {
     spelled
 }
 
+/// What Tab or Right makes of what was typed: the default whole, where it
+/// starts with what was typed, as a shell completes a word; nothing otherwise.
+fn completed(entered: &str, default: Option<&str>) -> Option<String> {
+    let default = default?;
+    default.starts_with(entered).then(|| default.to_string())
+}
+
 /// What a list on the terminal shows.
 struct View {
     filter: String,
@@ -625,6 +639,8 @@ struct Line<'a> {
     /// What stands where the text goes: what was typed, or dim what Enter
     /// gives for nothing.
     shown: String,
+    /// A default stands dim in `shown`, for Tab to take as typed.
+    offered: bool,
     /// The rows under the text, to take in place of an answer; with none, the
     /// line is as it always was.
     rows: &'a [&'a str],
@@ -659,7 +675,11 @@ impl Line<'_> {
             ));
         }
         if !self.rows.is_empty() {
-            lines.push(color.dim(&format!("({LINE_KEYS})")));
+            let mut keys = LINE_KEYS.to_string();
+            if self.offered {
+                keys.insert_str("type to answer".len(), TAB);
+            }
+            lines.push(color.dim(&format!("({keys})")));
         }
         lines
     }
@@ -668,6 +688,9 @@ impl Line<'_> {
 /// What the keys of a typed line do with rows under it, short enough for the
 /// last row of a terminal.
 const LINE_KEYS: &str = "type to answer · ↑↓ the choices · enter done · esc cancel";
+
+/// What the keys say in place of a default, where there is one to take.
+const TAB: &str = " · tab the default";
 
 /// What the keys of a list do, short enough for the last row of a terminal.
 fn hint(many: bool, pages: bool) -> String {
@@ -1082,6 +1105,7 @@ mod tests {
         // On the text: no row is marked, and the keys say what the arrows do.
         let line = Line {
             shown: "demo".to_string(),
+            offered: false,
             rows: &rows,
             on: None,
             complaint: None,
@@ -1109,9 +1133,23 @@ mod tests {
             frame_text(0, &lines, 80, None, "\r\n")
         );
 
+        // Where a default stands dim in the line, the keys say Tab takes it.
+        let line = Line {
+            shown: "anymal_c".to_string(),
+            offered: true,
+            rows: &rows,
+            on: None,
+            complaint: None,
+        };
+        assert_eq!(
+            "(type to answer · tab the default · ↑↓ the choices · enter done · esc cancel)",
+            line.lines(&shell, "robot_name", 80)[4]
+        );
+
         // On a row: marked as a list marks its choice, and the text stays.
         let line = Line {
             shown: String::new(),
+            offered: false,
             rows: &rows,
             on: Some(1),
             complaint: None,
@@ -1132,6 +1170,7 @@ mod tests {
         // With no rows, the line is as it always was: no keys under it.
         let line = Line {
             shown: "anymal_c".to_string(),
+            offered: false,
             rows: &[],
             on: None,
             complaint: None,
@@ -1145,6 +1184,7 @@ mod tests {
         // warning is written elsewhere.
         let line = Line {
             shown: "x".to_string(),
+            offered: false,
             rows: &[],
             on: None,
             complaint: Some("'x' is not on or off"),
@@ -1153,6 +1193,26 @@ mod tests {
             ["param", "warning: 'x' is not on or off", "> x"],
             line.lines(&shell, "param", 80).as_slice()
         );
+    }
+
+    #[test]
+    fn tab_takes_the_default_where_what_is_typed_is_its_start() {
+        assert_eq!(
+            Some("anymal_c".to_string()),
+            completed("", Some("anymal_c"))
+        );
+        assert_eq!(
+            Some("anymal_c".to_string()),
+            completed("any", Some("anymal_c"))
+        );
+        // The whole of it already; nothing where it is not its start, and
+        // where there is none.
+        assert_eq!(
+            Some("anymal_c".to_string()),
+            completed("anymal_c", Some("anymal_c"))
+        );
+        assert_eq!(None, completed("x", Some("anymal_c")));
+        assert_eq!(None, completed("", None));
     }
 
     #[test]

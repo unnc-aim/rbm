@@ -314,7 +314,7 @@ pub(in crate::cli::ros) fn require_writable(
     shell: &Shell,
     path: &Path,
 ) -> CliResult<()> {
-    if options.dry_run || is_root() || writable(path) {
+    if options.dry_run || may_write(path) {
         return Ok(());
     }
     root::require(
@@ -324,6 +324,12 @@ pub(in crate::cli::ros) fn require_writable(
             "rerun it with sudo".to_string(),
         ),
     )
+}
+
+/// Whether `path` may be written as things stand: root may write anything,
+/// and anyone else what [`writable`] says.
+pub(in crate::cli::ros) fn may_write(path: &Path) -> bool {
+    is_root() || writable(path)
 }
 
 /// Whether this user may write `path`: the file itself, or the nearest

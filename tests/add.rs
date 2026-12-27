@@ -461,7 +461,11 @@ fn a_service_can_take_its_defaults_instead_of_answers() {
         shown.contains("[toolbox] choose how to run it run: toolbox, all defaults of this package"),
         "{shown:?}"
     );
-    assert!(shown.contains("Write them to the config? yes"), "{shown:?}");
+    let file = std::fs::canonicalize(&ws).unwrap().join("rbm.toml");
+    assert!(
+        shown.contains(&format!("Write them to {}? yes", file.display())),
+        "{shown:?}"
+    );
     assert!(shown.contains("wrote 1 service(s) to"), "{shown:?}");
     // Not its name; and with no package after it, nothing of the ones that
     // follow, under the question or anywhere.
@@ -827,6 +831,380 @@ fn a_question_with_rows_is_answered_from_its_text_wherever_the_arrows_went() {
             )),
         "{}",
         std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+/// The keys of Tab and of the right arrow, as a terminal hands them over in
+/// raw mode.
+const TAB: &[u8] = b"\t";
+const RIGHT: &[u8] = b"\x1b[C";
+
+#[test]
+fn tab_and_the_right_arrow_take_a_default_as_typed_to_change_it() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = workspace();
+    // At `robot_name` the default is taken by Tab and changed at its end; at
+    // the name by the right arrow, and changed in its middle.
+    let keys = ENTER
+        .to_vec()
+        .into_iter()
+        .chain([TAB, BACKSPACE].concat())
+        .chain(b"x\r".iter().copied())
+        .chain(b"2\r".iter().copied())
+        .chain([RIGHT, BACKSPACE].concat())
+        .chain(b"o2\r".iter().copied())
+        .chain([ENTER, ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_a_terminal(
+        &ws,
+        &[],
+        &["add", "demo"],
+        Some("choose how to run it"),
+        &keys,
+    );
+    // The keys under a question that has a default say so, and what was taken
+    // stands where the answer goes, as typed.
+    assert!(
+        shown.contains("type to answer · tab the default · ↑↓ the choices"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("> anymal_x"), "{shown:?}");
+    assert!(shown.contains("> demo2"), "{shown:?}");
+    assert_eq!(
+        commands_of(&ws),
+        ["ros2 launch demo talker.launch.xml robot_name:=anymal_x period:=2"]
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .contains("name = \"demo2\"\n"),
+        "{shown:?}"
+    );
+}
+
+/// A workspace under a directory with a config of its own, and a home
+/// directory with one: where the wizard has other configs to offer. Returns
+/// the config above the workspace and the home directory.
+fn under_another_config(temp: &Path) -> (PathBuf, PathBuf) {
+    let home = temp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // The one above has a directory of its own for unit files, for `--apply`.
+    std::fs::write(
+        temp.join("rbm.toml"),
+        format!(
+            "# The workspace above\n\n[default]\nuser = \"ros\"\n\n[systemd]\nunit_dir = \"{}\"\n",
+            temp.join("units").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("rbm.toml"),
+        "# The user's\n\n[default]\nuser = \"ros\"\n",
+    )
+    .unwrap();
+    (temp.join("rbm.toml"), home)
+}
+
+/// `rbm add demo` on a terminal, with every default taken up to the last
+/// question, where `keys` answer.
+fn answered_to_the_end(
+    ws: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+    keys: &[u8],
+) -> String {
+    on_a_terminal(ws, variables, arguments, Some("choose how to run it"), keys)
+}
+
+/// The keys that take `demo` to its last question: how to run it, the default
+/// of `robot_name`, `2` for `period`, which has none, and the name and the
+/// description.
+fn to_the_last_question() -> Vec<u8> {
+    [ENTER, ENTER]
+        .concat()
+        .into_iter()
+        .chain(b"2\r".iter().copied())
+        .chain([ENTER, ENTER].concat())
+        .collect()
+}
+
+#[test]
+fn the_last_question_names_the_file_by_its_path() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = workspace();
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let file = std::fs::canonicalize(&ws).unwrap().join("rbm.toml");
+    let shown = on_a_terminal(
+        &ws,
+        &[("HOME", home.to_str().unwrap())],
+        &["add", "demo", "--launch", "talker.launch.xml"],
+        Some("robot_name"),
+        &[ENTER]
+            .concat()
+            .into_iter()
+            .chain(b"2\r".iter().copied())
+            .chain([ENTER; 3].concat())
+            .collect::<Vec<u8>>(),
+    );
+    // Nothing else to choose from: the file by its path, and a yes.
+    assert!(
+        shown.contains(&format!("Write them to {}? yes", file.display())),
+        "{shown:?}"
+    );
+    assert!(!shown.contains("which config"), "{shown:?}");
+    assert!(
+        shown.contains(&format!("wrote 1 service(s) to {}", file.display())),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn where_other_configs_are_the_last_question_chooses_the_file() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = workspace();
+    let (above, home) = under_another_config(temp.path());
+    let above = std::fs::canonicalize(&above).unwrap();
+    let user = std::fs::canonicalize(home.join("rbm.toml")).unwrap();
+    let own = std::fs::canonicalize(&ws).unwrap().join("rbm.toml");
+    let before = std::fs::read_to_string(&own).unwrap();
+    // Every default, then the config above the workspace's.
+    let shown = answered_to_the_end(
+        &ws,
+        &[("HOME", home.to_str().unwrap())],
+        &["add", "demo"],
+        &[to_the_last_question(), [DOWN, ENTER].concat()].concat(),
+    );
+    // The file planned for first, under the cursor, then the others by their
+    // paths, and a row that writes nothing.
+    for there in [
+        format!(" ❯ {}", own.display()),
+        format!("{}, above", above.display()),
+        format!("{}, in the home directory", user.display()),
+        "write nothing".to_string(),
+    ] {
+        assert!(shown.contains(&there), "{there}: {shown:?}");
+    }
+    assert!(
+        shown.contains(&format!("wrote 1 service(s) to {}", above.display())),
+        "{shown:?}"
+    );
+    // A service of another file runs with the scripts it was found through,
+    // of its own; the file planned for, and the one in the home directory,
+    // are as they were.
+    let text = std::fs::read_to_string(&above).unwrap();
+    assert!(
+        text.contains(concat!(
+            "name = \"demo\"\n",
+            "command = \"ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=2\"\n",
+        )),
+        "{text}"
+    );
+    let setup = std::fs::canonicalize(ws.join("install/setup.bash")).unwrap();
+    assert!(
+        text.contains(&format!("source_scripts = [\"{}\"]", setup.display())),
+        "{text}"
+    );
+    assert_eq!(before, std::fs::read_to_string(&own).unwrap());
+    assert_eq!(
+        "# The user's\n\n[default]\nuser = \"ros\"\n",
+        std::fs::read_to_string(&user).unwrap()
+    );
+}
+
+#[test]
+fn the_last_row_of_the_last_question_writes_nothing() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = workspace();
+    let (above, home) = under_another_config(temp.path());
+    let own = std::fs::canonicalize(&ws).unwrap().join("rbm.toml");
+    let (own_before, above_before) = (
+        std::fs::read_to_string(&own).unwrap(),
+        std::fs::read_to_string(&above).unwrap(),
+    );
+    let shown = answered_to_the_end(
+        &ws,
+        &[("HOME", home.to_str().unwrap())],
+        &["add", "demo"],
+        &[to_the_last_question(), [END, ENTER].concat()].concat(),
+    );
+    assert!(shown.contains("nothing was written"), "{shown:?}");
+    assert_eq!(own_before, std::fs::read_to_string(&own).unwrap());
+    assert_eq!(above_before, std::fs::read_to_string(&above).unwrap());
+}
+
+#[test]
+fn a_name_the_chosen_file_has_already_is_asked_about() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = workspace();
+    let (above, home) = under_another_config(temp.path());
+    std::fs::write(
+        &above,
+        "# The workspace above\n\n[systemd]\nunit_dir = \"unused\"\n\n[[services]]\nname = \"demo\"\ncommand = \"ros2 run demo talker\"\n",
+    )
+    .unwrap();
+    let home = home.to_str().unwrap();
+    let before = std::fs::read_to_string(&above).unwrap();
+    // The config above, where `demo` is already: skipped, and nothing written.
+    let shown = answered_to_the_end(
+        &ws,
+        &[("HOME", home)],
+        &["add", "demo"],
+        &[
+            to_the_last_question(),
+            [DOWN, ENTER, DOWN, DOWN, ENTER].concat(),
+        ]
+        .concat(),
+    );
+    assert!(
+        shown.contains("'demo' is in the file already. What now?"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("nothing was written"), "{shown:?}");
+    assert_eq!(before, std::fs::read_to_string(&above).unwrap());
+
+    // Overwritten instead.
+    let shown = answered_to_the_end(
+        &ws,
+        &[("HOME", home)],
+        &["add", "demo"],
+        &[to_the_last_question(), [DOWN, ENTER, ENTER].concat()].concat(),
+    );
+    assert!(shown.contains("wrote 1 service(s) to "), "{shown:?}");
+    let text = std::fs::read_to_string(&above).unwrap();
+    assert!(
+        text.contains(
+            "command = \"ros2 launch demo talker.launch.xml robot_name:=anymal_c period:=2\""
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("ros2 run demo talker"), "{text}");
+}
+
+#[test]
+fn without_a_terminal_the_file_is_chosen_by_its_number() {
+    let (temp, ws, _log) = workspace();
+    let (above, _home) = under_another_config(temp.path());
+    let above = std::fs::canonicalize(&above).unwrap();
+    // The default of `robot_name`, `2` for `period`, and the second row.
+    let output = support::rbm_answered(
+        &ws,
+        "\n2\n1\n",
+        &[
+            "add",
+            "demo",
+            "--launch",
+            "talker.launch.xml",
+            "--name",
+            "demo",
+            "--description",
+            "demo",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains(&format!("[1] {}, above", above.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("wrote 1 service(s) to {}", above.display())),
+        "{text}"
+    );
+    assert!(commands_of(&ws).is_empty(), "{text}");
+}
+
+#[test]
+fn a_file_named_on_the_command_line_is_the_one_asked_about() {
+    let (temp, ws, _log) = workspace();
+    let (above, _home) = under_another_config(temp.path());
+    let own = std::fs::canonicalize(&ws).unwrap().join("rbm.toml");
+    let before = std::fs::read_to_string(&above).unwrap();
+    // `--config` takes that file and nothing above it.
+    let output = support::rbm_answered(
+        &ws,
+        "\n2\n\n",
+        &[
+            "add",
+            "demo",
+            "--launch",
+            "talker.launch.xml",
+            "--name",
+            "demo",
+            "--description",
+            "demo",
+            "--config",
+            own.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains(&format!("Write them to {}?", own.display())),
+        "{text}"
+    );
+    assert!(!text.contains("which config"), "{text}");
+    // An empty line leaves `robot_name` to the launch file.
+    assert_eq!(
+        ["ros2 launch demo talker.launch.xml period:=2"],
+        commands_of(&ws).as_slice()
+    );
+    assert_eq!(before, std::fs::read_to_string(&above).unwrap());
+}
+
+#[test]
+fn with_apply_the_services_bring_online_from_the_file_they_went_to() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (temp, ws, _log) = workspace();
+    let (_above, home) = under_another_config(temp.path());
+    let systemctl = ws.join("systemctl");
+    support::fake_systemctl(&ws, &ws.join("systemctl.log"));
+    // With how to run it said, the two arguments and the two names come
+    // before the last question.
+    let shown = on_a_terminal(
+        &ws,
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("RBM_SYSTEMCTL", systemctl.to_str().unwrap()),
+        ],
+        &["add", "demo", "--launch", "talker.launch.xml", "--apply"],
+        Some("robot_name"),
+        &[ENTER]
+            .concat()
+            .into_iter()
+            .chain(b"2\r".iter().copied())
+            .chain([ENTER, ENTER, DOWN, ENTER].concat())
+            .collect::<Vec<u8>>(),
+    );
+    assert!(shown.contains("wrote 1 service(s) to "), "{shown:?}");
+    // Deployed from the config above the workspace's: its unit directory.
+    assert!(
+        temp.path().join("units/demo.service").is_file(),
+        "{shown:?}"
+    );
+    assert!(
+        std::fs::read_to_string(ws.join("systemctl.log"))
+            .unwrap()
+            .contains("demo.service"),
+        "{shown:?}"
     );
 }
 
@@ -1562,7 +1940,7 @@ fn with_yes_a_service_is_written_without_a_question() {
     for absent in [
         "all defaults",
         "choose how to run it",
-        "Write them to the config?",
+        "Write them to",
         "unit_name",
     ] {
         assert!(!text.contains(absent), "{absent}: {text}");
