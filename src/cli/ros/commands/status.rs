@@ -1,6 +1,6 @@
 //! `rbm status`: what the services are doing. This workspace's group comes first,
 //! then the rest of the family after a divider; `--machine` shows every unit of
-//! rbm's on this machine, grouped by the file it came from. The columns are as wide 
+//! rbm's on this machine, grouped by the file it came from. The columns are as wide
 //! as their widest cell, and in a narrow terminal the right-hand ones are cut
 //! short. With `--json` the same services come as one document for a tool to
 //! read.
