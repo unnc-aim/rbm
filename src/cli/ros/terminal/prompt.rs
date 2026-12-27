@@ -365,10 +365,13 @@ impl Terminal {
     }
 
     /// The keys of one typed line, while the caller keeps the terminal raw.
-    /// What Enter gives when nothing is typed stands dim where the text goes.
-    /// Under the text, a row per choice in `rows`: the arrows go down to them
-    /// and back up to the text, and Enter on one takes it in place of an
-    /// answer.
+    /// What Enter gives when nothing is typed stands dim where the text goes,
+    /// and what is left of it after what is typed, as a shell suggests: Tab
+    /// takes it, as Right does at the end of the text, and End on its way
+    /// there. The line is edited like any input: the arrows move through what
+    /// is typed, and a letter goes where the cursor is. Under the text, a row
+    /// per choice in `rows`: the arrows go down to them and back up to the
+    /// text, and Enter on one takes it in place of an answer.
     fn keys_of_line(
         &mut self,
         shell: &Shell,
@@ -379,6 +382,9 @@ impl Terminal {
         complaint: Option<&str>,
     ) -> std::io::Result<Option<Typed>> {
         let mut entered = String::new();
+        // Where in `entered` the next letter goes: its end, until an arrow
+        // moves it.
+        let mut cursor = 0;
         // The row under the cursor, once it leaves the text for one.
         let mut on: Option<usize> = None;
         // The cursor put away while it is on a row, as a list puts it: the
@@ -387,32 +393,36 @@ impl Terminal {
         loop {
             let (width, _) = terminal_size();
             let color = shell.human_color();
-            // What is typed longer than its row shows its end, as a shell
-            // shows a long line, with the cursor still after it. No line of
-            // the frame wraps, so the frame is as many rows wherever it is
-            // drawn again.
-            let room = width.saturating_sub(3);
-            let own = tail(&entered, room);
-            let (offered, shown) = match (&entered, default) {
-                // What was typed, in its color.
-                (typed, _) if !typed.is_empty() => (false, own.to_string()),
-                // What Enter gives for nothing stands dim: Tab takes it.
-                (_, Some(default)) => (true, color.dim(tail(default, room))),
-                (_, None) if required => (false, color.dim(tail("required", room))),
-                _ => (false, String::new()),
+            // What is typed and what stands after it, as much as the row has
+            // room for around the cursor, as a shell shows a long line. No
+            // line of the frame wraps, so the frame is as many rows wherever
+            // it is drawn again.
+            let (after, offered) = match suggested(&entered, default) {
+                Some(after) => (after, !after.is_empty()),
+                None if entered.is_empty() && required => ("required", false),
+                None => ("", false),
             };
+            let Window {
+                typed,
+                rest,
+                column,
+            } = viewport(&entered, after, cursor, width.saturating_sub(3));
             let line = Line {
-                shown,
+                typed: entered[typed].to_string(),
+                rest: color.dim(&after[rest]),
                 offered,
                 rows,
                 on,
                 complaint,
             };
-            // The cursor after what was typed, where the person expects it;
-            // on a row, after the frame, unseen.
-            let at = on
-                .is_none()
-                .then(|| (1, (2 + own.width()).min(width.saturating_sub(1))));
+            // The cursor on the text, where the person expects it; on a row,
+            // after the frame, unseen.
+            let at = on.is_none().then(|| {
+                (
+                    1 + usize::from(complaint.is_some()),
+                    column.min(width.saturating_sub(1)),
+                )
+            });
             self.frame(&line.lines(shell, label, width), width, at, "\r\n")?;
             if on.is_some() != away.is_some() {
                 // Shown again where the frame has just put it, or put away
@@ -440,22 +450,73 @@ impl Terminal {
                         return Ok(Some(Typed::Text(entered.trim().to_string())));
                     }
                 }
-                // Tab or Right takes what Enter gives for nothing, where what
-                // is typed is the start of it: to change it from there.
-                KeyCode::Tab | KeyCode::Right if on.is_none() => {
-                    if let Some(whole) = completed(&entered, default) {
-                        entered = whole;
-                    }
+                // As a shell takes a suggestion: Tab from wherever the cursor
+                // is, and End or Ctrl+E, which go to the end of the text
+                // first.
+                KeyCode::Tab | KeyCode::End if on.is_none() => {
+                    cursor = taken(&mut entered, default);
                 }
-                // Typing anything, or erasing it, is back on the text.
+                KeyCode::Char('e') if on.is_none() && controlled(&key) => {
+                    cursor = taken(&mut entered, default);
+                }
+                // Right at the end of the text takes it too; before that, a
+                // letter on, a word with Ctrl or Alt, as Left goes back.
+                KeyCode::Right if on.is_none() => {
+                    cursor = if cursor == entered.len() {
+                        taken(&mut entered, default)
+                    } else {
+                        forward(&entered, cursor, word(&key))
+                    };
+                }
+                KeyCode::Left if on.is_none() => {
+                    cursor = backward(&entered, cursor, word(&key));
+                }
+                // Home, or Ctrl+A, to the start of the text.
+                KeyCode::Home if on.is_none() => cursor = 0,
+                KeyCode::Char('a') if on.is_none() && controlled(&key) => cursor = 0,
+                // Typing anything, or erasing it, is back on the text: a
+                // letter goes where the cursor is, Backspace and Ctrl+H take
+                // the letter before it, the word before it with Alt, and
+                // Ctrl+W too; Delete takes the letter at it, and Ctrl+U and
+                // Ctrl+K all from either end of the text to it.
                 KeyCode::Backspace => {
                     on = None;
-                    entered.pop();
+                    cursor = erased(
+                        &mut entered,
+                        cursor,
+                        if word(&key) {
+                            Erase::WordBefore
+                        } else {
+                            Erase::Before
+                        },
+                    );
+                }
+                KeyCode::Delete if on.is_none() => {
+                    cursor = erased(&mut entered, cursor, Erase::At);
+                }
+                KeyCode::Char('h')
+                | KeyCode::Char('w')
+                | KeyCode::Char('u')
+                | KeyCode::Char('k')
+                    if controlled(&key) =>
+                {
+                    on = None;
+                    cursor = erased(
+                        &mut entered,
+                        cursor,
+                        match key.code {
+                            KeyCode::Char('h') => Erase::Before,
+                            KeyCode::Char('w') => Erase::WordBefore,
+                            KeyCode::Char('u') => Erase::ToStart,
+                            _ => Erase::ToEnd,
+                        },
+                    );
                 }
                 _ if cancelled(&key) => return Ok(None),
                 KeyCode::Char(character) if !character.is_control() => {
                     on = None;
-                    entered.push(character);
+                    entered.insert(cursor, character);
+                    cursor += character.len_utf8();
                 }
                 _ => {}
             }
@@ -566,11 +627,162 @@ fn spelled(command: impl Command) -> String {
     spelled
 }
 
-/// What Tab or Right makes of what was typed: the default whole, where it
-/// starts with what was typed, as a shell completes a word; nothing otherwise.
-fn completed(entered: &str, default: Option<&str>) -> Option<String> {
-    let default = default?;
-    default.starts_with(entered).then(|| default.to_string())
+/// What stands after `entered` of the default, where that is what `entered`
+/// starts: what Enter gives for nothing, as a shell suggests the rest of a
+/// line. Nothing where what is typed is not its start, or where there is none.
+fn suggested<'a>(entered: &str, default: Option<&'a str>) -> Option<&'a str> {
+    default.and_then(|default| default.strip_prefix(entered))
+}
+
+/// `entered` with what stands after it of the default, and the cursor at its
+/// end.
+fn taken(entered: &mut String, default: Option<&str>) -> usize {
+    if let Some(rest) = suggested(entered, default) {
+        entered.push_str(rest);
+    }
+    entered.len()
+}
+
+/// Whether Ctrl is held.
+fn controlled(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// Whether Ctrl or Alt is held: a step is by a word then.
+fn word(key: &KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// The place in `text` one step on from `at`: a letter, or with `word` the
+/// rest of the word `at` is in and the next one where it is not in one, as an
+/// editor steps over them. At the end of the text, it stays.
+fn forward(text: &str, at: usize, word: bool) -> usize {
+    let mut place = at;
+    let mut rest = text[place..].chars().peekable();
+    // Over what is not a word first.
+    while word && rest.peek().is_some_and(|character| !is_word(*character)) {
+        place += rest.next().map_or(0, char::len_utf8);
+    }
+    // The letter there, and with a word the rest of it.
+    while let Some(character) = rest.next() {
+        place += character.len_utf8();
+        if !word || rest.peek().is_none_or(|character| !is_word(*character)) {
+            break;
+        }
+    }
+    place
+}
+
+/// The place in `text` one step back from `at`, as [`forward`] steps on. At
+/// the start of the text, it stays.
+fn backward(text: &str, at: usize, word: bool) -> usize {
+    let mut place = at;
+    let mut before = text[..place].chars().rev().peekable();
+    // Over what is not a word first.
+    while word && before.peek().is_some_and(|character| !is_word(*character)) {
+        place -= before.next().map_or(0, char::len_utf8);
+    }
+    // The letter there, and with a word the rest of it.
+    while let Some(character) = before.next() {
+        place -= character.len_utf8();
+        if !word || before.peek().is_none_or(|character| !is_word(*character)) {
+            break;
+        }
+    }
+    place
+}
+
+/// What a key that erases takes from a typed line.
+#[derive(Clone, Copy)]
+enum Erase {
+    /// The letter before the cursor.
+    Before,
+    /// The letter at the cursor.
+    At,
+    /// The word before the cursor.
+    WordBefore,
+    /// All from the start of the text to the cursor.
+    ToStart,
+    /// All from the cursor to the end of the text.
+    ToEnd,
+}
+
+/// `entered` without what `erase` takes from around the cursor, and where the
+/// cursor is after it.
+fn erased(entered: &mut String, cursor: usize, erase: Erase) -> usize {
+    let gone = match erase {
+        Erase::Before => backward(entered, cursor, false)..cursor,
+        Erase::At => cursor..forward(entered, cursor, false),
+        Erase::WordBefore => backward(entered, cursor, true)..cursor,
+        Erase::ToStart => 0..cursor,
+        Erase::ToEnd => cursor..entered.len(),
+    };
+    let cursor = gone.start;
+    entered.replace_range(gone, "");
+    cursor
+}
+
+/// The part of a typed line that its row shows.
+struct Window {
+    /// In what is typed, and in what stands after it: where nothing of a part
+    /// is shown, an empty range at its end.
+    typed: Range<usize>,
+    rest: Range<usize>,
+    /// The column of the cursor in the row of the text, counted from its
+    /// first.
+    column: usize,
+}
+
+/// What the row of a typed line shows within `room` columns: all of it where
+/// it fits; else as much as fits around the cursor, half of the room either
+/// side of it, so at either end of the line the end of it, as a shell shows a
+/// long line. The cursor never leaves the row.
+fn viewport(text: &str, rest: &str, cursor: usize, room: usize) -> Window {
+    // The column of the cursor, and of the end of all there is to show.
+    let at = text[..cursor].width();
+    let whole = text.width() + rest.width();
+    let start = at.saturating_sub(room / 2).min(whole.saturating_sub(room));
+    let mut left = room;
+    let typed = in_window(text, 0, start, &mut left);
+    let rest = in_window(rest, text.width(), start, &mut left);
+    // The cursor stands after what is shown of what precedes it, and at the
+    // start of the text where none of that is.
+    let column = 2 + text[typed.start.min(cursor)..cursor].width();
+    Window {
+        typed,
+        rest,
+        column,
+    }
+}
+
+/// The bytes of `text`, which starts at column `from`, that a row shows from
+/// column `start` on with `room` columns left, which it gives back as what is
+/// left after them. A character takes all of its columns or none, so a wide
+/// one is never cut in half, and nothing after one that did not fit is shown.
+fn in_window(text: &str, from: usize, start: usize, room: &mut usize) -> Range<usize> {
+    let mut first = None;
+    let mut last = 0;
+    let mut at = from;
+    for (index, character) in text.char_indices() {
+        let span = character.width().unwrap_or(0);
+        if at < start {
+            at += span;
+            continue;
+        }
+        if *room < span {
+            break;
+        }
+        first.get_or_insert(index);
+        last = index + character.len_utf8();
+        *room -= span;
+        at += span;
+    }
+    first.map_or(text.len()..text.len(), |first| first..last)
 }
 
 /// What a list on the terminal shows.
@@ -636,10 +848,12 @@ impl View {
 
 /// What a typed line with rows under it shows on the terminal.
 struct Line<'a> {
-    /// What stands where the text goes: what was typed, or dim what Enter
-    /// gives for nothing.
-    shown: String,
-    /// A default stands dim in `shown`, for Tab to take as typed.
+    /// What is typed, as much of it as the row has room for, in its color.
+    typed: String,
+    /// What stands dim after it: the rest of the default after what is typed,
+    /// or that an answer is required.
+    rest: String,
+    /// `rest` is the rest of a default, for Tab to take as typed.
     offered: bool,
     /// The rows under the text, to take in place of an answer; with none, the
     /// line is as it always was.
@@ -663,7 +877,7 @@ impl Line<'_> {
                 width,
             ));
         }
-        lines.push(format!("> {}", self.shown));
+        lines.push(format!("> {}{}", self.typed, self.rest));
         for (index, row) in self.rows.iter().enumerate() {
             let here = self.on == Some(index);
             // As a list marks its choices.
@@ -679,7 +893,7 @@ impl Line<'_> {
             if self.offered {
                 keys.insert_str("type to answer".len(), TAB);
             }
-            lines.push(color.dim(&format!("({keys})")));
+            lines.push(fitted(&color.dim(&format!("({keys})")), width));
         }
         lines
     }
@@ -783,22 +997,6 @@ pub(super) fn fitted(line: &str, width: usize) -> String {
         fitted.push_str("\x1b[0m");
     }
     fitted
-}
-
-/// The end of `text`, as much as fits `room` columns: what a terminal shows
-/// of a line too long to take whole when its end is what matters.
-fn tail(text: &str, room: usize) -> &str {
-    let mut start = text.len();
-    let mut used = 0;
-    for (index, character) in text.char_indices().rev() {
-        let span = character.width().unwrap_or(0);
-        if used + span > room {
-            break;
-        }
-        used += span;
-        start = index;
-    }
-    &text[start..]
 }
 
 /// Raw mode, for as long as a question is on the terminal. Questions nest, as
@@ -1104,7 +1302,8 @@ mod tests {
         ];
         // On the text: no row is marked, and the keys say what the arrows do.
         let line = Line {
-            shown: "demo".to_string(),
+            typed: "demo".to_string(),
+            rest: String::new(),
             offered: false,
             rows: &rows,
             on: None,
@@ -1133,22 +1332,27 @@ mod tests {
             frame_text(0, &lines, 80, None, "\r\n")
         );
 
-        // Where a default stands dim in the line, the keys say Tab takes it.
+        // What is left of the default after what is typed stands dim there,
+        // and the keys say Tab takes it.
         let line = Line {
-            shown: "anymal_c".to_string(),
+            typed: "any".to_string(),
+            rest: shell.human_color().dim("mal_c"),
             offered: true,
             rows: &rows,
             on: None,
             complaint: None,
         };
+        let lines = line.lines(&shell, "robot_name", 80);
+        assert_eq!("> anymal_c", lines[1]);
         assert_eq!(
             "(type to answer · tab the default · ↑↓ the choices · enter done · esc cancel)",
-            line.lines(&shell, "robot_name", 80)[4]
+            lines[4]
         );
 
         // On a row: marked as a list marks its choice, and the text stays.
         let line = Line {
-            shown: String::new(),
+            typed: String::new(),
+            rest: String::new(),
             offered: false,
             rows: &rows,
             on: Some(1),
@@ -1169,8 +1373,9 @@ mod tests {
 
         // With no rows, the line is as it always was: no keys under it.
         let line = Line {
-            shown: "anymal_c".to_string(),
-            offered: false,
+            typed: String::new(),
+            rest: "anymal_c".to_string(),
+            offered: true,
             rows: &[],
             on: None,
             complaint: None,
@@ -1183,7 +1388,8 @@ mod tests {
         // What was wrong with the answer before stands under the label, as a
         // warning is written elsewhere.
         let line = Line {
-            shown: "x".to_string(),
+            typed: "x".to_string(),
+            rest: String::new(),
             offered: false,
             rows: &[],
             on: None,
@@ -1196,23 +1402,68 @@ mod tests {
     }
 
     #[test]
-    fn tab_takes_the_default_where_what_is_typed_is_its_start() {
+    fn the_rest_of_a_default_stands_after_what_is_typed_of_it() {
+        // As a shell suggests a line: what is left of it after its start.
+        assert_eq!(Some("anymal_c"), suggested("", Some("anymal_c")));
+        assert_eq!(Some("mal_c"), suggested("any", Some("anymal_c")));
+        // The whole of it already; nothing where what is typed is not its
+        // start, and where there is none.
+        assert_eq!(Some(""), suggested("anymal_c", Some("anymal_c")));
+        assert_eq!(None, suggested("x", Some("anymal_c")));
+        assert_eq!(None, suggested("", None));
+
+        // Taken, the cursor is at the end.
+        let mut entered = String::from("any");
+        assert_eq!(8, taken(&mut entered, Some("anymal_c")));
+        assert_eq!("anymal_c", entered);
+        // With no default, the end of what there is.
+        assert_eq!(8, taken(&mut entered, None));
+    }
+
+    #[test]
+    fn a_step_goes_over_a_letter_or_a_word() {
+        let text = "demo-nodes_cpp";
+        // A letter at a time, to either end of the text and no further.
+        assert_eq!((5, 9), (forward(text, 4, false), backward(text, 10, false)));
+        assert_eq!(text.len(), forward(text, text.len(), false));
+        assert_eq!(0, backward(text, 0, false));
+        // A word: to the end of the one `at` is in, else over what is not a
+        // word first; and back to the start of it.
+        assert_eq!(4, forward(text, 0, true));
+        assert_eq!(14, forward(text, 4, true));
+        assert_eq!(text.len(), forward(text, 14, true));
+        assert_eq!(0, backward(text, 4, true));
+        assert_eq!(5, backward(text, 6, true));
+        assert_eq!(0, backward(text, 0, true));
+        // A character of more than one byte is one letter.
         assert_eq!(
-            Some("anymal_c".to_string()),
-            completed("", Some("anymal_c"))
+            (3, 0),
+            (forward("任何", 0, false), backward("任何", 3, false))
         );
+    }
+
+    #[test]
+    fn erasing_takes_what_a_key_says_from_around_the_cursor() {
+        let erased = |text: &str, cursor: usize, erase| {
+            let mut entered = text.to_string();
+            let cursor = super::erased(&mut entered, cursor, erase);
+            (entered, cursor)
+        };
+        // The letter before the cursor, and the one at it.
+        assert_eq!(("ac".to_string(), 1), erased("abc", 2, Erase::Before));
+        assert_eq!(("ab".to_string(), 2), erased("abc", 2, Erase::At));
+        // Nothing before the cursor at the start of the text, nor at it at the end.
+        assert_eq!(("abc".to_string(), 0), erased("abc", 0, Erase::Before));
+        assert_eq!(("ab".to_string(), 2), erased("ab", 2, Erase::At));
+        // The word before it, and a separator in front of it with it.
         assert_eq!(
-            Some("anymal_c".to_string()),
-            completed("any", Some("anymal_c"))
+            ("demo-".to_string(), 5),
+            erased("demo-nodes", 10, Erase::WordBefore)
         );
-        // The whole of it already; nothing where it is not its start, and
-        // where there is none.
-        assert_eq!(
-            Some("anymal_c".to_string()),
-            completed("anymal_c", Some("anymal_c"))
-        );
-        assert_eq!(None, completed("x", Some("anymal_c")));
-        assert_eq!(None, completed("", None));
+        assert_eq!(("".to_string(), 0), erased("demo-", 5, Erase::WordBefore));
+        // To either end of the text.
+        assert_eq!(("c".to_string(), 0), erased("abc", 2, Erase::ToStart));
+        assert_eq!(("ab".to_string(), 2), erased("abc", 2, Erase::ToEnd));
     }
 
     #[test]
@@ -1305,13 +1556,33 @@ mod tests {
     }
 
     #[test]
-    fn a_line_too_long_shows_its_end() {
-        assert_eq!("talker", tail("talker", 80));
-        assert_eq!("bc", tail("abc", 2));
-        assert_eq!("", tail("abc", 0));
-        // A wide character takes two, and is never cut in half.
-        assert_eq!("制器", tail("底盘控制器", 4));
-        assert_eq!("", tail("底盘", 1));
+    fn a_typed_line_shows_the_cursor_with_what_is_around_it() {
+        // All of it where it fits, and the cursor after what is typed.
+        let all = viewport("any", "mal_c", 3, 77);
+        assert_eq!((0..3, 0..5, 5), (all.typed, all.rest, all.column));
+        // At the end of a line too long for the row: its end, as a shell shows
+        // a long line.
+        let end = viewport("abcdefghijklmno", "", 15, 6);
+        assert_eq!((9..15, 0..0, 8), (end.typed, end.rest, end.column));
+        // With the cursor in the middle of it, as much before it as after.
+        let mid = viewport("abcdefghijklmno", "", 8, 6);
+        assert_eq!((5..11, 0..0, 5), (mid.typed, mid.rest, mid.column));
+        // A suggestion too long for the row is cut at its end; what is typed
+        // before the cursor stays.
+        let cut = viewport("a", "abcdefghijklmno", 1, 6);
+        assert_eq!((0..1, 0..5, 3), (cut.typed, cut.rest, cut.column));
+        let both = viewport("abcdefghijklmno", "abcdefghijklmno", 15, 6);
+        assert_eq!((12..15, 0..3, 5), (both.typed, both.rest, both.column));
+        // A wide character takes two columns or none: the row starts after
+        // one the start of the room falls in, and ends before one that does
+        // not fit.
+        let wide = viewport("底盘控制器", "", 9, 6);
+        assert_eq!((6..15, 0..0, 4), (wide.typed, wide.rest, wide.column));
+        let wide = viewport("a", "控制", 1, 3);
+        assert_eq!((0..1, 0..3, 3), (wide.typed, wide.rest, wide.column));
+        // Nothing fits: nothing is shown, and the cursor at the start of it.
+        let none = viewport("abc", "", 3, 0);
+        assert_eq!((3..3, 0..0, 2), (none.typed, none.rest, none.column));
     }
 
     #[test]

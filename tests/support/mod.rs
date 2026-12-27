@@ -16,6 +16,11 @@ pub const SPACE: &[u8] = b" ";
 pub const UP: &[u8] = b"\x1b[A";
 pub const PAGE_DOWN: &[u8] = b"\x1b[6~";
 pub const END: &[u8] = b"\x1b[F";
+pub const HOME: &[u8] = b"\x1b[H";
+pub const LEFT: &[u8] = b"\x1b[D";
+pub const RIGHT: &[u8] = b"\x1b[C";
+pub const DELETE: &[u8] = b"\x1b[3~";
+pub const TAB: &[u8] = b"\t";
 pub const ESC: &[u8] = b"\x1b";
 pub const CTRL_C: &[u8] = b"\x03";
 

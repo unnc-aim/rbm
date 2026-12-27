@@ -9,8 +9,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use support::{
-    CTRL_C, DOWN, END, ENTER, ESC, PAGE_DOWN, SPACE, UP, on_a_terminal, on_the_terminal, plain,
-    which,
+    CTRL_C, DELETE, DOWN, END, ENTER, ESC, HOME, LEFT, PAGE_DOWN, RIGHT, SPACE, TAB, UP,
+    on_a_terminal, on_the_terminal, painted, plain, which,
 };
 
 /// A `ros2` in `bin` that writes down what it was asked, in `log`, and
@@ -834,11 +834,6 @@ fn a_question_with_rows_is_answered_from_its_text_wherever_the_arrows_went() {
     );
 }
 
-/// The keys of Tab and of the right arrow, as a terminal hands them over in
-/// raw mode.
-const TAB: &[u8] = b"\t";
-const RIGHT: &[u8] = b"\x1b[C";
-
 #[test]
 fn tab_and_the_right_arrow_take_a_default_as_typed_to_change_it() {
     if which("script").is_none() {
@@ -882,6 +877,92 @@ fn tab_and_the_right_arrow_take_a_default_as_typed_to_change_it() {
             .unwrap()
             .contains("name = \"demo2\"\n"),
         "{shown:?}"
+    );
+}
+
+/// Ctrl+A, Ctrl+E, Ctrl+K, Ctrl+U and Ctrl+W, as a terminal hands them over
+/// in raw mode.
+const CTRL_A: &[u8] = b"\x01";
+const CTRL_E: &[u8] = b"\x05";
+const CTRL_K: &[u8] = b"\x0b";
+const CTRL_U: &[u8] = b"\x15";
+const CTRL_W: &[u8] = b"\x17";
+
+#[test]
+fn a_typed_line_is_edited_like_an_input_with_the_rest_of_the_default_dim() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, _log) = workspace();
+    // At `robot_name`: three letters, with the rest of the default dim after
+    // them; two steps left, a letter in, the next one deleted; End and
+    // Backspace, Home and a letter in front; Ctrl+E and Backspace, Ctrl+A
+    // and a letter in front; Ctrl+A again and Ctrl+K, which leaves nothing,
+    // so the whole default stands dim; Right takes it, and a step left a
+    // letter goes in before its last letter. At the name: Ctrl+W from two
+    // letters, Ctrl+U from one, and Home with a letter in front of what is
+    // left.
+    let keys = ENTER
+        .to_vec()
+        .into_iter()
+        .chain(b"any".iter().copied())
+        .chain([LEFT, LEFT].concat())
+        .chain(b"x".iter().copied())
+        .chain([DELETE].concat())
+        .chain([END, BACKSPACE, HOME].concat())
+        .chain(b"d".iter().copied())
+        .chain([CTRL_E].concat())
+        .chain([BACKSPACE].concat())
+        .chain([CTRL_A].concat())
+        .chain(b"e".iter().copied())
+        .chain([CTRL_A, CTRL_K, RIGHT, LEFT].concat())
+        .chain(b"x\r".iter().copied())
+        .chain(b"2\r".iter().copied())
+        .chain(b"de".iter().copied())
+        .chain([CTRL_W].concat())
+        .chain(b"x".iter().copied())
+        .chain([CTRL_U].concat())
+        .chain(b"talk".iter().copied())
+        .chain([HOME].concat())
+        .chain(b"s\r".iter().copied())
+        .chain([ENTER, ENTER].concat())
+        .collect::<Vec<u8>>();
+    let shown = on_the_terminal(
+        &ws,
+        &[],
+        &["--color", "always", "add", "demo"],
+        Some("choose how to run it"),
+        &keys,
+        None,
+    );
+    let bytes = String::from_utf8_lossy(&shown.bytes).to_string();
+    // What is left of the default stands dim after what is typed of it, as a
+    // shell suggests, and whole once nothing is typed.
+    assert!(
+        bytes.contains(&format!("> any{}", painted(&["2"], "mal_c"))),
+        "{bytes:?}"
+    );
+    assert!(
+        bytes.contains(&format!("> {}", painted(&["2"], "anymal_c"))),
+        "{bytes:?}"
+    );
+    // The keys under a question with a default still say Tab takes it.
+    let text = plain(&bytes);
+    assert!(
+        text.contains("robot_name  (the name of the robot) anymal_xc"),
+        "{text:?}"
+    );
+    assert!(text.contains("unit_name stalk"), "{text:?}");
+    assert!(
+        std::fs::read_to_string(ws.join("rbm.toml"))
+            .unwrap()
+            .contains("name = \"stalk\"\n"),
+        "{text:?}"
+    );
+    assert_eq!(
+        commands_of(&ws),
+        ["ros2 launch demo talker.launch.xml robot_name:=anymal_xc period:=2"]
     );
 }
 
