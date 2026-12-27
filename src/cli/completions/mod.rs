@@ -59,7 +59,7 @@ use super::error::CliResult;
 use super::shell::Shell;
 
 /// Whether the completion of `shell` is in place already, in the files of
-/// this user or in those of the machine: there for the wizard of `rbm set`.
+/// this user or in those of the machine: there for the panel of `rbm set`.
 pub(crate) fn in_place(shell: CompletionShell) -> bool {
     install::in_place(install::resolve_scope(false, true), shell)
         || install::in_place(install::resolve_scope(true, false), shell)

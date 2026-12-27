@@ -51,6 +51,50 @@ fn is_value(candidate: &clap_complete::engine::CompletionCandidate) -> bool {
         .is_some_and(|tag| !matches!(tag.to_string().as_str(), "Options" | "Commands"))
 }
 
+/// Whether a candidate is an option of the command, as clap tags the ones it
+/// lists under its heading.
+fn is_option(candidate: &clap_complete::engine::CompletionCandidate) -> bool {
+    candidate
+        .get_tag()
+        .is_some_and(|tag| tag.to_string() == "Options")
+}
+
+/// The options in blocks, each of them in the order of the help page: what
+/// the command sets first, on its own, then its switches and the file it acts
+/// on, then what every command takes, and help last. Everything else stays
+/// where it is, and so do the places of the options among it.
+fn blocks(candidates: &mut Vec<clap_complete::engine::CompletionCandidate>) {
+    let mut places: Vec<Option<clap_complete::engine::CompletionCandidate>> =
+        candidates.drain(..).map(Some).collect();
+    let mut options = Vec::new();
+    for place in &mut places {
+        match place.take() {
+            Some(candidate) if !is_option(&candidate) => *place = Some(candidate),
+            Some(candidate) => options.push(candidate),
+            None => {}
+        }
+    }
+    // A stable sort: within a block the order of the help page stands.
+    options.sort_by_key(block);
+    for (place, candidate) in places
+        .iter_mut()
+        .filter(|place| place.is_none())
+        .zip(options)
+    {
+        *place = Some(candidate);
+    }
+    candidates.extend(places.into_iter().flatten());
+}
+
+/// The block an option is offered in, as its help page places it.
+fn block(candidate: &clap_complete::engine::CompletionCandidate) -> args::Block {
+    let id = candidate
+        .get_id()
+        .and_then(|id| id.strip_prefix("arg::"))
+        .unwrap_or_default();
+    args::block(id, candidate.get_display_order().unwrap_or(usize::MAX))
+}
+
 /// A candidate on its way to a shell, with the help that was attached to it.
 struct Shown {
     value: String,
@@ -148,8 +192,10 @@ fn complete(shell: &str) -> clap::error::Result<()> {
     // are offered, known before the matching by what they are tagged with: the
     // services and nothing else, and what `--rmw` takes, whatever was typed.
     // An option started by hand is completed as one; and where no value
-    // belongs, options stand beside the subcommands, as Cargo lists them.
+    // belongs, options stand beside the subcommands, as Cargo lists them, in
+    // the blocks of their help page.
     let mut candidates = candidates;
+    blocks(&mut candidates);
     if candidates.iter().any(is_value) && !typed.starts_with('-') {
         candidates.retain(is_value);
     }

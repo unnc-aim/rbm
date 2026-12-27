@@ -576,3 +576,41 @@ fn a_command_answers_to_its_short_form_as_to_its_name() {
         assert_eq!(2, refused.exit_code(), "{short}");
     }
 }
+
+#[test]
+fn every_option_has_its_place_on_a_help_page() {
+    // Tab offers the options in blocks, told apart by their place on it: an
+    // option without one would stand with help.
+    fn walk(command: &mut Command, path: &mut Vec<String>) {
+        command.build();
+        for argument in command
+            .get_arguments()
+            .filter(|argument| !argument.is_positional())
+        {
+            let id = argument.get_id().as_str();
+            if matches!(id, "help" | "version") {
+                continue;
+            }
+            assert!(
+                argument.get_display_order() < 100,
+                "{}: {id} has no place of its own",
+                path.join(" ")
+            );
+        }
+        let names = command
+            .get_subcommands()
+            .map(|subcommand| subcommand.get_name().to_string())
+            .collect::<Vec<_>>();
+        for name in names {
+            path.push(name.clone());
+            walk(
+                command.find_subcommand_mut(&name).expect("the subcommand"),
+                path,
+            );
+            path.pop();
+        }
+    }
+    let mut command = command();
+    let mut path = Vec::new();
+    walk(&mut command, &mut path);
+}

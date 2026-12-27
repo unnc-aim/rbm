@@ -328,7 +328,7 @@ A service is named by its unit or without the suffix, and several can be named.
 | `set --completion on`, `completion bash`              | `rbm set completion install`, `rbm set completion generate bash`; zsh and fish as well                              |
 | `makefile`                                            | nothing                                                                                                             |
 | `upgrade`                                             | `rbm upgrade`                                                                                                       |
-| nothing                                               | `rbm build`, the wizard of `rbm set`, `rbm prune`, `rbm submodule`                                                  |
+| nothing                                               | `rbm build`, the panel of `rbm set`, `rbm prune`, `rbm submodule`                                                   |
 
 ### One workspace, both files
 
@@ -408,5 +408,5 @@ What went: `path`, since the file is in the workspace; `user`, `group`, `home` a
 - The units are ordinary files in `/etc/systemd/system`, unless `unit_dir` says otherwise, with the same `[Unit]`, `[Service]` and `[Install]` sections: `network-online.target` wanted and ordered after, `Requires=` and `After=` for dependencies, `Restart=` and `RestartSec=`. Those of `rbm` have a first and a last line more.
 - `Requires=` and `After=` order the start of processes, not the readiness of nodes. A service that needs a driver to be up, not only started, waits for it itself, as before.
 - A service whose source script is missing is skipped with a warning, and the others are still installed.
-- The commands are named as before, `init`, `add`, `set`, `install`, `apply`, `uninstall` and `list`; `update` is `apply`, which restarts only what changed. `set` takes the same three variables with the same defaults, by `rbm set ros2`, or asks for them together with the defaults of colcon and the completion, by `rbm set`.
+- The commands are named as before, `init`, `add`, `set`, `install`, `apply`, `uninstall` and `list`; `update` is `apply`, which restarts only what changed. `set` takes the same three variables with the same defaults, by `rbm set ros2`, or on a panel together with the defaults of colcon and the completion, by `rbm set`.
 - Use trusted commands only: they run as the account the service names, and as `root` when it says so.

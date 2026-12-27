@@ -4,6 +4,7 @@
 //! typing narrows the list. Without one, the same list is numbered and the
 //! answer is read from standard input. A question that takes text can carry
 //! rows under it, as a list has its choices, to take in place of an answer.
+//! [`super::panel`] asks for many settings at once on the same terminal.
 //! Either way, `--force` answers yes to every yes/no question without asking,
 //! and a dry run, or a process nobody can answer, takes the default, so the
 //! same command works unattended. Esc and Ctrl+C cancel the question, and with
@@ -142,7 +143,7 @@ struct Outcome {
 }
 
 /// The controlling terminal, on which a question is drawn and answered.
-struct Terminal {
+pub(in crate::cli::ros) struct Terminal {
     file: std::fs::File,
     /// The row of what was drawn last that the cursor is on, counted from
     /// its first: the row after the last one when it was left to move on.
@@ -151,7 +152,7 @@ struct Terminal {
 
 impl Terminal {
     /// There is none when the process has no terminal to show anything on.
-    fn open() -> Option<Self> {
+    pub(in crate::cli::ros) fn open() -> Option<Self> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -171,16 +172,10 @@ impl Terminal {
         default: usize,
         ticked: &[usize],
     ) -> Option<Outcome> {
-        // Held to the end of the match, `_raw` keeps the terminal raw while
-        // the list is on.
-        let outcome = match RawMode::on() {
-            Ok(_raw) => match self.choose(shell, question, choices, many, default, ticked) {
-                Ok(Some(outcome)) => Some(outcome),
-                // Esc or Ctrl+C: the question is cancelled, not asked another way.
-                Ok(None) => None,
-                // The terminal could not be asked on: the list is numbered.
-                Err(_) => Some(numbered_outcome(shell, question, choices, many, ticked)),
-            },
+        let outcome = match self.ask(shell, question, choices, many, default, ticked) {
+            Ok(Some(outcome)) => Some(outcome),
+            // Esc or Ctrl+C: the question is cancelled, not asked another way.
+            Ok(None) => None,
             // No terminal to ask on: the list is numbered.
             Err(_) => Some(numbered_outcome(shell, question, choices, many, ticked)),
         };
@@ -202,6 +197,42 @@ impl Terminal {
         };
         self.finish(shell, question, &answer);
         outcome
+    }
+
+    /// The keys of one question, the terminal kept raw while they are read:
+    /// `None` when it was cancelled, `Err` when it could not be asked on.
+    fn ask(
+        &mut self,
+        shell: &Shell,
+        question: &str,
+        choices: &[&str],
+        many: bool,
+        default: usize,
+        ticked: &[usize],
+    ) -> std::io::Result<Option<Outcome>> {
+        let raw = RawMode::on()?;
+        let outcome = self.choose(shell, question, choices, many, default, ticked);
+        drop(raw);
+        outcome
+    }
+
+    /// One of `choices`, in place of what was drawn last and with nothing
+    /// left behind once it is answered: for [`super::panel`], which draws
+    /// itself again there. The cursor starts on `default`; `None` when the
+    /// question was cancelled, `Err` when the terminal could not be asked on.
+    pub(in crate::cli::ros) fn pick(
+        &mut self,
+        shell: &Shell,
+        question: &str,
+        choices: &[&str],
+        default: usize,
+    ) -> std::io::Result<Option<usize>> {
+        let raw = RawMode::on()?;
+        let picked = self
+            .choose(shell, question, choices, false, default, &[])
+            .map(|outcome| outcome.and_then(|outcome| outcome.picked));
+        drop(raw);
+        picked
     }
 
     /// The keys of one question, while the terminal is kept raw by the
@@ -291,21 +322,11 @@ impl Terminal {
         required: bool,
         rows: &[&str],
     ) -> Option<Typed> {
-        let entered = match RawMode::on() {
-            Ok(raw) => match self.keys_of_line(shell, label, default, required, rows, &raw) {
-                Ok(Some(entered)) => Some(entered),
-                Ok(None) => None,
-                Err(_) => Some(typed(shell, label, default, required, rows)),
-            },
+        let entered = match self.enter(shell, label, default, required, rows, None) {
+            Ok(Some(entered)) => Some(entered),
+            Ok(None) => None,
             Err(_) => Some(typed(shell, label, default, required, rows)),
-        }
-        // Enter on nothing: the default, as when nobody is there to answer.
-        .map(|entered| match entered {
-            Typed::Text(entered) if entered.is_empty() => {
-                Typed::Text(default.map(str::to_string).unwrap_or_default())
-            }
-            entered => entered,
-        });
+        };
         let answer = match &entered {
             None => "cancelled".to_string(),
             // The transcript says the row by its words.
@@ -316,10 +337,38 @@ impl Terminal {
         entered
     }
 
-    /// The keys of one typed line, while `raw` keeps the terminal raw. What
-    /// Enter gives when nothing is typed stands dim where the text goes. Under
-    /// the text, a row per choice in `rows`: the arrows go down to them and
-    /// back up to the text, and Enter on one takes it in place of an answer.
+    /// A line of text typed on the terminal, or one of the `rows` under it,
+    /// in place of what was drawn last and with nothing left behind once it is
+    /// answered: for [`super::panel`], which draws itself again there. What
+    /// `complaint` says of the answer before stands under the label. Enter on
+    /// nothing gives the default, as when nobody is there to answer; `None`
+    /// when the line was cancelled, `Err` when the terminal could not be
+    /// asked on.
+    pub(in crate::cli::ros) fn enter(
+        &mut self,
+        shell: &Shell,
+        label: &str,
+        default: Option<&str>,
+        required: bool,
+        rows: &[&str],
+        complaint: Option<&str>,
+    ) -> std::io::Result<Option<Typed>> {
+        let raw = RawMode::on()?;
+        let entered = self.keys_of_line(shell, label, default, required, rows, complaint);
+        drop(raw);
+        Ok(entered?.map(|entered| match entered {
+            Typed::Text(entered) if entered.is_empty() => {
+                Typed::Text(default.map(str::to_string).unwrap_or_default())
+            }
+            entered => entered,
+        }))
+    }
+
+    /// The keys of one typed line, while the caller keeps the terminal raw.
+    /// What Enter gives when nothing is typed stands dim where the text goes.
+    /// Under the text, a row per choice in `rows`: the arrows go down to them
+    /// and back up to the text, and Enter on one takes it in place of an
+    /// answer.
     fn keys_of_line(
         &mut self,
         shell: &Shell,
@@ -327,9 +376,8 @@ impl Terminal {
         default: Option<&str>,
         required: bool,
         rows: &[&str],
-        raw: &RawMode,
+        complaint: Option<&str>,
     ) -> std::io::Result<Option<Typed>> {
-        let _ = raw;
         let mut entered = String::new();
         // The row under the cursor, once it leaves the text for one.
         let mut on: Option<usize> = None;
@@ -354,7 +402,12 @@ impl Terminal {
             } else {
                 String::new()
             };
-            let line = Line { shown, rows, on };
+            let line = Line {
+                shown,
+                rows,
+                on,
+                complaint,
+            };
             // The cursor after what was typed, where the person expects it;
             // on a row, after the frame, unseen.
             let at = on
@@ -404,7 +457,7 @@ impl Terminal {
 
     /// Replace what was drawn with a list: each line on a row of its own, cut
     /// short where the terminal ends, so that no line wraps into the next.
-    fn show(&mut self, lines: &[String], width: usize) -> std::io::Result<()> {
+    pub(super) fn show(&mut self, lines: &[String], width: usize) -> std::io::Result<()> {
         let fitted: Vec<String> = lines.iter().map(|line| fitted(line, width)).collect();
         self.frame(&fitted, width, None, "\r\n")
     }
@@ -414,7 +467,7 @@ impl Terminal {
     /// terminal adds no carriage return of its own, and `\n` otherwise. The
     /// cursor is left on the row after the frame, or at `at`, a row and a
     /// column of it.
-    fn frame(
+    pub(super) fn frame(
         &mut self,
         lines: &[String],
         width: usize,
@@ -441,7 +494,7 @@ impl Terminal {
 
     /// The cursor put away until the list is done: the list says where it is
     /// by its highlight, and under the text being typed a cursor is in the way.
-    fn without_cursor(&self) -> Away {
+    pub(super) fn without_cursor(&self) -> Away {
         let mut away = Away(self.file.try_clone().ok());
         away.set(Hide);
         away
@@ -449,10 +502,11 @@ impl Terminal {
 }
 
 /// The cursor of a terminal, shown again when the list is done, however it ends.
-struct Away(Option<std::fs::File>);
+pub(super) struct Away(Option<std::fs::File>);
 
 impl Away {
-    fn set(&mut self, command: impl Command) {
+    /// Put the cursor away again where something in between has shown it.
+    pub(super) fn set(&mut self, command: impl Command) {
         if let Some(file) = self.0.as_mut() {
             let _ = file.write_all(spelled(command).as_bytes());
         }
@@ -576,17 +630,24 @@ struct Line<'a> {
     rows: &'a [&'a str],
     /// The row under the cursor, when it left the text for one.
     on: Option<usize>,
+    /// What was wrong with the answer before, to stand under the label.
+    complaint: Option<&'a str>,
 }
 
 impl Line<'_> {
     /// The lines of one frame on a terminal `width` columns wide: the label,
-    /// the text, a row per choice marked as a list marks its own, and the keys.
+    /// what was wrong with the answer before when there was one, the text, a
+    /// row per choice marked as a list marks its own, and the keys.
     fn lines(&self, shell: &Shell, label: &str, width: usize) -> Vec<String> {
         let color = shell.human_color();
-        let mut lines = vec![
-            fitted(&color.green_bold(label), width),
-            format!("> {}", self.shown),
-        ];
+        let mut lines = vec![fitted(&color.green_bold(label), width)];
+        if let Some(complaint) = self.complaint {
+            lines.push(fitted(
+                &color.yellow_bold(&format!("warning: {complaint}")),
+                width,
+            ));
+        }
+        lines.push(format!("> {}", self.shown));
         for (index, row) in self.rows.iter().enumerate() {
             let here = self.on == Some(index);
             // As a list marks its choices.
@@ -621,7 +682,7 @@ fn hint(many: bool, pages: bool) -> String {
 
 /// How tall and wide the terminal is, in rows and columns; 24 by 80 when it
 /// does not say, as a pseudo-terminal without a size does not.
-fn terminal_size() -> (usize, usize) {
+pub(super) fn terminal_size() -> (usize, usize) {
     size()
         .ok()
         .map(|(width, height)| (usize::from(width), usize::from(height)))
@@ -631,14 +692,14 @@ fn terminal_size() -> (usize, usize) {
 
 /// The choices a terminal `height` rows tall shows at once: above and below
 /// the list stay its question and its keys, and two rows to spare.
-fn rows(height: usize) -> usize {
+pub(super) fn rows(height: usize) -> usize {
     height.saturating_sub(4).clamp(LEAST, MOST)
 }
 
 /// The part of a list of `len` choices that is on the terminal with the choice
 /// under the `cursor`: `rows` of them that follow it when it leaves them, and
 /// stay where they are otherwise. The last page is as full as the first.
-fn window(len: usize, cursor: usize, rows: usize, top: &mut usize) -> Range<usize> {
+pub(super) fn window(len: usize, cursor: usize, rows: usize, top: &mut usize) -> Range<usize> {
     if cursor < *top {
         *top = cursor;
     }
@@ -655,7 +716,7 @@ fn window(len: usize, cursor: usize, rows: usize, top: &mut usize) -> Range<usiz
 
 /// The line as a terminal `width` columns wide shows it, in one row: a longer
 /// one is cut short on the right, with `...` where it was, its colors kept.
-fn fitted(line: &str, width: usize) -> String {
+pub(super) fn fitted(line: &str, width: usize) -> String {
     // One column to spare: at the last, a terminal wraps into the next row.
     let room = width.saturating_sub(1);
     if room < 3 {
@@ -717,25 +778,34 @@ fn tail(text: &str, room: usize) -> &str {
     &text[start..]
 }
 
-/// Raw mode, for as long as a question is on the terminal.
-struct RawMode;
+/// Raw mode, for as long as a question is on the terminal. Questions nest, as
+/// a panel asks one: the terminal stays raw until the last of them is done.
+pub(super) struct RawMode;
+
+/// How many questions keep the terminal raw.
+static RAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl RawMode {
-    fn on() -> std::io::Result<Self> {
+    pub(in crate::cli::ros) fn on() -> std::io::Result<Self> {
+        use std::sync::atomic::Ordering;
         enable_raw_mode()?;
+        RAW.fetch_add(1, Ordering::SeqCst);
         Ok(RawMode)
     }
 }
 
 impl Drop for RawMode {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
+        use std::sync::atomic::Ordering;
+        if RAW.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let _ = disable_raw_mode();
+        }
     }
 }
 
 /// The next key pressed; `None` when the terminal is gone, which is also
 /// what Ctrl+D says: the end of what it will ever give.
-fn key() -> Option<KeyEvent> {
+pub(super) fn key() -> Option<KeyEvent> {
     loop {
         match crossterm::event::read() {
             Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
@@ -754,12 +824,12 @@ fn end_of_input(key: &KeyEvent) -> bool {
 
 /// Enter, when it was typed while the terminal was not yet raw: the
 /// terminal then hands it over as a newline, which is Ctrl+J.
-fn next_line(key: &KeyEvent) -> bool {
+pub(super) fn next_line(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('j') && key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
 /// Escape, and any control key other than the one that stands for Enter.
-fn cancelled(key: &KeyEvent) -> bool {
+pub(super) fn cancelled(key: &KeyEvent) -> bool {
     key.code == KeyCode::Esc
         || (key.modifiers.contains(KeyModifiers::CONTROL)
             && !matches!(
@@ -769,7 +839,7 @@ fn cancelled(key: &KeyEvent) -> bool {
 }
 
 /// The choices that contain what was typed, in the order of the list.
-fn visible(choices: &[&str], filter: &str) -> Vec<usize> {
+pub(super) fn visible(choices: &[&str], filter: &str) -> Vec<usize> {
     let filter = filter.to_lowercase();
     choices
         .iter()
@@ -779,14 +849,14 @@ fn visible(choices: &[&str], filter: &str) -> Vec<usize> {
         .collect()
 }
 
-fn previous(shown: &[usize], cursor: usize) -> usize {
+pub(super) fn previous(shown: &[usize], cursor: usize) -> usize {
     match shown.len() {
         0 => 0,
         len => (cursor + len - 1) % len,
     }
 }
 
-fn next(shown: &[usize], cursor: usize) -> usize {
+pub(super) fn next(shown: &[usize], cursor: usize) -> usize {
     match shown.len() {
         0 => 0,
         len => (cursor + 1) % len,
@@ -1014,6 +1084,7 @@ mod tests {
             shown: "demo".to_string(),
             rows: &rows,
             on: None,
+            complaint: None,
         };
         let lines = line.lines(&shell, "unit_name", 80);
         assert_eq!(
@@ -1043,6 +1114,7 @@ mod tests {
             shown: String::new(),
             rows: &rows,
             on: Some(1),
+            complaint: None,
         };
         let lines = line.lines(&shell, "param", 80);
         assert_eq!("> ", lines[1]);
@@ -1062,10 +1134,24 @@ mod tests {
             shown: "anymal_c".to_string(),
             rows: &[],
             on: None,
+            complaint: None,
         };
         assert_eq!(
             ["robot_name", "> anymal_c"],
             line.lines(&shell, "robot_name", 80).as_slice()
+        );
+
+        // What was wrong with the answer before stands under the label, as a
+        // warning is written elsewhere.
+        let line = Line {
+            shown: "x".to_string(),
+            rows: &[],
+            on: None,
+            complaint: Some("'x' is not on or off"),
+        };
+        assert_eq!(
+            ["param", "warning: 'x' is not on or off", "> x"],
+            line.lines(&shell, "param", 80).as_slice()
         );
     }
 

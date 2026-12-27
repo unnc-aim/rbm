@@ -1,6 +1,6 @@
 //! The ROS 2 DDS environment written into the files a shell reads: by
-//! [`wizard`], which asks for it, and by `rbm set ros2`, which takes it as
-//! flags.
+//! [`panel`], which asks for it with everything else a shell needs, and by
+//! `rbm set ros2`, which takes it as flags.
 //!
 //! Only the variables asked for are written. A flag given without a value, or
 //! no flag at all, takes its default after a confirmation, as the earlier tool
@@ -14,8 +14,8 @@
 
 // The completion engine attaches the completers to the flags of the command.
 pub(in crate::cli) mod build;
+pub(in crate::cli) mod panel;
 pub(in crate::cli) mod values;
-pub(in crate::cli) mod wizard;
 
 use std::path::PathBuf;
 
@@ -60,6 +60,25 @@ impl Syntax {
         }
     }
 
+    /// The value a line gives a variable, read as a shell reads the line:
+    /// `None` where the line assigns something else, or nothing.
+    fn value(self, line: &str, key: &str) -> Option<String> {
+        if self.variable(line) != Some(key) {
+            return None;
+        }
+        let line = line.trim_start();
+        Some(match self {
+            // Spaces around the `=` are allowed, as in writing.
+            Syntax::Shell | Syntax::Environment => unquoted(line.split_once('=')?.1),
+            // `set -gx KEY value`: the word after the key, quoted as fish
+            // reads it.
+            Syntax::Fish => shlex::split(line)?
+                .into_iter()
+                .skip_while(|word| word != key)
+                .nth(1)?,
+        })
+    }
+
     /// The variable a line assigns, when it assigns one.
     fn variable(self, line: &str) -> Option<&str> {
         let line = line.trim_start();
@@ -81,6 +100,41 @@ impl Syntax {
                 is_variable_name(key).then_some(key)
             }
         }
+    }
+}
+
+/// The value in what follows the `=` of an assignment, as a shell reads it:
+/// in double quotes, with what a backslash escapes as it is, in single quotes,
+/// or a bare word up to the next space.
+fn unquoted(text: &str) -> String {
+    let text = text.trim_start();
+    let mut characters = text.chars();
+    match characters.next() {
+        Some('"') => {
+            let mut value = String::new();
+            let mut escaped = false;
+            for character in characters {
+                if escaped {
+                    value.push(character);
+                    escaped = false;
+                } else {
+                    match character {
+                        '\\' => escaped = true,
+                        '"' => break,
+                        character => value.push(character),
+                    }
+                }
+            }
+            value
+        }
+        Some('\'') => characters
+            .take_while(|character| *character != '\'')
+            .collect(),
+        _ => text
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 
@@ -264,6 +318,43 @@ pub(in crate::cli) fn files(options: &Options) -> CliResult<Vec<(PathBuf, Syntax
         }
     }
     Ok(files)
+}
+
+/// What the files say a variable is set to: the value where they agree, or
+/// where only some of them have it; `None` where none does. Where they
+/// disagree, the value of the first comes with the others after it, each by
+/// its file, so that no one of them passes for what every file has.
+pub(in crate::cli) fn current(variable: &str, files: &[(PathBuf, Syntax)]) -> Option<String> {
+    let found: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, syntax)| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            // A file that assigns it twice ends with the last one, as a shell does.
+            text.lines()
+                .filter_map(|line| syntax.value(line, variable))
+                .next_back()
+                .map(|value| (named(path), value))
+        })
+        .collect();
+    let (_, value) = found.first()?;
+    let elsewhere: Vec<String> = found[1..]
+        .iter()
+        .filter(|(_, other)| other != value)
+        .map(|(file, other)| format!("{other} in {file}"))
+        .collect();
+    Some(if elsewhere.is_empty() {
+        value.clone()
+    } else {
+        format!("{value} ({})", elsewhere.join(", "))
+    })
+}
+
+/// A file by its name, as the one next to the others of its directory.
+fn named(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 pub fn run(given: &[Option<Given>; 3], options: &Options, shell: &Shell) -> CliResult<()> {

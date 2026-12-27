@@ -318,6 +318,50 @@ fn a_short_form_of_a_command_completes_on_its_own() {
 }
 
 #[test]
+fn options_come_in_blocks_with_what_the_command_sets_first() {
+    let fixture = fixture();
+    // The variables the command writes first, on their own; then its switches
+    // and the file it acts on; then what every command takes; and help.
+    assert_eq!(
+        concat!(
+            "--domain-id\n--rmw\n--localhost-only\n--force\n--dry-run\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "set", "ros2", "--"])
+    );
+    assert_eq!(
+        concat!(
+            "--symlink-install\n--merge-install\n--continue-on-error\n--executor\n",
+            "--parallel-workers\n--cmake-args\n--cmake-target\n--dry-run\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "set", "build", "--"])
+    );
+    // The subcommands come before the options, which keep their blocks.
+    assert_eq!(
+        concat!(
+            "ros2\ncompletion\nbuild\nhelp\n--recommended\n--force\n--dry-run\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "set", ""])
+    );
+    // A switch of the command that asks nothing stands with the switches,
+    // whatever it is called, and the short options take their blocks too.
+    assert_eq!(
+        "--domain-id\n--rmw\n--localhost-only\n-f\n-d\n--global\n--color\n-v\n-q\n-h",
+        offered("bash", &fixture.root, &["rbm", "set", "ros2", "-"])
+    );
+    assert_eq!(
+        concat!(
+            "--all-packages\n--external\n--apply\n--list\n--launch\n--run\n--argument\n",
+            "--param\n--params-file\n--name\n--description\n--replace\n--yes\n--config\n",
+            "--user\n--global\n--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "add", ""])
+    );
+}
+
+#[test]
 fn upgrade_offers_what_it_takes() {
     let fixture = fixture();
     // It works on no file of a workspace, so it offers no scope.

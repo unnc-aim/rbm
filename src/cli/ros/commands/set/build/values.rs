@@ -14,6 +14,110 @@ use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::colcon::defaults::{self, Value, key};
 
+/// What an option of `colcon build` takes, and how the file tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) enum Rule {
+    /// A flag: a default when it is in the file, and no default when it is
+    /// not, as `false` would only be what colcon starts with.
+    Flag,
+    /// How many packages are built at once: `parallel`, or `sequential`.
+    Executor,
+    /// A number of packages built at once.
+    Workers,
+    /// A line of arguments, as the words of it.
+    Words,
+    /// A word.
+    Word,
+}
+
+impl Rule {
+    /// What the file gets for what was typed: `None` takes the option out,
+    /// as `off` does.
+    pub fn taken(self, text: &str) -> CliResult<Option<Value>> {
+        let off = text.eq_ignore_ascii_case("off");
+        match self {
+            Rule::Flag => Ok((text == "on").then_some(Value::Bool(true))),
+            Rule::Executor => Ok(match text {
+                word @ ("parallel" | "sequential") => Some(Value::Str(word.to_string())),
+                _ => None,
+            }),
+            Rule::Workers => Ok(if off {
+                None
+            } else {
+                Some(Value::Int(number(text)?))
+            }),
+            Rule::Words => Ok(if off {
+                None
+            } else {
+                Some(Value::Seq(words(text)?))
+            }),
+            Rule::Word => Ok(if off {
+                None
+            } else {
+                Some(Value::Str(text.to_string()))
+            }),
+        }
+    }
+
+    /// What the file has for the option, as it would be typed on a command
+    /// line; `None` where it has nothing of it.
+    pub fn shown(self, value: Option<&Value>) -> Option<String> {
+        let value = value?;
+        Some(match (self, value) {
+            (Rule::Flag, Value::Bool(true)) => "on".to_string(),
+            (Rule::Executor | Rule::Word, Value::Str(word)) => word.clone(),
+            (Rule::Workers, Value::Int(number)) => number.to_string(),
+            // A list is its words, as they are typed on a command line.
+            (Rule::Words, Value::Seq(items)) => items
+                .iter()
+                .map(scalar)
+                .collect::<Option<Vec<_>>>()
+                .map_or_else(
+                    || text(value),
+                    |words| {
+                        words
+                            .iter()
+                            .map(|word| quoted(word))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    },
+                ),
+            _ => text(value),
+        })
+    }
+}
+
+/// A scalar of the file as a word.
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::Str(word) => Some(word.clone()),
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) => Some(text(value)),
+        _ => None,
+    }
+}
+
+/// A word as it is typed on a command line: as it is where nothing would
+/// split it, in single quotes where a space or a quote is in it.
+fn quoted(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word.chars().all(|character| {
+            character.is_ascii_alphanumeric() || "_./:=@%^+,-".contains(character)
+        });
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// The value as it stands on a line of the file, without its key.
+fn text(value: &Value) -> String {
+    Value::line("x", value)
+        .strip_prefix("x: ")
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// What the flags ask of the file: each option with the value to set it to,
 /// or with `None` to take it out. Only what was given is in it.
 pub(super) fn entries(settings: &BuildSettings) -> CliResult<Vec<(String, Option<Value>)>> {
@@ -24,47 +128,33 @@ pub(super) fn entries(settings: &BuildSettings) -> CliResult<Vec<(String, Option
         (settings.continue_on_error, "--continue-on-error"),
     ] {
         if let Some(switch) = given {
-            // A flag is a default when it is in the file, and no default when
-            // it is not: `false` would only be what colcon starts with.
-            let on = (switch == Switch::On).then_some(Value::Bool(true));
-            wanted.push((key(name), on));
+            let typed = if switch == Switch::On { "on" } else { "off" };
+            wanted.push((key(name), Rule::Flag.taken(typed)?));
         }
     }
-    if let Some(executor) = settings.executor {
-        let value = match executor {
-            Executor::Parallel => Some(Value::Str("parallel".to_string())),
-            Executor::Sequential => Some(Value::Str("sequential".to_string())),
-            Executor::Off => None,
-        };
-        wanted.push((key("--executor"), value));
-    }
     // What takes a word takes `off` as well, to be taken out.
-    if let Some(workers) = &settings.parallel_workers {
-        let value = match workers.as_str() {
-            "off" => None,
-            text => Some(Value::Int(number(text)?)),
+    if let Some(executor) = settings.executor {
+        let typed = match executor {
+            Executor::Parallel => "parallel",
+            Executor::Sequential => "sequential",
+            Executor::Off => "off",
         };
-        wanted.push((key("--parallel-workers"), value));
+        wanted.push((key("--executor"), Rule::Executor.taken(typed)?));
+    }
+    if let Some(workers) = &settings.parallel_workers {
+        wanted.push((key("--parallel-workers"), Rule::Workers.taken(workers)?));
     }
     if let Some(arguments) = &settings.cmake_args {
-        let value = match arguments.as_str() {
-            "off" => None,
-            line => Some(Value::Seq(words(line)?)),
-        };
-        wanted.push((key("--cmake-args"), value));
+        wanted.push((key("--cmake-args"), Rule::Words.taken(arguments)?));
     }
     if let Some(target) = &settings.cmake_target {
-        let value = match target.as_str() {
-            "off" => None,
-            target => Some(Value::Str(target.to_string())),
-        };
-        wanted.push((key("--cmake-target"), value));
+        wanted.push((key("--cmake-target"), Rule::Word.taken(target)?));
     }
     Ok(wanted)
 }
 
 /// A number of packages to build at once, as colcon takes it.
-fn number(text: &str) -> CliResult<i64> {
+pub(in crate::cli) fn number(text: &str) -> CliResult<i64> {
     text.parse::<i64>()
         .ok()
         .filter(|number| *number >= 0)
@@ -79,7 +169,7 @@ fn number(text: &str) -> CliResult<i64> {
 }
 
 /// A line of cmake arguments as the words of it, split as a shell would.
-fn words(line: &str) -> CliResult<Vec<Value>> {
+pub(in crate::cli) fn words(line: &str) -> CliResult<Vec<Value>> {
     shlex::split(line)
         .map(|words| words.into_iter().map(Value::Str).collect())
         .ok_or_else(|| {
@@ -258,6 +348,40 @@ mod tests {
             error.message().contains("a quote is not closed"),
             "{}",
             error.message()
+        );
+    }
+
+    #[test]
+    fn what_the_file_has_is_shown_as_it_would_be_typed() {
+        assert_eq!(
+            Some("on".to_string()),
+            Rule::Flag.shown(Some(&Value::Bool(true)))
+        );
+        assert_eq!(None, Rule::Flag.shown(None));
+        assert_eq!(
+            Some("sequential".to_string()),
+            Rule::Executor.shown(Some(&Value::Str("sequential".to_string())))
+        );
+        assert_eq!(
+            Some("4".to_string()),
+            Rule::Workers.shown(Some(&Value::Int(4)))
+        );
+        // The words of a list: bare where nothing would split them, in single
+        // quotes where a space, a quote or nothing is in the word.
+        let list = Value::Seq(vec![
+            Value::Str("-DA=1".to_string()),
+            Value::Str("-DB=2 3".to_string()),
+            Value::Str("it's".to_string()),
+            Value::Str(String::new()),
+        ]);
+        assert_eq!(
+            Some("-DA=1 '-DB=2 3' 'it'\\''s' ''".to_string()),
+            Rule::Words.shown(Some(&list))
+        );
+        // What is not the rule's own is the text of the file.
+        assert_eq!(
+            Some("\"a b\"".to_string()),
+            Rule::Words.shown(Some(&Value::Str("a b".to_string())))
         );
     }
 }

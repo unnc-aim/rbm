@@ -285,54 +285,86 @@ fn a_variable_without_a_value_is_taken_out_from_wherever_the_file_has_it() {
 }
 
 #[test]
-fn the_three_rows_under_a_question_set_everything() {
-    use super::wizard::{Completion, Setup};
-    use crate::cli::ros::colcon::defaults::Value;
-
-    fn pair((name, value): &(String, Option<String>)) -> (&str, Option<String>) {
-        (name.as_str(), value.clone())
+fn a_line_is_read_as_a_shell_reads_it() {
+    // bash and zsh; `pam_env` spells it without the export.
+    for (syntax, prefix) in [(Syntax::Shell, "export "), (Syntax::Environment, "")] {
+        let line = |text: &str| format!("{prefix}{text}");
+        assert_eq!(
+            Some("42".to_string()),
+            syntax.value(&line("ROS_DOMAIN_ID=42"), "ROS_DOMAIN_ID")
+        );
+        // Quoted, as rbm writes it, and with what a backslash escapes.
+        assert_eq!(
+            Some("42 7".to_string()),
+            syntax.value(&line("ROS_DOMAIN_ID=\"42 7\""), "ROS_DOMAIN_ID")
+        );
+        assert_eq!(
+            Some("a\"b".to_string()),
+            syntax.value(&line("ROS_DOMAIN_ID=\"a\\\"b\""), "ROS_DOMAIN_ID")
+        );
+        assert_eq!(
+            Some("1 2".to_string()),
+            syntax.value(&line("ROS_DOMAIN_ID='1 2' # c"), "ROS_DOMAIN_ID")
+        );
+        // Spaces around the `=`, a comment after a bare word, and nothing as a value.
+        assert_eq!(
+            Some("42".to_string()),
+            syntax.value(&line("ROS_DOMAIN_ID = 42 # c"), "ROS_DOMAIN_ID")
+        );
+        assert_eq!(
+            Some(String::new()),
+            syntax.value(&line("ROS_DOMAIN_ID="), "ROS_DOMAIN_ID")
+        );
+        // Another variable, or a commented line: nothing.
+        assert_eq!(
+            None,
+            syntax.value(&line("ROS_DOMAIN_ID42=1"), "ROS_DOMAIN_ID")
+        );
+        assert_eq!(
+            None,
+            syntax.value(&format!("# {prefix}ROS_DOMAIN_ID=1"), "ROS_DOMAIN_ID")
+        );
+        assert_eq!(
+            None,
+            syntax.value(&line("PATH=$PATH:/opt/ros/jazzy/bin"), "ROS_DOMAIN_ID")
+        );
     }
-    fn option((name, value): &(String, Option<Value>)) -> (&str, Option<Value>) {
-        (name.as_str(), value.clone())
-    }
-
-    // What rbm recommends: CycloneDDS only where it is installed.
-    let with = Setup::recommended("42", true);
+    // fish: the word after the key.
     assert_eq!(
-        vec![
-            ("ROS_DOMAIN_ID", Some("42".to_string())),
-            ("RMW_IMPLEMENTATION", Some("rmw_cyclonedds_cpp".to_string())),
-            ("ROS_LOCALHOST_ONLY", Some("1".to_string())),
-        ],
-        with.ros.iter().map(pair).collect::<Vec<_>>()
+        Some("42".to_string()),
+        Syntax::Fish.value("set -gx ROS_DOMAIN_ID 42", "ROS_DOMAIN_ID")
     );
     assert_eq!(
-        [("symlink-install", Some(Value::Bool(true)))],
-        with.colcon.iter().map(option).collect::<Vec<_>>()[..]
+        Some("4 2".to_string()),
+        Syntax::Fish.value("set -g ROS_DOMAIN_ID \"4 2\"", "ROS_DOMAIN_ID")
     );
-    assert_eq!(Completion::Install, with.completion);
-    let without = Setup::recommended("42", false);
-    assert_eq!(2, without.ros.len());
-    assert_eq!(with.colcon, without.colcon);
-
-    // What ROS 2 and colcon start with, written out.
-    let defaults = Setup::defaults();
     assert_eq!(
-        vec![
-            ("ROS_DOMAIN_ID", Some("0".to_string())),
-            ("RMW_IMPLEMENTATION", None),
-            ("ROS_LOCALHOST_ONLY", Some("0".to_string())),
-        ],
-        defaults.ros.iter().map(pair).collect::<Vec<_>>()
+        None,
+        Syntax::Fish.value("set -gx ROS_LOCALHOST_ONLY 1", "ROS_DOMAIN_ID")
     );
-    assert_eq!(7, defaults.colcon.len());
-    assert!(defaults.colcon.iter().all(|(_, value)| value.is_none()));
-    assert_eq!(Completion::Leave, defaults.completion);
+}
 
-    // Nothing of rbm's left.
-    let clear = Setup::clear();
-    assert_eq!(3, clear.ros.len());
-    assert!(clear.ros.iter().all(|(_, value)| value.is_none()));
-    assert_eq!(defaults.colcon, clear.colcon);
-    assert_eq!(Completion::Remove, clear.completion);
+#[test]
+fn what_the_files_say_a_variable_is_follows_the_last_line_and_names_a_disagreement() {
+    let home = tempfile::tempdir().unwrap();
+    let (bash, zsh) = (home.path().join(".bashrc"), home.path().join(".zshrc"));
+    let files = [(bash.clone(), Syntax::Shell), (zsh.clone(), Syntax::Shell)];
+    // Nothing where no file has it, a missing file among them.
+    assert_eq!(None, current("ROS_DOMAIN_ID", &files));
+    std::fs::write(
+        &bash,
+        "# my rc\nexport ROS_DOMAIN_ID=42\nexport ROS_DOMAIN_ID=43\n",
+    )
+    .unwrap();
+    // The last line, as a shell ends with it.
+    assert_eq!(Some("43".to_string()), current("ROS_DOMAIN_ID", &files));
+    std::fs::write(&zsh, "export ROS_DOMAIN_ID=43\n").unwrap();
+    assert_eq!(Some("43".to_string()), current("ROS_DOMAIN_ID", &files));
+    // A disagreement is named by its file, after the value of the first.
+    std::fs::write(&zsh, "export ROS_DOMAIN_ID=7\n").unwrap();
+    assert_eq!(
+        Some("43 (7 in .zshrc)".to_string()),
+        current("ROS_DOMAIN_ID", &files)
+    );
+    assert_eq!(None, current("ROS_LOCALHOST_ONLY", &files));
 }

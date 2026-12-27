@@ -11,11 +11,39 @@ use super::{LONG_VERSION, VERSION};
 
 /// Where a help page lists an option, after the common ones, which come first
 /// as they do in Cargo: the command's own, then its switches, then the file
-/// it acts on.
+/// it acts on. Tab offers the same three as blocks of their own, the first
+/// of them first; see [`block`]. Every option has a place on a page: one
+/// without is listed with help, at 999.
 const OWN: usize = 10;
-const SWITCHES: usize = 20;
-const SCOPE: usize = 30;
+const SWITCHES: usize = 40;
+const SCOPE: usize = 50;
 const COMMON: usize = 0;
+
+/// A block of the options Tab offers, the first of them first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::cli) enum Block {
+    /// What the command sets.
+    Own,
+    /// Its switches, and the file it acts on.
+    Switches,
+    /// What every command takes.
+    Common,
+    /// Help, and version.
+    Last,
+}
+
+/// The block an option is offered in: what the command sets first, on its
+/// own, then its switches and the file it acts on, then what every command
+/// takes, and help last. The option's place on its help page says which it
+/// is; `id` is the name clap knows it by.
+pub(in crate::cli) fn block(id: &str, place: usize) -> Block {
+    match id {
+        "help" | "version" => Block::Last,
+        _ if place >= SWITCHES => Block::Switches,
+        _ if place >= OWN => Block::Own,
+        _ => Block::Common,
+    }
+}
 
 /// What rbm is, in one line: the `about` of the command, and the line under
 /// the picture over its help page.
@@ -259,7 +287,7 @@ pub struct Choices {
     #[arg(long, display_order = OWN + 11)]
     pub replace: bool,
     /// Ask nothing: the first way to run it, and the defaults for the rest
-    #[arg(short, long, display_order = OWN + 12)]
+    #[arg(short, long, display_order = SWITCHES)]
     pub yes: bool,
 }
 
@@ -481,20 +509,20 @@ pub enum Commands {
 
     /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
     Set {
-        /// None for the wizard, which asks; `ros2`, `completion` and `build` do one of them each
+        /// None for the panel, which asks; `ros2`, `completion` and `build` do one of them each
         #[command(subcommand)]
         command: Option<SetCommand>,
         /// Take the values rbm recommends for everything, and ask nothing
         #[arg(long, display_order = OWN)]
         recommended: bool,
         /// For every user of the machine, in /etc, instead of this user
-        #[arg(long, display_order = OWN + 1)]
+        #[arg(long, display_order = SCOPE)]
         global: bool,
-        /// Ask nothing: every question takes its default, the value rbm recommends
-        #[arg(short, long, display_order = OWN + 2)]
+        /// Ask nothing: the values rbm recommends, without the panel
+        #[arg(short, long, display_order = SWITCHES)]
         force: bool,
-        /// List what would be written, every question taking its default, and write nothing
-        #[arg(short, long, display_order = OWN + 3)]
+        /// List what would be written and write nothing; saving the panel only lists
+        #[arg(short, long, display_order = SWITCHES + 1)]
         dry_run: bool,
     },
 
@@ -744,7 +772,7 @@ pub enum SetCommand {
         )]
         localhost_only: Option<String>,
         /// Write into /etc for every user instead of the files of this user
-        #[arg(long, display_order = OWN + 3)]
+        #[arg(long, display_order = SCOPE)]
         global: bool,
         #[command(flatten)]
         confirm: Confirmation,
@@ -759,7 +787,7 @@ pub enum SetCommand {
         #[command(flatten)]
         settings: BuildSettings,
         /// Write /etc/colcon/defaults.yaml, and point every shell of the machine at it
-        #[arg(long, display_order = OWN + 7)]
+        #[arg(long, display_order = SCOPE)]
         global: bool,
         #[command(flatten)]
         plan: Plan,
@@ -885,20 +913,20 @@ pub enum CompletionCommand {
         )]
         shell: Vec<CompletionShell>,
         /// Install into system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        #[arg(long, conflicts_with = "user", display_order = SCOPE)]
         global: bool,
         /// Install into the current user's completion directories
-        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
+        #[arg(long, conflicts_with = "global", display_order = SCOPE + 1)]
         user: bool,
         /// Leave shell startup files alone, even where a shell needs a hook to load its completion
-        #[arg(long, display_order = OWN + 3)]
+        #[arg(long, display_order = SWITCHES)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
         #[arg(
             long,
             value_name = "DIR",
             add = super::completions::directory_completer(),
-            display_order = OWN + 4
+            display_order = SCOPE + 2
         )]
         root: Option<PathBuf>,
     },
@@ -914,20 +942,20 @@ pub enum CompletionCommand {
         )]
         shell: Vec<CompletionShell>,
         /// Remove from system-wide completion directories (default when running as root)
-        #[arg(long, conflicts_with = "user", display_order = OWN + 1)]
+        #[arg(long, conflicts_with = "user", display_order = SCOPE)]
         global: bool,
         /// Remove from the current user's completion directories
-        #[arg(long, conflicts_with = "global", display_order = OWN + 2)]
+        #[arg(long, conflicts_with = "global", display_order = SCOPE + 1)]
         user: bool,
         /// Leave shell startup files alone and only remove the completion files
-        #[arg(long, display_order = OWN + 3)]
+        #[arg(long, display_order = SWITCHES)]
         no_rc: bool,
         /// Stage files under this directory instead of the real root (for packaging and testing)
         #[arg(
             long,
             value_name = "DIR",
             add = super::completions::directory_completer(),
-            display_order = OWN + 4
+            display_order = SCOPE + 2
         )]
         root: Option<PathBuf>,
     },

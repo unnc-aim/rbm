@@ -73,7 +73,7 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             own.force = *force;
             own.dry_run = *dry_run;
             match command {
-                None => set::wizard::run(*recommended, &own, shell),
+                None => set::panel::run(*recommended, &own, shell),
                 Some(SetCommand::Ros2 {
                     domain_id,
                     rmw,
@@ -153,8 +153,8 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
     }
 }
 
-/// `--recommended` is the wizard of `rbm set` without its questions: it sets
-/// everything at once, and a subcommand says to do one thing.
+/// `--recommended` is `rbm set` without its panel: it sets everything at
+/// once, and a subcommand says to do one thing.
 fn no_other(recommended: bool, subcommand: &str) -> CliResult<()> {
     if recommended {
         return Err(CliError::with_help(

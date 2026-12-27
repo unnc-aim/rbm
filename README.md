@@ -175,7 +175,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm logs [SERVICE…]`                        | `log`       | Follows the logs of the services                                                                                                 |
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
-| `rbm set ros2 … \| completion … \| build …`  |             | Sets up the shell for ROS 2: the DDS variables, the defaults of colcon and the completion; asks, or takes what rbm recommends    |
+| `rbm set ros2 … \| completion … \| build …`  |             | Sets up the shell for ROS 2: the DDS variables, the defaults of colcon and the completion; on a panel, or what rbm recommends    |
 | `rbm upgrade`                                |             | Replaces rbm with the latest release, where it was installed                                                                     |
 
 A short form is the same command under a shorter spelling: `rbm ls` is `rbm list`. It takes the same options, and it completes on its own.
@@ -195,7 +195,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | --------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `-c`, `--user`, `--global`  | Every command but `set` and `upgrade`                                                       | Which `rbm.toml` is worked on                                                          |
 | `-a`, `--all`               | `install`, `apply`, `uninstall`, and `start` with its kind                                  | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
-| `-f`, `--force`             | `init`, `install`, `apply`, `uninstall`, `prune`, `set`, `submodule add` and `remove`       | Take yes for every question, and in `rbm set` the default of each                      |
+| `-f`, `--force`             | `init`, `install`, `apply`, `uninstall`, `prune`, `set`, `submodule add` and `remove`       | Take yes for every question, in `rbm set` what rbm recommends                          |
 | `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2` and `build`, and `upgrade`      | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                               | As in Cargo: coloring, diagnostic details, no status lines                             |
 
@@ -217,7 +217,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
-- **`set`** — The wizard over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
+- **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
 - **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index. **Requires root for all users.** See [Upgrade](#upgrade).
 
 ### Exit codes
@@ -247,7 +247,8 @@ Completion is dynamic. Each installed file is a small registration script that a
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm set build` offers `on` and `off` for each of its flags, and what colcon takes for the others, `off` with them; what the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
-- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion` and `build`, and `--recommended`, `--global`, `--force` and `--dry-run`.
+- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion` and `build`, then `--recommended`, `--force`, `--dry-run` and `--global`.
+- Options come in blocks, what the command sets first: `rbm set ros2 --<Tab>` offers `--domain-id`, `--rmw` and `--localhost-only`, then `--force`, `--dry-run` and `--global`, then what every command takes, and `--help` last.
 
 | Shell | Works after install                |
 | ----- | ---------------------------------- |
@@ -388,25 +389,29 @@ The defaults of colcon apply as well: an option written by [`rbm set build`](#de
 
 ## Setting up the shell (`rbm set`)
 
-`rbm set` asks for what a shell needs to work with the services, then writes it all: the DDS variables, the default rbm recommends for `colcon build`, and the shell completion. The files are this user's; with `--global` they are those of the machine, and the password is asked for before the first question.
+`rbm set` opens a panel of what a shell needs to work with the services, each setting a row with what the files have now: the DDS variables, the defaults of `colcon build`, and the completion of each shell. The files are this user's; with `--global` they are those of the machine, and the password is asked for before the panel opens.
 
 ```bash
-rbm set                  # the wizard
+rbm set                  # the panel
 rbm set --recommended    # the values rbm recommends, without a question
-rbm set --dry-run        # lists what the wizard would write, and asks nothing
+rbm set --dry-run        # the panel too, where saving only lists what would be written
 ```
 
-| Question                         | Default                                                        |
-|----------------------------------|----------------------------------------------------------------|
-| `ROS_DOMAIN_ID`                  | The domain the nearest `rbm.toml` gives its services, else `0` |
-| `RMW_IMPLEMENTATION`             | `rmw_cyclonedds_cpp`, where CycloneDDS is installed            |
-| `ROS_LOCALHOST_ONLY`             | `1`, the traffic of ROS stays on this machine                  |
-| `colcon build --symlink-install` | On: the sources are linked into the install                    |
-| Shell completion                 | Installed, for the shells that are without it                  |
+- The arrows move, PgUp and PgDn by a page, and typing narrows the rows, as in the lists of [`rbm add`](#adding-services-interactively-rbm-add). Enter changes the row under the cursor: a list of its values, or a line to type with them under it. `unset` takes the setting out of the files, and a value that makes no sense is said there and asked again.
+- Nothing is written until the panel is saved, on its **`save`** row or with **Ctrl+S**. A changed row shows what will be written and what is there now, as `0 (was 42)`, and the title says how many rows there are to write. Esc leaves without writing, after asking where a row was changed.
+- Three rows set every setting at once: **all recommended**, the values rbm recommends; **all defaults**, what ROS 2 and colcon start with, written out; **all clear**, nothing of rbm's left in the files.
 
-Under every question stand three rows that answer all of them at once: **all recommended**, the values of the table; **all defaults**, what ROS 2 and colcon start with, written out, the completion left as it is; **all clear**, the three variables, the defaults of colcon and the completion taken out. Where nobody can answer, as with `--recommended`, `--force` or a dry run, every question takes its default.
+| Setting               | What rbm recommends                                             |
+| --------------------- | --------------------------------------------------------------- |
+| `ROS_DOMAIN_ID`       | The domain the nearest `rbm.toml` gives its services, else `0`  |
+| `RMW_IMPLEMENTATION`  | `rmw_cyclonedds_cpp`, where CycloneDDS is installed             |
+| `ROS_LOCALHOST_ONLY`  | `1`, the traffic of ROS stays on this machine                   |
+| `--symlink-install`   | On: the sources are linked into the install                     |
+| Shell completion      | Installed, for the shells that are without it                   |
 
-`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. The subcommands do one of the three each, with options in place of the questions: `ros2` below, `completion` and `build`.
+Where nobody can answer, as with `--recommended`, `--force` or without a terminal, the recommended values are written.
+
+`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. The subcommands do one of the three each, with options in place of the rows: `ros2` below, `completion` and `build`.
 
 ## ROS DDS environment (`rbm set ros2`)
 
@@ -776,7 +781,7 @@ A classic ROS 2 symptom, and the main reason `rbm set` exists. It is almost alwa
 - **Foxglove** reaches the data *through the Foxglove Bridge service*, so it sees whatever the bridge sees, whatever the terminal says.
 - An **interactive shell** uses its own DDS settings. Where they differ from the services', `ros2` ends up on another domain than the stack, so the topics look missing.
 
-`rbm set` aligns a shell with the services in one shot: it asks for the three variables, with the domain the nearest `rbm.toml` gives as the one to start from. `rbm set ros2` writes them without the other questions:
+`rbm set` aligns a shell with the services in one shot: its panel shows the three variables with what the files have, and recommends the domain the nearest `rbm.toml` gives. `rbm set ros2` writes them without the panel:
 
 ```bash
 rbm set ros2 --domain-id 42     # the domain the services run with
@@ -871,7 +876,7 @@ src/
         │   ├── lifecycle.rs     # start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
         │   ├── submodule/       # status, add and remove
-        │   └── set/             # the ROS DDS variables, and build/ for the defaults of colcon
+        │   └── set/             # the ROS DDS variables, panel/ for the panel of rbm set, build/ for colcon's defaults
         ├── config/              # rbm.toml: what it says, the nearest one, and editing it in place
         ├── deploy/              # the unit files and the plists, and the service manager brought in line with them
         │   ├── mod.rs           # install, apply, uninstall and prune, step by step
@@ -884,7 +889,7 @@ src/
         │   └── launchd.rs       # the calls to launchctl
         ├── inspect/             # distro.rs, the ROS installations; introspect.rs, the packages
         ├── colcon/              # the build tool of a workspace: its options, its defaults file, the packages in the sources
-        └── terminal/            # prompt.rs asks on the terminal; diff.rs shows what changed
+        └── terminal/            # prompt.rs asks on the terminal, panel.rs is a panel of settings; diff.rs shows what changed
 ```
 
 Tests sit at the end of the file they test while they are short. Past about 200 lines, or when the module is a directory, they move beside the code as `tests.rs` next to its `mod.rs`. The integration tests under `tests/` are one file per subject, with what they share in `tests/support/`.

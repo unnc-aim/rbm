@@ -200,6 +200,35 @@ pub fn on_the_terminal(
     keys: &[u8],
     size: Option<&str>,
 ) -> Shown {
+    pressing(
+        directory,
+        variables,
+        arguments,
+        &[Pressed { wait_for, keys }],
+        size,
+    )
+}
+
+/// Keys for [`pressing`], with what the terminal shows before they are
+/// pressed: `wait_for` in what came after the keys before them, or, with
+/// nothing to wait for, a frame that is whole.
+#[derive(Debug, Clone, Copy)]
+pub struct Pressed<'a> {
+    pub wait_for: Option<&'a str>,
+    pub keys: &'a [u8],
+}
+
+/// As [`on_the_terminal`], with `presses` one after the other, each once the
+/// terminal has shown what it waits for. Keys that follow one another with
+/// nothing between are read as one, as Esc and what comes right after it, so
+/// a key that must be read on its own is a press of its own.
+pub fn pressing(
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+    presses: &[Pressed<'_>],
+    size: Option<&str>,
+) -> Shown {
     let program = env!("CARGO_BIN_EXE_rbm");
     let line = match size {
         Some(size) => {
@@ -252,30 +281,48 @@ pub fn on_the_terminal(
         }
     });
     let started = std::time::Instant::now();
-    let mut pressed = false;
+    // The presses made so far, and what the terminal had shown when the last
+    // of them was made.
+    let mut made = 0;
+    let mut mark = 0;
+    let mut seen = 0;
+    let mut quiet = started;
     while !reader.is_finished() {
         if started.elapsed() > Duration::from_secs(60) {
             let _ = child.kill();
             break;
         }
-        // With a question to wait for, once its text has come up; without
-        // one, once the program has had a moment to start.
-        let ready = {
+        if made == presses.len() {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        let (length, ready) = {
             let shown = shown.lock().unwrap();
-            wait_for.map_or_else(
-                || started.elapsed() > Duration::from_millis(1500),
-                |text| {
-                    shown
+            if shown.len() != seen {
+                seen = shown.len();
+                quiet = std::time::Instant::now();
+            }
+            let since = &shown[mark..];
+            (
+                shown.len(),
+                match presses[made].wait_for {
+                    Some(text) => since
                         .windows(text.len())
-                        .any(|window| window == text.as_bytes())
+                        .any(|window| window == text.as_bytes()),
+                    // With nothing to wait for, the program has had a moment
+                    // to start; after a press, once what it drew is whole.
+                    None if made == 0 => started.elapsed() > Duration::from_millis(1500),
+                    None => mark < shown.len() && quiet.elapsed() > Duration::from_millis(300),
                 },
             )
         };
-        if ready && !pressed {
+        if ready {
             std::thread::sleep(Duration::from_millis(300));
-            let _ = stdin.write_all(keys);
+            let _ = stdin.write_all(presses[made].keys);
             let _ = stdin.flush();
-            pressed = true;
+            mark = length;
+            made += 1;
+            quiet = std::time::Instant::now();
         }
         std::thread::sleep(Duration::from_millis(50));
     }

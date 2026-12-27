@@ -10,6 +10,7 @@
 
 pub(in crate::cli) mod values;
 
+use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::{BuildSettings, Options};
@@ -35,8 +36,8 @@ pub fn run(settings: &BuildSettings, options: &Options, shell: &Shell) -> CliRes
 }
 
 /// Root where it is needed, and a file only root may write: asked for before
-/// the first question of the wizard, as the answer would be asked for again
-/// as root. Where this shell reads the defaults of the machine, that is said.
+/// the panel of `rbm set` opens, as the answer would be asked for again as
+/// root. Where this shell reads the defaults of the machine, that is said.
 pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
     if options.global {
         if !options.dry_run {
@@ -62,6 +63,23 @@ pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
         ));
     }
     super::super::require_writable(options, shell, &path)
+}
+
+/// What the file of the scope has set for `colcon build` now: its `build`
+/// block, empty where there is none. A file colcon cannot read is refused
+/// here, as it is when something is written into it.
+pub(in crate::cli) fn set_now(options: &Options) -> CliResult<IndexMap<String, Value>> {
+    let path = file(options)?;
+    let document = Value::parse(&read(&path)?).map_err(|unreadable| refused(&path, unreadable))?;
+    Ok(document.build().cloned().unwrap_or_default())
+}
+
+/// The file of defaults this shell reads, or with `--global` that of the machine.
+fn file(options: &Options) -> CliResult<PathBuf> {
+    if options.global {
+        return Ok(PathBuf::from(MACHINE));
+    }
+    Ok(defaults::read_from(&current_account()?.home))
 }
 
 /// The options written into the file of defaults, this user's or with
@@ -142,11 +160,7 @@ fn write_file(
 
 /// What the file has set for `colcon build` now.
 fn show(options: &Options, shell: &Shell) -> CliResult<()> {
-    let path = if options.global {
-        PathBuf::from(MACHINE)
-    } else {
-        defaults::read_from(&current_account()?.home)
-    };
+    let path = file(options)?;
     let document = Value::parse(&read(&path)?).map_err(|unreadable| refused(&path, unreadable))?;
     let Some(block) = document.build().filter(|block| !block.is_empty()) else {
         shell.result(format!(

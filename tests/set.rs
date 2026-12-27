@@ -7,8 +7,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use support::on_a_terminal;
-
 fn home() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join(".bashrc"), "# my bashrc\n").unwrap();
@@ -610,36 +608,51 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
     }
 }
 
-/// Whether the wizard has a completion to see to in `home`: where every
-/// shell of this machine has it already, it is neither asked for nor written.
+/// Whether `rbm set` has a completion to see to in `home`: where every shell
+/// of this machine has it already, it is neither asked for nor written.
 fn plans_the_completion(home: &Path) -> bool {
-    text(&wizard(home, &["set", "--dry-run"])).contains("the completion of")
+    text(&unanswered(home, home, &["set", "--dry-run"])).contains("the completion of")
 }
 
-/// `rbm set` with the home directory of the test as its home, in a shell
-/// that names no domain and no distribution, so that the questions start the
-/// same way everywhere, and with nobody to answer them.
-fn wizard(home: &Path, arguments: &[&str]) -> Output {
+/// `rbm set` with the home directory of the test as its home, run in
+/// `directory`, in a session of its own so that there is no terminal to ask on
+/// whatever terminal runs the test, in a shell that names no domain and no
+/// distribution so that it starts the same way everywhere, and with nobody to
+/// answer.
+fn unanswered(home: &Path, directory: &Path, arguments: &[&str]) -> Output {
+    use std::os::unix::process::CommandExt;
+
     let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    // SAFETY: called in the child between fork and exec, where only setsid
+    // runs; should that fail, the terminal this test has is kept.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
     command
         .args(arguments)
         .env("HOME", home)
+        // The files of the completion follow the XDG variables: kept inside the home of the test, whatever the machine sets.
+        .env("XDG_DATA_HOME", home.join(".local/share"))
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("COLCON_HOME")
         .env_remove("COLCON_DEFAULTS_FILE")
         .env_remove("ROS_DOMAIN_ID")
         .env_remove("ROS_DISTRO")
         .env_remove("AMENT_PREFIX_PATH")
-        .current_dir(home)
-        .stdin(std::process::Stdio::null());
-    command.output().unwrap()
+        .current_dir(directory)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
 }
 
 #[test]
 fn recommended_sets_what_rbm_recommends_without_a_question() {
     let home = home();
 
-    let output = wizard(home.path(), &["set", "--recommended"]);
+    let output = unanswered(home.path(), home.path(), &["set", "--recommended"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(
         !text(&output).contains("no terminal to ask on"),
@@ -672,7 +685,7 @@ fn recommended_sets_what_rbm_recommends_without_a_question() {
     );
 
     // Again: everything is as asked for already, and nothing is written.
-    let again = wizard(home.path(), &["set", "--recommended"]);
+    let again = unanswered(home.path(), home.path(), &["set", "--recommended"]);
     assert!(again.status.success(), "{}", text(&again));
     assert!(
         text(&again).contains("Unchanged everything is as asked for already"),
@@ -683,13 +696,13 @@ fn recommended_sets_what_rbm_recommends_without_a_question() {
 }
 
 #[test]
-fn the_wizard_takes_the_recommended_values_where_nobody_answers() {
+fn the_recommended_values_are_taken_where_nobody_can_answer() {
     let home = home();
 
-    let output = wizard(home.path(), &["set"]);
+    let output = unanswered(home.path(), home.path(), &["set"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(
-        text(&output).contains("no terminal to ask on, taking the default"),
+        text(&output).contains("no terminal to ask on, taking the recommended"),
         "{}",
         text(&output)
     );
@@ -704,10 +717,10 @@ fn the_wizard_takes_the_recommended_values_where_nobody_answers() {
 }
 
 #[test]
-fn a_dry_run_of_the_wizard_plans_and_writes_nothing() {
+fn a_dry_run_plans_and_writes_nothing() {
     let home = home();
 
-    let output = wizard(home.path(), &["set", "--dry-run"]);
+    let output = unanswered(home.path(), home.path(), &["set", "--dry-run"]);
     assert!(output.status.success(), "{}", text(&output));
     let shown = text(&output);
     assert!(shown.contains("Planned "), "{shown}");
@@ -725,7 +738,7 @@ fn a_dry_run_of_the_wizard_plans_and_writes_nothing() {
 fn recommended_takes_no_subcommand() {
     let home = home();
 
-    let refused = wizard(home.path(), &["set", "--recommended", "ros2"]);
+    let refused = unanswered(home.path(), home.path(), &["set", "--recommended", "ros2"]);
     assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
     assert!(
         text(&refused).contains("`rbm set --recommended` takes no subcommand"),
@@ -736,7 +749,7 @@ fn recommended_takes_no_subcommand() {
 }
 
 #[test]
-fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
+fn the_domain_of_the_workspace_is_what_rbm_recommends() {
     let home = home();
     let workspace = home.path().join("ws");
     std::fs::create_dir(&workspace).unwrap();
@@ -746,18 +759,11 @@ fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
     )
     .unwrap();
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
-    let output = command
-        .args(["set", "--recommended", "--dry-run"])
-        .env("HOME", home.path())
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("COLCON_HOME")
-        .env_remove("COLCON_DEFAULTS_FILE")
-        .env_remove("ROS_DOMAIN_ID")
-        .current_dir(&workspace)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let output = unanswered(
+        home.path(),
+        &workspace,
+        &["set", "--recommended", "--dry-run"],
+    );
     assert!(output.status.success(), "{}", text(&output));
     assert!(
         text(&output).contains("add: export ROS_DOMAIN_ID=42"),
@@ -766,51 +772,284 @@ fn the_domain_of_the_workspace_is_what_the_wizard_offers() {
     );
 }
 
-/// `rbm set` on a pseudo-terminal, with the home directory of the test as
-/// its home and in the shell of [`wizard`].
-fn wizard_on_a_terminal(home: &Path, wait_for: Option<&str>, keys: &[u8]) -> String {
+/// A terminal tall enough for every row of the panel.
+const TALL: &str = "40 110";
+
+/// Ctrl+S.
+const SAVE: &[u8] = b"\x13";
+
+/// The home directory of the test as the home of `rbm set`, in the shell of
+/// [`unanswered`].
+fn panel_home(home: &Path) -> Vec<(&'static str, String)> {
     let home = home.to_str().expect("a path of text");
     let config = format!("{home}/.config");
+    let data = format!("{home}/.local/share");
     let colcon_home = format!("{home}/.colcon");
     let defaults = format!("{colcon_home}/defaults.yaml");
-    on_a_terminal(
-        Path::new(home),
-        &[
-            ("HOME", home),
-            ("XDG_CONFIG_HOME", config.as_str()),
-            ("COLCON_HOME", colcon_home.as_str()),
-            ("COLCON_DEFAULTS_FILE", defaults.as_str()),
-            ("ROS_DOMAIN_ID", ""),
-            ("ROS_DISTRO", ""),
-            ("AMENT_PREFIX_PATH", ""),
-        ],
+    vec![
+        ("HOME", home.to_string()),
+        ("XDG_CONFIG_HOME", config),
+        ("XDG_DATA_HOME", data),
+        ("COLCON_HOME", colcon_home),
+        ("COLCON_DEFAULTS_FILE", defaults),
+        ("ROS_DOMAIN_ID", String::new()),
+        ("ROS_DISTRO", String::new()),
+        ("AMENT_PREFIX_PATH", String::new()),
+    ]
+}
+
+/// `rbm set` on a pseudo-terminal of `size` rows by columns, `presses` one
+/// after the other: what it showed and how it ended.
+fn panel_pressing(
+    home: &Path,
+    arguments: &[&str],
+    presses: &[support::Pressed<'_>],
+    size: &str,
+) -> support::Shown {
+    let variables = panel_home(home);
+    let variables: Vec<(&str, &str)> = variables
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    support::pressing(home, &variables, arguments, presses, Some(size))
+}
+
+/// `rbm set` on a tall pseudo-terminal, `keys` pressed at once once the
+/// panel is up: what it showed, and how it ended.
+fn panel(home: &Path, keys: &[u8]) -> (String, Option<i32>) {
+    let shown = panel_pressing(
+        home,
         &["set"],
-        wait_for,
-        keys,
+        &[support::Pressed {
+            wait_for: Some("ROS_DOMAIN_ID"),
+            keys,
+        }],
+        TALL,
+    );
+    (
+        support::plain(&String::from_utf8_lossy(&shown.bytes)),
+        shown.code,
     )
 }
 
 #[test]
-fn a_row_under_a_question_answers_them_all() {
-    use support::{DOWN, ENTER};
+fn the_panel_shows_every_setting_and_esc_leaves_the_files_as_they_were() {
+    use support::{CTRL_C, ESC};
+
+    let home = home();
+    let (shown, code) = panel(home.path(), ESC);
+    for row in [
+        "ROS 2",
+        "ROS_DOMAIN_ID",
+        "RMW_IMPLEMENTATION",
+        "unset",
+        "colcon build",
+        "--symlink-install",
+        "--cmake-target",
+        "Shell completion",
+        "all recommended",
+        "all defaults",
+        "all clear",
+        "save",
+        "type to filter",
+    ] {
+        assert!(shown.contains(row), "{row}: {shown:?}");
+    }
+    // Left, as a question cancelled: nothing is written, and the panel stays
+    // on the terminal.
+    assert_eq!(Some(130), code, "{shown:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{shown:?}"
+    );
+    assert!(!home.path().join(".colcon").exists(), "{shown:?}");
+
+    // The same with Ctrl+C.
+    let (shown, code) = panel(home.path(), CTRL_C);
+    assert_eq!(Some(130), code, "{shown:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_setting_changed_in_the_panel_is_written_when_it_is_saved() {
+    use support::ENTER;
+
+    let home = home();
+    // Enter on the row under the cursor asks for it; 42 is typed there and
+    // taken with Enter. Nothing is written until Ctrl+S.
+    let (shown, code) = panel(home.path(), &[ENTER, b"42", ENTER, SAVE].concat());
+    assert!(
+        shown.contains("ROS_DOMAIN_ID, the network ROS talks in"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("42 (was unset)"), "{shown:?}");
+    assert!(shown.contains("1 to write"), "{shown:?}");
+    assert!(shown.contains("Updated "), "{shown:?}");
+    assert_eq!(Some(0), code, "{shown:?}");
+    let bashrc = read(&home.path().join(".bashrc"));
+    assert!(bashrc.contains("export ROS_DOMAIN_ID=42\n"), "{bashrc}");
+    // The rows that were not changed are not written.
+    assert!(!bashrc.contains("ROS_LOCALHOST_ONLY"), "{bashrc}");
+    assert!(!home.path().join(".colcon").exists(), "{shown:?}");
+}
+
+#[test]
+fn saving_with_nothing_changed_writes_nothing_and_says_so() {
+    use support::{DOWN, END, ENTER};
+
+    let home = home();
+    // The row of the localhost variable, where nothing is in the files: the
+    // cursor starts on `unset`, and Enter keeps it. Then the row that saves.
+    let (shown, code) = panel(
+        home.path(),
+        &[DOWN, DOWN, ENTER, ENTER, END, ENTER].concat(),
+    );
+    assert!(shown.contains("ROS_LOCALHOST_ONLY, 1 keeps"), "{shown:?}");
+    assert!(
+        shown.contains("Unchanged everything is as asked for already"),
+        "{shown:?}"
+    );
+    assert_eq!(Some(0), code, "{shown:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn leaving_with_a_row_changed_is_asked_about() {
+    use support::{ENTER, ESC, Pressed};
+
+    let (kept, dropped) = (home(), home());
+    // A row changed, then Esc: asked whether to leave without writing it. No
+    // is the answer under the cursor; the panel comes back, and Ctrl+S there
+    // writes the row.
+    let shown = panel_pressing(
+        kept.path(),
+        &["set"],
+        &[
+            Pressed {
+                wait_for: Some("ROS_DOMAIN_ID"),
+                keys: &[ENTER, b"42", ENTER].concat(),
+            },
+            Pressed {
+                wait_for: Some("1 to write"),
+                keys: ESC,
+            },
+            Pressed {
+                wait_for: Some("Leave without writing 1 row?"),
+                keys: ENTER,
+            },
+            Pressed {
+                wait_for: Some("type to filter"),
+                keys: SAVE,
+            },
+        ],
+        TALL,
+    );
+    let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(0), shown.code, "{text:?}");
+    assert!(
+        read(&kept.path().join(".bashrc")).contains("export ROS_DOMAIN_ID=42\n"),
+        "{text:?}"
+    );
+
+    // Yes: nothing is written, and rbm exits as a question cancelled does.
+    let shown = panel_pressing(
+        dropped.path(),
+        &["set"],
+        &[
+            Pressed {
+                wait_for: Some("ROS_DOMAIN_ID"),
+                keys: &[ENTER, b"42", ENTER].concat(),
+            },
+            Pressed {
+                wait_for: Some("1 to write"),
+                keys: ESC,
+            },
+            Pressed {
+                wait_for: Some("Leave without writing 1 row?"),
+                keys: b"y",
+            },
+            Pressed {
+                wait_for: Some("/y"),
+                keys: ENTER,
+            },
+        ],
+        TALL,
+    );
+    let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(130), shown.code, "{text:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&dropped.path().join(".bashrc")),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_value_that_makes_no_sense_is_said_where_it_is_typed() {
+    use support::{ENTER, ESC, Pressed};
+
+    let home = home();
+    // Said under the question, which stays; Esc there changes nothing, and
+    // Esc on the panel leaves it.
+    let shown = panel_pressing(
+        home.path(),
+        &["set"],
+        &[
+            Pressed {
+                wait_for: Some("ROS_DOMAIN_ID"),
+                keys: &[ENTER, b"x", ENTER].concat(),
+            },
+            Pressed {
+                wait_for: Some("warning: 'x' is not a ROS domain id"),
+                keys: ESC,
+            },
+            Pressed {
+                wait_for: Some("type to filter"),
+                keys: ESC,
+            },
+        ],
+        TALL,
+    );
+    let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    assert!(
+        text.contains("warning: 'x' is not a ROS domain id: a number from 0 to 232"),
+        "{text:?}"
+    );
+    assert_eq!(Some(130), shown.code, "{text:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn the_row_that_clears_everything_takes_out_what_rbm_wrote() {
+    use support::ENTER;
 
     let home = home();
     assert!(
-        wizard(home.path(), &["set", "--recommended"])
+        unanswered(home.path(), home.path(), &["set", "--recommended"])
             .status
             .success()
     );
 
-    // The last row under the first question: everything rbm wrote goes.
-    let shown = wizard_on_a_terminal(
-        home.path(),
-        Some("ROS_DOMAIN_ID"),
-        &[DOWN, DOWN, DOWN, ENTER].concat(),
-    );
-    assert!(
-        shown.contains("all clear: take out everything rbm wrote"),
-        "{shown:?}"
-    );
+    // Typing narrows the panel to the rows that match: `all clear` is the one
+    // under the cursor. It changes the other rows, not itself, so what was
+    // typed is cleared to show them; Ctrl+S writes them.
+    let (shown, code) = panel(home.path(), &[b"clear", ENTER, SAVE].concat());
+    assert!(shown.contains("/clear   "), "{shown:?}");
+    assert!(shown.contains("unset (was 0)"), "{shown:?}");
+    assert_eq!(Some(0), code, "{shown:?}");
     assert_eq!(
         "# my bashrc\n",
         read(&home.path().join(".bashrc")),
@@ -827,15 +1066,63 @@ fn a_row_under_a_question_answers_them_all() {
             .exists(),
         "{shown:?}"
     );
+}
 
-    // A typed answer goes where it belongs; the rest takes its default.
-    let keys = [b"42\r".as_slice(), ENTER, ENTER, ENTER, ENTER, ENTER, ENTER].concat();
-    let shown = wizard_on_a_terminal(home.path(), Some("ROS_DOMAIN_ID"), &keys);
-    assert!(
-        shown.contains("ROS_DOMAIN_ID, 0 the default of ROS 2 42"),
-        "{shown:?}"
+#[test]
+fn a_dry_run_shows_the_panel_too_and_lists_what_would_be_written() {
+    use support::ENTER;
+
+    let home = home();
+    let shown = panel_pressing(
+        home.path(),
+        &["set", "--dry-run"],
+        &[support::Pressed {
+            wait_for: Some("ROS_DOMAIN_ID"),
+            keys: &[ENTER, b"42", ENTER, SAVE].concat(),
+        }],
+        TALL,
     );
-    let bashrc = read(&home.path().join(".bashrc"));
-    assert!(bashrc.contains("export ROS_DOMAIN_ID=42\n"), "{bashrc}");
-    assert!(bashrc.contains("export ROS_LOCALHOST_ONLY=1\n"), "{bashrc}");
+    let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    assert!(text.contains("42 (was unset)"), "{text:?}");
+    assert!(text.contains("Planned "), "{text:?}");
+    assert!(text.contains("add: export ROS_DOMAIN_ID=42"), "{text:?}");
+    assert_eq!(Some(0), shown.code, "{text:?}");
+    assert_eq!(
+        "# my bashrc\n",
+        read(&home.path().join(".bashrc")),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_panel_longer_than_the_terminal_shows_a_page_at_a_time() {
+    use support::{END, ESC};
+
+    // A row for each shell installed, beside the eighteen of the settings and
+    // the rows at the end: bash, and zsh and fish where they are.
+    let shells = ["bash", "zsh", "fish"]
+        .iter()
+        .filter(|shell| support::which(shell).is_some())
+        .count();
+    let rows = 18 + shells;
+    let home = home();
+    let shown = panel_pressing(
+        home.path(),
+        &["set"],
+        &[support::Pressed {
+            wait_for: Some("ROS_DOMAIN_ID"),
+            keys: &[END, ESC].concat(),
+        }],
+        "14 100",
+    );
+    let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    // A terminal of 14 rows shows 10: the first page from the first row, and
+    // the last one from the row the cursor went to.
+    assert!(text.contains(&format!("1–10 of {rows}")), "{text:?}");
+    assert!(
+        text.contains(&format!("{}–{rows} of {rows}", rows - 9)),
+        "{text:?}"
+    );
+    assert!(text.contains("pgup/pgdn"), "{text:?}");
+    assert_eq!(Some(130), shown.code, "{text:?}");
 }
