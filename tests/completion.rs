@@ -369,9 +369,14 @@ fn upgrade_offers_what_it_takes() {
         "--dry-run",
         offered("bash", &fixture.root, &["rbm", "upgrade", "--dr"])
     );
+    // The index and the channel, one the beta and one the release.
     assert_eq!(
-        "--releases",
+        "--releases\n--release",
         offered("bash", &fixture.root, &["rbm", "upgrade", "--rel"])
+    );
+    assert_eq!(
+        "--beta",
+        offered("bash", &fixture.root, &["rbm", "upgrade", "--b"])
     );
     assert_eq!(
         "",

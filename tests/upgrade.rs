@@ -1,6 +1,7 @@
 //! `rbm upgrade` against an index of releases on this machine: rbm installed
 //! for one user in a home of the test, and a release served as GitHub serves
-//! one, which takes the place of the rbm that runs.
+//! one, which takes the place of the rbm that runs; a feed of the releases
+//! serves the betas.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -46,6 +47,9 @@ struct Served {
     /// What `SHA256SUMS` says of the archive.
     checksum: String,
     archive: Vec<u8>,
+    /// What the feed of the releases, `releases.atom`, names, the newest
+    /// first; nothing served where it is `None`.
+    feed: Option<String>,
 }
 
 impl Index {
@@ -96,6 +100,7 @@ impl Index {
                 latest: latest.to_string(),
                 checksum: sha256(&path),
                 archive,
+                feed: Some(feed(&["v9.9.9"])),
             })),
         };
         let served = Arc::clone(&index.served);
@@ -121,15 +126,52 @@ impl Index {
     /// The rbm installed, run in its home as its user, with the index in its
     /// environment.
     fn upgrade(&self, arguments: &[&str]) -> Output {
-        self.run(arguments, true)
+        self.run(arguments, true, &[])
     }
 
     /// The same, with the index left out of the environment.
     fn without_index(&self, arguments: &[&str]) -> Output {
-        self.run(arguments, false)
+        self.run(arguments, false, &[])
     }
 
-    fn run(&self, arguments: &[&str], index_in_environment: bool) -> Output {
+    /// The same as `upgrade`, on a pseudo-terminal, with `variables` in the
+    /// environment: what the terminal showed, as it came.
+    fn upgrade_on_a_terminal(&self, variables: &[(&str, &str)]) -> String {
+        let line = format!("'{}' upgrade", self.installed().display());
+        // The PATH of the run may hold nothing but what the download takes,
+        // so `script` is named by where it is.
+        let script = support::which("script").expect("script is needed to run on a terminal");
+        // util-linux returns the exit status of the command with -e; the BSD
+        // script of macOS has no such option.
+        let util_linux = Command::new(&script)
+            .arg("--version")
+            .output()
+            .is_ok_and(|version| String::from_utf8_lossy(&version.stdout).contains("util-linux"));
+        let mut script = Command::new(&script);
+        if util_linux {
+            script.args(["-q", "-e", "-c", &line, "/dev/null"]);
+        } else {
+            script.args(["-q", "/dev/null", &line]);
+        }
+        script
+            .env("HOME", self.home.path())
+            .env("RBM_RELEASES_URL", &self.releases)
+            .current_dir(self.home.path())
+            .stdin(Stdio::null());
+        for (key, value) in variables {
+            script.env(key, value);
+        }
+        let output = script.output().unwrap();
+        assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+        shown(&output)
+    }
+
+    fn run(
+        &self,
+        arguments: &[&str],
+        index_in_environment: bool,
+        variables: &[(&str, &str)],
+    ) -> Output {
         let mut command = Command::new(self.installed());
         command
             .arg("upgrade")
@@ -140,12 +182,20 @@ impl Index {
         if index_in_environment {
             command.env("RBM_RELEASES_URL", &self.releases);
         }
+        for (key, value) in variables {
+            command.env(key, value);
+        }
         command.output().unwrap()
     }
 
     /// What `SHA256SUMS` is to say of the archive from now on.
     fn claim(&self, checksum: &str) {
         self.served.lock().unwrap().checksum = checksum.to_string();
+    }
+
+    /// What the feed of the releases names from now on, the newest first.
+    fn serve_feed(&self, tags: &[&str]) {
+        self.served.lock().unwrap().feed = Some(feed(tags));
     }
 }
 
@@ -187,6 +237,10 @@ fn answer(listener: TcpListener, served: Arc<Mutex<Served>>, base: String) {
                         (404, "Not Found", String::new(), Vec::new())
                     }
                 }
+                Some(".atom") => match served.feed {
+                    Some(body) => (200, "OK", String::new(), body.into_bytes()),
+                    None => (404, "Not Found", String::new(), Vec::new()),
+                },
                 // The page of a tag, the list of releases, or any other page.
                 Some(_) => (200, "OK", String::new(), Vec::new()),
                 None => (404, "Not Found", String::new(), Vec::new()),
@@ -199,6 +253,70 @@ fn answer(listener: TcpListener, served: Arc<Mutex<Served>>, base: String) {
         let _ = stream.write_all(&body);
         let _ = stream.flush();
     }
+}
+
+/// A PATH with `program` first on it that writes its arguments to the log
+/// `$RBM_DOWNLOAD_LOG` before it runs the real one.
+fn logging_to(program: &str, directory: &Path, real: &Path) -> String {
+    std::fs::create_dir_all(directory).unwrap();
+    let stub = directory.join(program);
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RBM_DOWNLOAD_LOG\"\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!(
+        "{}:{}",
+        directory.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+/// The PATH of [`logging_to`] with everything but its first directory
+/// replaced by links to the programs a download by wget and an install for
+/// one user take: the installer finds no `curl` there and takes the way of
+/// wget, as a machine with wget alone does.
+fn without_curl(directory: &Path, path: &str) -> String {
+    std::fs::create_dir_all(directory).unwrap();
+    let programs = [
+        "bash",
+        "tar",
+        "gzip",
+        "mktemp",
+        "awk",
+        "sha256sum",
+        "shasum",
+        "mkdir",
+        "dirname",
+        "install",
+        "rm",
+        "uname",
+    ];
+    for program in programs {
+        if let Some(found) = support::which(program) {
+            std::os::unix::fs::symlink(found, directory.join(program)).unwrap();
+        }
+    }
+    format!(
+        "{}:{}",
+        path.split(':').next().unwrap(),
+        directory.display()
+    )
+}
+
+/// A feed as GitHub writes one, with `tags` newest first.
+fn feed(tags: &[&str]) -> String {
+    tags.iter()
+        .map(|tag| {
+            format!(
+                "<entry>\n<id>tag:github.com,2008:Repository/1/{tag}</id>\n<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/unnc-aim/rbm/releases/tag/{tag}\"/>\n<title>rbm {tag}</title>\n</entry>\n"
+            )
+        })
+        .collect()
 }
 
 /// The path a request asked for, read to the end of its head.
@@ -220,6 +338,11 @@ fn asked(stream: &mut TcpStream) -> String {
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or_default()
         .to_string()
+}
+
+/// The archive the index serves, by its name as the installer asks for it.
+fn archive() -> String {
+    format!("rbm-v9.9.9-{}.tar.gz", platform())
 }
 
 /// `linux-x64`, as the installer names a release asset.
@@ -372,6 +495,223 @@ fn a_dry_run_says_what_would_happen_and_changes_nothing() {
     );
     assert!(!stderr(&output).contains("Updating"), "{}", shown(&output));
     assert_eq!(current(), index.version());
+}
+
+#[test]
+fn the_latest_beta_comes_from_the_feed_of_the_index() {
+    if !ready() {
+        return;
+    }
+    let index = Index::new("tag/v9.9.9");
+    index.serve_feed(&["v9.9.9", "v9.9.9-beta.7", "v9.9.9-beta.6"]);
+    // The first pre-release of the feed.
+    let output = index.upgrade(&["--beta", "--dry-run"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Checking rbm {CURRENT} against the latest beta")),
+        "{}",
+        shown(&output)
+    );
+    assert!(
+        stderr(&output).contains(&format!(
+            "Planned update of rbm {CURRENT} to 9.9.9-beta.7 at {}",
+            index.installed().display()
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), index.version());
+
+    let output = index.upgrade(&["--beta"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Updating rbm {CURRENT} to 9.9.9-beta.7 at")),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(new(), index.version());
+}
+
+#[test]
+fn the_latest_release_is_brought_to_a_newer_rbm_when_it_is_named() {
+    if !ready() {
+        return;
+    }
+    // A plain upgrade leaves the newer rbm alone; `--release` does not.
+    let index = Index::new("tag/v0.0.1");
+    let planned = index.upgrade(&["--release", "--dry-run"]);
+    assert_eq!(Some(0), planned.status.code(), "{}", shown(&planned));
+    assert!(
+        stderr(&planned).contains(&format!(
+            "Planned update of rbm {CURRENT} to 0.0.1 at {}",
+            index.installed().display()
+        )),
+        "{}",
+        shown(&planned)
+    );
+    assert_eq!(current(), index.version());
+
+    let output = index.upgrade(&["--release"]);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!("Updating rbm {CURRENT} to 0.0.1 at")),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(new(), index.version());
+}
+
+#[test]
+fn an_index_with_no_beta_leaves_rbm_as_it_is() {
+    if !ready() {
+        return;
+    }
+    // Releases only.
+    let releases = Index::new("tag/v9.9.9");
+    releases.serve_feed(&["v9.9.9", "v9.9.8"]);
+    let output = releases.upgrade(&["--beta"]);
+    assert_eq!(Some(101), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!(
+            "error: no rbm beta has been published at {}",
+            releases.releases
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), releases.version());
+
+    // No feed at all.
+    let none = Index::new("tag/v9.9.9");
+    none.served.lock().unwrap().feed = None;
+    let output = none.upgrade(&["--beta"]);
+    assert_eq!(Some(101), output.status.code(), "{}", shown(&output));
+    assert!(
+        stderr(&output).contains(&format!(
+            "error: could not read the releases at {}.atom",
+            none.releases
+        )),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), none.version());
+
+    // Both channels at once.
+    let both = Index::new("tag/v9.9.9");
+    let output = both.upgrade(&["--beta", "--release"]);
+    assert_eq!(Some(2), output.status.code(), "{}", shown(&output));
+    assert!(
+        shown(&output).contains("cannot be used with"),
+        "{}",
+        shown(&output)
+    );
+    assert_eq!(current(), both.version());
+}
+
+#[test]
+fn the_download_draws_its_progress_on_a_terminal_only() {
+    if !ready() {
+        return;
+    }
+    let Some(real) = support::which("curl") else {
+        eprintln!("skipped: curl is needed to see what the installer asks of it");
+        return;
+    };
+    let index = Index::new("tag/v9.9.9");
+    let log = index.home.path().join("download.log");
+    let log = log.to_str().unwrap();
+    let path = logging_to("curl", &index.home.path().join("stubs"), &real);
+    let variables = [("PATH", path.as_str()), ("RBM_DOWNLOAD_LOG", log)];
+
+    // On a terminal the archive is drawn, as curl draws it; the checksums,
+    // which are small, are not.
+    index.upgrade_on_a_terminal(&variables);
+    let asked = std::fs::read_to_string(log).unwrap();
+    let drawn: Vec<&str> = asked
+        .lines()
+        .filter(|line| line.contains("--progress-bar"))
+        .collect();
+    assert_eq!(1, drawn.len(), "{asked}");
+    assert!(drawn[0].contains(&archive()), "{}", drawn[0]);
+    let checksums: Vec<&str> = asked
+        .lines()
+        .filter(|line| line.contains("SHA256SUMS"))
+        .collect();
+    assert_eq!(1, checksums.len(), "{asked}");
+    assert!(checksums[0].contains("--silent"), "{}", checksums[0]);
+    assert_eq!(new(), index.version());
+
+    // With a program reading the output, nothing is drawn.
+    std::fs::copy(env!("CARGO_BIN_EXE_rbm"), index.installed()).unwrap();
+    std::fs::write(log, "").unwrap();
+    let output = index.run(&[], true, &variables);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    let asked = std::fs::read_to_string(log).unwrap();
+    assert!(!asked.contains("--progress-bar"), "{asked}");
+    assert!(asked.contains("--silent"), "{asked}");
+    assert_eq!(new(), index.version());
+}
+
+#[test]
+fn the_download_by_wget_draws_its_progress_the_same_way() {
+    if !ready() {
+        return;
+    }
+    let Some(real) = support::which("wget") else {
+        eprintln!("skipped: wget is needed to see what the installer asks of it");
+        return;
+    };
+    // Only GNU wget draws a bar beside its quiet output.
+    let gnu = Command::new(&real)
+        .arg("--version")
+        .output()
+        .is_ok_and(|version| String::from_utf8_lossy(&version.stdout).contains("GNU Wget"));
+    if !gnu {
+        eprintln!("skipped: GNU wget is needed to see what the installer asks of it");
+        return;
+    }
+    let index = Index::new("tag/v9.9.9");
+    let log = index.home.path().join("download.log");
+    let log = log.to_str().unwrap();
+    let stubs = index.home.path().join("stubs");
+    let path = logging_to("wget", &stubs, &real);
+    let path = without_curl(&index.home.path().join("tools"), &path);
+    let variables = [("PATH", path.as_str()), ("RBM_DOWNLOAD_LOG", log)];
+
+    // On a terminal the archive is drawn, under its own name, and the
+    // checksums are not.
+    index.upgrade_on_a_terminal(&variables);
+    let asked = std::fs::read_to_string(log).unwrap();
+    let drawn: Vec<&str> = asked
+        .lines()
+        .filter(|line| line.contains("--show-progress"))
+        .collect();
+    assert_eq!(1, drawn.len(), "{asked}");
+    assert!(
+        drawn[0].contains(&format!("--output-document={}", archive())),
+        "{}",
+        drawn[0]
+    );
+    let checksums: Vec<&str> = asked
+        .lines()
+        .filter(|line| line.contains("SHA256SUMS"))
+        .collect();
+    assert_eq!(1, checksums.len(), "{asked}");
+    assert!(
+        !checksums[0].contains("--show-progress"),
+        "{}",
+        checksums[0]
+    );
+    assert_eq!(new(), index.version());
+
+    // With a program reading the output, nothing is drawn.
+    std::fs::copy(env!("CARGO_BIN_EXE_rbm"), index.installed()).unwrap();
+    std::fs::write(log, "").unwrap();
+    let output = index.run(&[], true, &variables);
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    let asked = std::fs::read_to_string(log).unwrap();
+    assert!(!asked.contains("--show-progress"), "{asked}");
+    assert_eq!(new(), index.version());
 }
 
 #[test]

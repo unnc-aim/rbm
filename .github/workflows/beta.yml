@@ -1,0 +1,293 @@
+name: Beta
+
+# Publishes what develop has as a pre-release on every push that changes more
+# than documentation: the Linux x64 and arm64 tarballs and packages, built as
+# the Release workflow builds them, on x86_64 machines. The tag is
+# v<version>-beta.<run number>, with the version of Cargo.toml, and install.sh
+# takes it with `--version v0.1.0-beta.12`. The packages go out as built: the
+# Release workflow is the one that installs them in every distribution.
+#
+# - Push to develop: builds and publishes.
+# - Manual run from any branch: the same.
+on:
+  push:
+    branches:
+      - develop
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".vscode/**"
+      - ".editorconfig"
+      - ".markdownlint.json"
+      - ".markdownlint-rules/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          current="$(sed -n '/^\[package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p')"
+          echo "version=$current-beta.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.asset }}
+    needs: version
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Static Linux binaries; no particular glibc version is needed.
+          - asset: linux-x64
+            target: x86_64-unknown-linux-musl
+          # Cross-built as well: the GNU cross compiler links it, and qemu
+          # starts it, since this machine cannot run it by itself.
+          - asset: linux-arm64
+            target: aarch64-unknown-linux-musl
+            cross: aarch64-linux-gnu
+            qemu: qemu-aarch64-static
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install the cross compiler and qemu
+        if: matrix.cross
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-${{ matrix.cross }} qemu-user-static
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Stamp version and build time
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_time="$(git log -1 --format=%ct)"
+          {
+            echo "RBM_RELEASE_VERSION=${{ needs.version.outputs.version }}"
+            echo "RBM_BUILD_TIMESTAMP_SECS=$commit_time"
+            echo "SOURCE_DATE_EPOCH=$commit_time"
+          } >> "$GITHUB_ENV"
+
+      - name: Stage binary and tarball
+        env:
+          # The linker of the cross-built target; the other one never asks for it.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.cross }}-gcc
+        run: scripts/release-stage.sh ${{ matrix.target }} ${{ matrix.asset }}
+
+      - name: Start the cross-built binary under qemu
+        if: matrix.cross
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.qemu }} dist/${{ matrix.asset }}/rbm --version
+          for shell in bash zsh fish; do
+            ${{ matrix.qemu }} dist/${{ matrix.asset }}/rbm set completion generate "$shell" >/dev/null
+          done
+
+      # The release binary, installed the way users do it: bash-completion on
+      # Linux, where the image ships neither zsh nor fish.
+      - name: Install fish and zsh
+        if: ${{ !matrix.cross }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fish zsh
+
+      - name: Install as a user and complete in a new shell
+        if: ${{ !matrix.cross }}
+        run: scripts/verify-install.sh dist/${{ matrix.asset }}/rbm
+
+      - name: Upload staged files
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Package
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download staged files
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: v2.49.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/goreleaser/nfpm/releases/download/$NFPM_VERSION"
+          archive="nfpm_${NFPM_VERSION#v}_Linux_x86_64.tar.gz"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o checksums.txt "$base/checksums.txt"
+          grep " $archive\$" checksums.txt | sha256sum -c -
+          tar -xzf "$archive" nfpm
+          install -m 0755 nfpm "$RUNNER_TEMP/nfpm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Build deb, rpm, apk and Arch packages
+        env:
+          RBM_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/release-package.sh
+
+      - name: Upload packages and tarballs
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            dist/*.tar.gz
+            dist/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish pre-release
+    needs: [version, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages and tarballs
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - name: Collect assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p dist/upload
+          cp dist/*.tar.gz dist/packages/* dist/upload/
+
+          # Every asset is named rbm-v<version>-<platform>.<ext>.
+          expected=()
+          for platform in linux-x64 linux-arm64; do
+            for extension in tar.gz deb rpm apk pkg.tar.zst; do
+              expected+=("rbm-v${VERSION}-${platform}.${extension}")
+            done
+          done
+          for asset in "${expected[@]}"; do
+            if [[ ! -f "dist/upload/$asset" ]]; then
+              echo "::error::Release asset '$asset' is missing or has a mismatched version"
+              exit 1
+            fi
+          done
+
+          # Asset names must match what install.sh looks up in SHA256SUMS.
+          (cd dist/upload && sha256sum "${expected[@]}" > SHA256SUMS)
+
+      - name: Publish pre-release
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          state="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          case "$state" in
+            true)
+              echo "Resuming draft release $RELEASE_TAG"
+              ;;
+            false)
+              echo "Replacing the assets of $RELEASE_TAG"
+              ;;
+            "")
+              notes="$RUNNER_TEMP/notes.md"
+              {
+                echo "A pre-release of \`develop\` at ${GITHUB_SHA::7}: the Linux x64 and arm64 tarballs and packages."
+                echo ""
+                echo "Install it with the tag:"
+                echo ""
+                echo '```bash'
+                echo "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | bash -s -- --version $RELEASE_TAG"
+                echo '```'
+              } > "$notes"
+              gh release create "$RELEASE_TAG" \
+                --draft \
+                --target "$GITHUB_SHA" \
+                --title "rbm $RELEASE_TAG" \
+                --notes-file "$notes"
+              ;;
+          esac
+
+          gh release upload "$RELEASE_TAG" dist/upload/* --clobber
+
+          # A rerun after the names changed leaves what the failed run put behind.
+          mapfile -t expected < <(find dist/upload -maxdepth 1 -type f -printf '%f\n')
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
+          )
+          for asset in "${uploaded[@]}"; do
+            if ! printf '%s\n' "${expected[@]}" | grep -Fqx -- "$asset"; then
+              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+            fi
+          done
+
+          # Every asset as named: GitHub renames a name it keeps characters out of.
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'
+          )
+          for asset in "${expected[@]}"; do
+            if ! printf '%s\n' "${uploaded[@]}" | grep -Fqx -- "$asset"; then
+              echo "::error::Release asset '$asset' was renamed or is missing"
+              exit 1
+            fi
+          done
+
+          gh release edit "$RELEASE_TAG" \
+            --title "rbm $RELEASE_TAG" \
+            --draft=false \
+            --prerelease
+
+          {
+            echo "## rbm $RELEASE_TAG"
+            echo ""
+            echo "A pre-release of \`develop\` at ${GITHUB_SHA::7}: the Linux x64 and arm64 tarballs and packages."
+            echo ""
+            echo "Install the latest release instead:"
+            echo ""
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | bash"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -78,7 +78,7 @@ That's it. The services now survive reboots and restart themselves on failure.
 curl -fsSL https://raw.githubusercontent.com/unnc-aim/rbm/main/scripts/install.sh | bash
 ```
 
-The installer asks which scope to use and defaults to a system-wide install under `/usr/local`. It downloads the latest release for the current platform, verifies it against `SHA256SUMS`, installs the binary together with its shell completions, and is safe to rerun. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
+The installer asks which scope to use and defaults to a system-wide install under `/usr/local`. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions, and is safe to rerun. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
 
 | Option             | Effect                                                 |
 | ------------------ | ------------------------------------------------------ |
@@ -98,22 +98,23 @@ On macOS the script runs with the bash 3.2 that ships with the system, and it in
 
 ### Distribution packages
 
-Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64` and `aarch64`. They install `rbm` to `/usr/bin` with the completion files at the conventional paths of that distribution.
+Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64` and `aarch64`. They install `rbm` to `/usr/bin` with the completion files at the conventional paths of that distribution, and each is named as the tarball of its platform is: `rbm-v<version>-linux-x64.deb`.
 
 ```bash
-sudo apt install ./rbm_0.1.0-1_amd64.deb
+sudo apt install ./rbm-v0.1.0-linux-x64.deb
 ```
 
 ### Upgrade
 
-An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest release in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
+An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest one in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
 
 ```bash
-rbm upgrade
-rbm upgrade --dry-run
+rbm upgrade              # the latest release
+rbm upgrade --beta       # the latest beta
+rbm upgrade --release    # the latest release again, whatever runs
 ```
 
-`--releases URL` names another index, as `RBM_RELEASES_URL` does for the installer. Packages are upgraded by the package manager.
+`--beta` takes the latest pre-release of the index, the `v0.1.0-beta.12` that the Beta workflow publishes, whatever runs; `--release` takes the latest release also where a plain upgrade would say that a newer rbm runs. `--releases URL` names another index, as `RBM_RELEASES_URL` does for the installer: the latest release is where its `latest` leads, and the latest beta is the first pre-release of its `releases.atom` feed. Packages are upgraded by the package manager.
 
 ### Compatibility
 
@@ -218,7 +219,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
-- **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index. **Requires root for all users.** See [Upgrade](#upgrade).
+- **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
 
 ### Exit codes
 
@@ -934,12 +935,14 @@ The same snippet is kept as a compiled doctest in `src/cli/completions/mod.rs`.
 
 Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The workflow bumps `Cargo.toml` and `Cargo.lock`, commits the bump to the branch it ran on, tags `v0.1.0`, and publishes:
 
-1. Builds `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`, each with its `install.sh` tarball, and runs the installer on the build machine
+1. Builds `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on x86_64 machines, the second cross-built and started under qemu, and `aarch64-apple-darwin` and `x86_64-apple-darwin` on Macs, each with its `install.sh` tarball, and runs the installer on every build machine but the cross-built one
 1. Packages `.deb`, `.rpm`, `.apk` and Arch Linux archives
 1. Installs them in Ubuntu, Debian, Fedora, Rocky Linux, Arch Linux, openSUSE and Alpine containers and checks that completion works in bash, zsh and fish
 1. Publishes the GitHub Release with `SHA256SUMS`
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
+
+Every push to `develop` that changes more than documentation runs the **Beta** workflow, which builds and packages that commit for Linux as above and publishes the result as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade --beta` brings the latest.
 
 The container checks can also be run locally:
 
