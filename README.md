@@ -123,7 +123,7 @@ rbm upgrade --release    # the latest release again, whatever runs
 | Ubuntu 22.04, Ubuntu 24.04, Debian 12       | Yes       | Yes        | Package and installer run in a container per release                                                |
 | Fedora 41, Rocky Linux 9, openSUSE Leap 15  | Yes       | Yes        | Package and installer run in a container per release                                                |
 | Arch Linux, Alpine 3.21                     | Yes       | Yes        | Package and installer run in a container per release                                                |
-| macOS 11 and later                          | Yes       | Yes        | Installer run on Mac runners when a release is built; the services with a stand-in for `launchctl`  |
+| macOS 11 and later                          | Yes       | Yes        | Cross-built on Linux, Mach-O header checked per release; services with a stand-in for `launchctl`   |
 
 The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos).
 
