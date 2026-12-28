@@ -93,6 +93,7 @@ jobs:
     name: Build ${{ matrix.asset }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -108,13 +109,19 @@ jobs:
             runner: ubuntu-24.04
             cross: aarch64-linux-gnu
             qemu: qemu-aarch64-static
-          # Built natively on each Mac architecture.
+          # Cross-built on Linux with Apple's SDK, since macOS runners are
+          # rarely available. The minimum macOS is the one rustc asks for on
+          # each architecture; the action's default would raise it.
           - asset: macos-arm64
             target: aarch64-apple-darwin
-            runner: macos-15
+            runner: ubuntu-24.04
+            apple: arm64
+            deployment-target: "11.0"
           - asset: macos-x64
             target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: ubuntu-24.04
+            apple: x86_64
+            deployment-target: "10.12"
     steps:
       # The bump commit and the tag are created by the prepare job, so the
       # workflow's own commit is already outdated here.
@@ -131,6 +138,17 @@ jobs:
       - name: Install the cross compiler and qemu
         if: matrix.cross
         run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-${{ matrix.cross }} qemu-user-static
+
+      # The SDK comes from Apple once its license is accepted; the compiler
+      # and the linker are the LLVM of the runner, wrapped by the action.
+      - name: Set up the macOS cross toolchain
+        if: matrix.apple
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@v1
+        with:
+          accept-apple-sdk-license: "true"
+          deployment-target: ${{ matrix.deployment-target }}
+          install-rcodesign: "false"
+          install-codesign-shim: "false"
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
@@ -152,6 +170,9 @@ jobs:
         env:
           # The linker of the cross-built target; the other targets never ask for it.
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.cross }}-gcc
+          # Apple's linker signs both architectures ad hoc, lld only arm64
+          # unless asked, as it is here.
+          CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS: "${{ matrix.apple == 'x86_64' && '-Clink-arg=-Wl,-adhoc_codesign' || '' }}"
         run: scripts/release-stage.sh ${{ matrix.target }} ${{ matrix.asset }}
 
       - name: Start the cross-built binary under qemu
@@ -164,19 +185,37 @@ jobs:
             ${{ matrix.qemu }} dist/${{ matrix.asset }}/rbm set completion generate "$shell" >/dev/null
           done
 
-      # The release binary, installed the way users do it: Apple's bash 3.2
-      # and zsh on macOS; bash-completion on Linux, where the image ships
-      # neither zsh nor fish. The cross-built one is started under qemu above.
+      # Nothing here runs a Mac binary, so it is read instead: the
+      # architecture, the ad-hoc signature, the system libraries it links and
+      # the minimum macOS it asks for.
+      - name: Check the Mach-O of the binary
+        if: matrix.apple
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@v1
+        with:
+          path: dist/${{ matrix.asset }}/rbm
+          arches: ${{ matrix.apple }}
+          require-signed: true
+          check-linkage: true
+
+      - name: Check the minimum macOS of the binary
+        if: matrix.apple
+        shell: bash
+        run: |
+          set -euo pipefail
+          objdump="$(command -v llvm-objdump || printf '%s\n' /usr/bin/llvm-objdump-* | sort -V | tail -1)"
+          headers="$("$objdump" --private-headers "dist/${{ matrix.asset }}/rbm")"
+          grep -E '^ *(cmd LC_(BUILD_VERSION|VERSION_MIN_MACOSX)$| +(platform|minos|version|sdk) )' <<<"$headers"
+          grep -qxE " *(minos|version) ${{ matrix.deployment-target }}" <<<"$headers"
+
+      # The release binary, installed the way users do it: bash-completion on
+      # Linux, where the image ships neither zsh nor fish. The cross-built ones
+      # are started under qemu or read above.
       - name: Install fish and zsh (Linux)
-        if: ${{ runner.os == 'Linux' && !matrix.cross }}
+        if: ${{ runner.os == 'Linux' && !matrix.cross && !matrix.apple }}
         run: sudo apt-get update -qq && sudo apt-get install -y -qq fish zsh
 
-      - name: Install fish (macOS)
-        if: runner.os == 'macOS'
-        run: brew install fish
-
       - name: Install as a user and complete in a new shell
-        if: ${{ !matrix.cross }}
+        if: ${{ !matrix.cross && !matrix.apple }}
         run: scripts/verify-install.sh dist/${{ matrix.asset }}/rbm
 
       - name: Upload staged files
