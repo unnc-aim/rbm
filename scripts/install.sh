@@ -158,20 +158,48 @@ user_home() {
   printf '%s\n' "$home"
 }
 
-download_file() {
-  local url="$1" destination="$2"
+# Whether wget draws a progress bar beside its quiet output: GNU wget does
+# since 1.16, with --show-progress; busybox has no such option.
+wget_shows_progress() {
+  wget --version 2>/dev/null | awk '
+    NR == 1 {
+      split($3, version, ".")
+      gnu = $1 == "GNU" && $2 == "Wget"
+      exit (gnu && (version[1] > 1 || (version[1] == 1 && version[2] >= 16))) ? 0 : 1
+    }
+    END { if (NR == 0) exit 1 }
+  '
+}
 
+# Download `url` to `destination`. With `bar`, and the error output a
+# terminal, curl and wget draw their progress bar; where a program reads the
+# output, as tests and the extension do, they say nothing.
+download_file() {
+  local url="$1" destination="$2" bar="${3:-}"
+
+  local progress=false
+  if [[ -t 2 && "$bar" == "bar" ]]; then progress=true; fi
   if command -v curl >/dev/null 2>&1; then
-    curl --fail --location --silent --show-error \
-      --retry 3 --retry-delay 1 \
+    local options=(--fail --location --show-error --retry 3 --retry-delay 1)
+    if $progress; then options+=(--progress-bar); else options+=(--silent); fi
+    curl "${options[@]}" \
       --user-agent "rbm-installer" \
       --output "$destination" \
       "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget --quiet --https-only --tries=3 --timeout=30 \
-      --user-agent="rbm-installer" \
-      --output-document="$destination" \
-      "$url"
+    local options=(--quiet --https-only --tries=3 --timeout=30)
+    if $progress && wget_shows_progress; then options+=(--show-progress); fi
+    # The bar names the file it writes: the asset, not its path in a directory
+    # of this run, so wget writes the bare name from the directory.
+    local directory="${destination%/*}" name="${destination##*/}"
+    [[ "$directory" != "$destination" ]] || directory=.
+    (
+      cd -- "$directory"
+      wget "${options[@]}" \
+        --user-agent="rbm-installer" \
+        --output-document="$name" \
+        "$url"
+    )
   else
     fail "curl or wget is required to download an rbm release"
   fi
@@ -280,7 +308,7 @@ bootstrap_online() {
   checksums="$BOOTSTRAP_DIR/SHA256SUMS"
   download_file "$RELEASE_BASE/$tag/SHA256SUMS" "$checksums" ||
     fail "failed to download SHA256SUMS for $tag; is it a published release tag?"
-  download_file "$RELEASE_BASE/$tag/$asset" "$archive" ||
+  download_file "$RELEASE_BASE/$tag/$asset" "$archive" bar ||
     fail "failed to download $asset"
 
   expected="$(awk -v asset="$asset" '$2 == asset { print tolower($1); exit }' "$checksums")"

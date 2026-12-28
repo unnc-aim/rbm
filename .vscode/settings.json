@@ -68,6 +68,7 @@
     "mapfile",
     "metas",
     "mksh",
+    "mktemp",
     "msvc",
     "nfpm",
     "noconfirm",

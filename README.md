@@ -78,7 +78,7 @@ That's it. The services now survive reboots and restart themselves on failure.
 curl -fsSL https://raw.githubusercontent.com/unnc-aim/rbm/main/scripts/install.sh | bash
 ```
 
-The installer asks which scope to use and defaults to a system-wide install under `/usr/local`. It downloads the latest release for the current platform, verifies it against `SHA256SUMS`, installs the binary together with its shell completions, and is safe to rerun. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
+The installer asks which scope to use and defaults to a system-wide install under `/usr/local`. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions, and is safe to rerun. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
 
 | Option             | Effect                                                 |
 | ------------------ | ------------------------------------------------------ |
