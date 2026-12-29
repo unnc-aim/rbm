@@ -111,6 +111,30 @@ Every release carries `.deb`, `.rpm`, `.apk` and Arch Linux packages for `x86_64
 sudo apt install ./rbm-v0.1.0-linux-x64.deb
 ```
 
+The same packages are in an apt repository and a dnf one, at `https://unnc-aim.github.io/rbm/` and signed with one key, so the package manager checks every package and `apt upgrade` and `dnf upgrade` bring the next release. The key is imported once, from the same address:
+
+```bash
+curl -fsSL https://unnc-aim.github.io/rbm/gpg/rbm.asc | sudo gpg --dearmor -o /usr/share/keyrings/rbm.gpg --yes
+echo "deb [signed-by=/usr/share/keyrings/rbm.gpg] https://unnc-aim.github.io/rbm/apt stable main" | sudo tee /etc/apt/sources.list.d/rbm.list
+sudo apt update && sudo apt install rbm
+```
+
+```bash
+sudo curl -fsSL https://unnc-aim.github.io/rbm/gpg/rbm.asc -o /tmp/rbm.asc && sudo rpm --import /tmp/rbm.asc
+sudo tee /etc/yum.repos.d/rbm.repo >/dev/null <<'EOF'
+[rbm]
+name=rbm
+baseurl=https://unnc-aim.github.io/rbm/rpm/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://unnc-aim.github.io/rbm/gpg/rbm.asc
+EOF
+sudo dnf install rbm.$(arch)
+```
+
+`rbm.$(arch)` names the package of this machine's architecture, `x86_64` or `aarch64`: Fedora has a package called `rbm` of its own, and this tells the two apart.
+
 ### Upgrade
 
 An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest one in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.

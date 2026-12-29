@@ -1,0 +1,126 @@
+name: Repository
+
+# Publishes the apt and the dnf repository of a release on GitHub Pages, under
+# https://unnc-aim.github.io/rbm/, from the .deb and .rpm assets of that
+# release and its SHA256SUMS. The packages and the metadata are signed with
+# the private key in the secret RBM_REPO_KEY; the public key is exported to
+# gpg/rbm.asc at every build. scripts/release-repo.sh says how to make the
+# key.
+#
+# - Release published: builds that release.
+# - Manual run with a tag such as v0.1.2: builds that one again, for a new
+#   key or after Pages was enabled.
+#
+# Pages is built from a branch only; the deployment is through this workflow,
+# with the source set to "GitHub Actions" under Settings > Pages.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of a published release to build the repository from, e.g. v0.1.2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build apt and dnf repositories
+    runs-on: ubuntu-24.04
+    # One distribution has every tool of both repositories: dpkg-dev and apt
+    # for the Debian one, createrepo_c and rpm-sign for the dnf one.
+    container: fedora:41
+    steps:
+      - name: Install the tools of both repositories
+        run: |
+          set -euo pipefail
+          dnf install -y -q git-core createrepo_c gnupg2 rpm-sign dpkg-dev apt apt-utils tar gzip
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve the tag
+        id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [[ -z "$tag" ]]; then
+            tag="$RELEASE_TAG"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$tag' is not a release tag such as v0.1.2"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download the packages of the release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          # gh takes one pattern an argument, so the assets are named as the
+          # Release workflow publishes them; a missing one fails the download.
+          assets=()
+          for platform in linux-x64 linux-arm64; do
+            for extension in deb rpm; do
+              assets+=("rbm-$TAG-$platform.$extension")
+            done
+          done
+          for asset in "${assets[@]}" SHA256SUMS; do
+            gh release download "$TAG" --dir site --pattern "$asset"
+          done
+          ls site
+
+      - name: Build and sign the repositories
+        env:
+          RBM_REPO_KEY: ${{ secrets.RBM_REPO_KEY }}
+        shell: bash
+        run: scripts/release-repo.sh site
+
+      # The release assets stay out of the site: the repositories hold the
+      # packages under their own names.
+      - name: Keep the repository tree alone
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f site/SHA256SUMS site/rbm-v*-linux-*.deb site/rbm-v*-linux-*.rpm
+          find site -maxdepth 1 -mindepth 1 | sort
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
