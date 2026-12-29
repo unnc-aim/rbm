@@ -1001,7 +1001,7 @@ pub(super) fn fitted(line: &str, width: usize) -> String {
 
 /// Raw mode, for as long as a question is on the terminal. Questions nest, as
 /// a panel asks one: the terminal stays raw until the last of them is done.
-pub(super) struct RawMode;
+pub(in crate::cli::ros) struct RawMode;
 
 /// How many questions keep the terminal raw.
 static RAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

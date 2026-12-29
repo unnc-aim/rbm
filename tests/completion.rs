@@ -450,6 +450,34 @@ fn doctor_offers_what_it_takes() {
 }
 
 #[test]
+fn logs_offers_its_two_options_then_the_file_and_the_common_ones() {
+    let fixture = fixture();
+    // What the command takes first, then the file it acts on, then what every
+    // command takes, and help.
+    assert_eq!(
+        concat!(
+            "--recent\n--lines\n--config\n--user\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "logs", "--"])
+    );
+    assert_eq!(
+        "-r\n--lines\n-c\n--user\n--global\n--color\n-v\n-q\n-h",
+        offered("bash", &fixture.root, &["rbm", "logs", "-"])
+    );
+    // Where a service belongs, the services and nothing else; the short form
+    // `log` completes as `logs` does.
+    assert_eq!(
+        "ros2-demo-talker",
+        offered("bash", &fixture.root, &["rbm", "log", "ros2-demo-t"])
+    );
+    assert_eq!(
+        "--lines",
+        offered("bash", &fixture.root, &["rbm", "log", "--li"])
+    );
+}
+
+#[test]
 fn the_commands_over_the_units_offer_the_services_too() {
     let fixture = fixture();
 

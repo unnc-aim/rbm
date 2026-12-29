@@ -362,29 +362,29 @@ fn the_logs_are_the_files_of_the_services() {
     assert!(run(&workspace, &launchctl, &["install"]).status.success());
     assert!(changes(&log).iter().all(|call| call.starts_with("disable")));
 
-    // Nothing written yet: each file is named, and nothing is under it.
+    // Nothing written yet: nothing is shown.
     let empty = run(&workspace, &launchctl, &["logs", "--recent"]);
     assert!(empty.status.success(), "{}", text_of(&empty));
-    for label in ["talker", "listener", "chatter"] {
-        assert!(
-            stdout(&empty).contains(&format!(
-                "==> {} <==",
-                logs.join(format!("{label}.log")).display()
-            )),
-            "{}",
-            text_of(&empty)
-        );
-    }
-    assert!(!text_of(&empty).contains("first"), "{}", text_of(&empty));
+    assert_eq!("", stdout(&empty));
 
-    // The last lines of each log, and of one alone.
+    // The last lines of each log, one line each with its time and its
+    // service; of one alone, as many as `--lines` says.
     std::fs::write(logs.join("talker.log"), "first\nsecond\nthird\n").unwrap();
     std::fs::write(logs.join("chatter.log"), "chattering\n").unwrap();
     let all = run(&workspace, &launchctl, &["logs", "--recent"]);
     assert!(all.status.success(), "{}", text_of(&all));
     let text = stdout(&all);
-    assert!(text.contains("first\nsecond\nthird\n"), "{text}");
-    assert!(text.contains("chattering\n"), "{text}");
+    let mut said: Vec<&str> = text.lines().map(|line| &line[9..]).collect();
+    said.sort();
+    assert_eq!(
+        vec![
+            "chatter chattering",
+            "talker first",
+            "talker second",
+            "talker third"
+        ],
+        said
+    );
     clear(&log);
     let one = run(
         &workspace,
@@ -392,7 +392,9 @@ fn the_logs_are_the_files_of_the_services() {
         &["logs", "talker", "--recent", "--lines", "2"],
     );
     assert!(one.status.success(), "{}", text_of(&one));
-    assert_eq!("second\nthird\n", stdout(&one));
+    let text = stdout(&one);
+    let said: Vec<&str> = text.lines().map(|line| &line[9..]).collect();
+    assert_eq!(vec!["talker second", "talker third"], said);
 
     // A log that is not there is said so.
     std::fs::remove_file(logs.join("talker.log")).unwrap();

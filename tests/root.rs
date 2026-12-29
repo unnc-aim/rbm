@@ -30,9 +30,9 @@ shift
 SUDO_USER=ros RBM_SYSTEMCTL="$FAKE_SYSTEMCTL" exec "$@"
 "#;
 
-/// What stands in for `journalctl`: what it prints, and the status it exits
-/// with, which `rbm logs` passes on.
-const JOURNALCTL: &str = "#!/bin/sh\necho from the journal\nexit 3\n";
+/// What stands in for `journalctl`: one entry of the journal, and the status
+/// it exits with, which `rbm logs` passes on.
+const JOURNALCTL: &str = "#!/bin/sh\necho '{\"__REALTIME_TIMESTAMP\":\"1798500000000000\",\"PRIORITY\":\"6\",\"_SYSTEMD_UNIT\":\"talker.service\",\"MESSAGE\":\"from the journal\"}'\nexit 3\n";
 
 const NEEDS_ROOT: &str = "`rbm install` changes system services, which needs root";
 

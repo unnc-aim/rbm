@@ -1,6 +1,7 @@
 //! Talking to systemd, through `systemctl` and `journalctl`.
 
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::time::Duration;
 
 use super::manager::{Exit, Manager, Runner, UnitState};
@@ -173,23 +174,34 @@ impl Manager for Systemd<'_> {
         self.runner.attached(&self.systemctl, &arguments)
     }
 
-    /// `journalctl` for the units on the user's terminal: the last `lines`
-    /// entries, and then following when `follow` is set.
-    fn logs(&self, services: &[(String, PathBuf)], lines: usize, follow: bool) -> CliResult<i32> {
-        let names: Vec<String> = services.iter().map(|(unit, _)| unit.clone()).collect();
-        if names.is_empty() {
-            return Ok(0);
+    /// `journalctl` for the units, as JSON, which says of each entry when
+    /// it was written, with what priority, and by which unit: the last
+    /// `lines` entries, and then following when `follow` is set. One process
+    /// for all of them, so each line says its own service.
+    fn log_sources(
+        &self,
+        services: &[(String, PathBuf)],
+        lines: usize,
+        follow: bool,
+    ) -> CliResult<Vec<(Child, Option<String>)>> {
+        if services.is_empty() {
+            return Ok(Vec::new());
         }
-        let lines = lines.to_string();
-        let mut arguments = Vec::new();
-        for unit in &names {
-            arguments.push(format!("--unit={unit}"));
+        let mut arguments: Vec<String> = services
+            .iter()
+            .map(|(unit, _)| format!("--unit={unit}"))
+            .collect();
+        arguments.extend([
+            "--lines".to_string(),
+            lines.to_string(),
+            "--output=json".to_string(),
+            "--no-pager".to_string(),
+        ]);
+        if follow {
+            arguments.push("--follow".to_string());
         }
-        arguments.push("--lines".to_string());
-        arguments.push(lines);
-        arguments.push(if follow { "--follow" } else { "--no-pager" }.to_string());
-        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-        self.runner.attached(&self.journalctl, &arguments)
+        let child = self.runner.started(&self.journalctl, &arguments)?;
+        Ok(child.map(|child| vec![(child, None)]).unwrap_or_default())
     }
 }
 

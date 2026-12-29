@@ -429,16 +429,16 @@ pub enum Commands {
         scope: Scope,
     },
 
-    /// Show what the services wrote to their logs
+    /// Follow the logs of the services: a viewer on a terminal, plain lines otherwise
     #[command(visible_alias = "log")]
     Logs {
         /// Services to show (default: every service of this workspace and its submodules)
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
-        /// Show the last lines and exit instead of following
+        /// Print the last lines and exit, without the viewer
         #[arg(short, long, display_order = OWN)]
         recent: bool,
-        /// How many lines of the past to show
+        /// How many lines of the past to show first
         #[arg(
             long,
             value_name = "N",

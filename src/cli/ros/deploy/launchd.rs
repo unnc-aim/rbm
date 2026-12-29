@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 
 use super::manager::{Exit, Manager, Runner, UnitState};
 use crate::cli::error::{CliError, CliResult};
@@ -340,27 +341,27 @@ impl Manager for Launchd<'_> {
         Ok(code)
     }
 
-    /// `tail` of the log files of the services on the user's terminal: the
-    /// last `lines` of each, and following when `follow` is set. A service
-    /// without a log yet shows nothing.
-    fn logs(&self, services: &[(String, PathBuf)], lines: usize, follow: bool) -> CliResult<i32> {
-        let files: Vec<String> = services
-            .iter()
-            .filter(|(_, file)| file.is_file())
-            .map(|(_, file)| file.display().to_string())
-            .collect();
-        if files.is_empty() {
-            return Ok(0);
+    /// `tail` of the log file of each service: the last `lines`, and
+    /// following when `follow` is set. One process per file, so each is read
+    /// with its service; a service without a log yet shows nothing.
+    fn log_sources(
+        &self,
+        services: &[(String, PathBuf)],
+        lines: usize,
+        follow: bool,
+    ) -> CliResult<Vec<(Child, Option<String>)>> {
+        let mut started = Vec::new();
+        for (unit, file) in services.iter().filter(|(_, file)| file.is_file()) {
+            let mut arguments = vec!["-n".to_string(), lines.to_string()];
+            if follow {
+                arguments.push("-F".to_string());
+            }
+            arguments.push("--".to_string());
+            arguments.push(file.display().to_string());
+            let child = self.runner.started(&self.tail, &arguments)?;
+            started.extend(child.map(|child| (child, Some(unit.clone()))));
         }
-        let lines = lines.to_string();
-        let mut arguments = vec!["-n".to_string(), lines];
-        if follow {
-            arguments.push("-F".to_string());
-        }
-        arguments.push("--".to_string());
-        arguments.extend(files);
-        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-        self.runner.attached(&self.tail, &arguments)
+        Ok(started)
     }
 }
 

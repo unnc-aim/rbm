@@ -701,6 +701,38 @@ fn a_command_answers_to_its_short_form_as_to_its_name() {
 }
 
 #[test]
+fn logs_takes_the_services_named_how_many_lines_and_whether_to_follow() {
+    let Commands::Logs {
+        services,
+        recent,
+        lines,
+        scope,
+    } = parse_from([
+        "rbm", "log", "talker", "listener", "--recent", "--lines", "7", "--user",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("expected `logs`")
+    };
+    assert_eq!(vec!["talker", "listener"], services);
+    assert!(recent && scope.user);
+    assert_eq!(7, lines);
+    // Without a count, a hundred lines of the past.
+    let Commands::Logs { lines, recent, .. } = parse_from(["rbm", "logs"]).unwrap().command else {
+        panic!("expected `logs`")
+    };
+    assert_eq!((100, false), (lines, recent));
+    // The count is a number, and it is given.
+    for arguments in [
+        vec!["rbm", "logs", "--lines", "many"],
+        vec!["rbm", "logs", "--lines"],
+    ] {
+        assert_eq!(2, parse_from(arguments.clone()).unwrap_err().exit_code());
+    }
+}
+
+#[test]
 fn every_option_has_its_place_on_a_help_page() {
     // Tab offers the options in blocks, told apart by their place on it: an
     // option without one would stand with help.

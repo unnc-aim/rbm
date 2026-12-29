@@ -8,7 +8,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
@@ -148,10 +148,17 @@ pub trait Manager {
     /// lines; its exit code is passed on.
     fn status(&self, units: &[String], lines: usize) -> CliResult<i32>;
 
-    /// The logs of the services on the user's terminal, each as its name and
-    /// its log file: the last `lines` entries, and following when `follow`
-    /// is set. Its exit code is passed on.
-    fn logs(&self, services: &[(String, PathBuf)], lines: usize, follow: bool) -> CliResult<i32>;
+    /// The logs of the services as they come: a process started for each
+    /// source, with the unit its lines are of where one process is one
+    /// service, and `None` where each line says its own, as the journal
+    /// does. The last `lines` entries, and following when `follow` is set.
+    /// On a dry run nothing is started, and the commands are listed.
+    fn log_sources(
+        &self,
+        services: &[(String, PathBuf)],
+        lines: usize,
+        follow: bool,
+    ) -> CliResult<Vec<(Child, Option<String>)>>;
 }
 
 /// Running the programs of a manager.
@@ -260,8 +267,27 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Run a command on the user's terminal, for logs and full status; its
-    /// exit code is passed on.
+    /// Start a command and leave its output to the caller, who reads it as
+    /// it comes: the logs, line by line. `None` on a dry run, where nothing
+    /// is started and the command is only listed.
+    pub(super) fn started(&self, program: &Path, arguments: &[String]) -> CliResult<Option<Child>> {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        self.announce(program, &arguments);
+        if self.dry_run {
+            return Ok(None);
+        }
+        Command::new(program)
+            .args(&arguments)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map(Some)
+            .map_err(|error| self.could_not_run(program, &error))
+    }
+
+    /// Run a command on the user's terminal, for the full status; its exit
+    /// code is passed on.
     pub fn attached(&self, program: &Path, arguments: &[&str]) -> CliResult<i32> {
         if let Some(error) = self.stopped() {
             return Err(error);
