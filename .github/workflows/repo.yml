@@ -7,11 +7,12 @@ name: Repository
 # gpg/rbm.asc at every build. scripts/release-repo.sh says how to make the
 # key.
 #
-# - Release published: builds that release.
-# - Manual run with a tag such as v0.1.2: builds that one again, for a new
-#   key or after Pages was enabled.
+# - Release published: builds that release. A pre-release is left out, as
+#   `apt upgrade` and `dnf upgrade` should bring a full release.
+# - Manual run with a tag such as v0.1.2: builds that one, a pre-release tag
+#   too, for a new key or after Pages was enabled.
 #
-# Pages is built from a branch only; the deployment is through this workflow,
+# Nothing here is built from a branch: Pages is deployed by this workflow,
 # with the source set to "GitHub Actions" under Settings > Pages.
 on:
   release:
@@ -33,15 +34,18 @@ concurrency:
 jobs:
   build:
     name: Build apt and dnf repositories
+    # A pre-release does not reach the repositories; by hand, any tag does.
+    if: ${{ github.event.release.prerelease != true }}
     runs-on: ubuntu-24.04
     # One distribution has every tool of both repositories: dpkg-dev and apt
-    # for the Debian one, createrepo_c and rpm-sign for the dnf one.
+    # for the Debian one, createrepo_c and rpm-sign for the dnf one. gh, which
+    # downloads the packages, is not in the image.
     container: fedora:41
     steps:
       - name: Install the tools of both repositories
         run: |
           set -euo pipefail
-          dnf install -y -q git-core createrepo_c gnupg2 rpm-sign dpkg-dev apt apt-utils tar gzip
+          dnf install -y -q git-core gh createrepo_c gnupg2 rpm-sign dpkg-dev apt apt-utils tar gzip
 
       - name: Checkout repository
         uses: actions/checkout@v7
