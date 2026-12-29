@@ -1178,22 +1178,37 @@ impl Choices {
 
 /// What a service is named and described by when it runs a launch file: after
 /// the package, or after the file too when the package has `several`, which
-/// would all be named the same.
+/// would all be named the same. `file` is what the file is run by: its name,
+/// or its path where another of the package has that name; the directories of
+/// the path stay in the name, so that the two are told apart there as well.
 fn launch_defaults(package: &Package, file: &str, several: bool) -> (String, String) {
     if !several {
         return (hyphenate(&package.name), package.name.clone());
     }
-    // The name the file is run by, without its directory and its extensions.
-    let file = file.rsplit('/').next().unwrap_or(file);
-    let file = file.split('.').next().unwrap_or(file);
+    // The file as it stands below the package's `launch` directory, without its
+    // extensions; a file run by its path keeps the directories above it.
+    let below = Path::new(file)
+        .strip_prefix(package.share.join("launch"))
+        .unwrap_or(Path::new(file))
+        .to_string_lossy()
+        .into_owned();
+    let (directories, name) = below.rsplit_once('/').unwrap_or(("", below.as_str()));
+    let stem = name.split('.').next().unwrap_or(name);
+    let joined = |separator: &str| {
+        if directories.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{}{separator}{stem}", directories.replace('/', separator))
+        }
+    };
     (
-        hyphenate(&format!("{}-{file}", package.name)),
-        format!("{} ({file})", package.name),
+        hyphenate(&format!("{}-{}", package.name, joined("-"))),
+        format!("{} ({})", package.name, joined("/")),
     )
 }
 
-/// The command line that runs a launch file: by package and name, or by
-/// path alone where ROS 1 only knows it so.
+/// The command line that runs a launch file: by package and name; a file run
+/// by its path is given by the path alone, as ROS 2 refuses a package with it.
 fn launch_command(package: &Package, file: &str) -> Vec<String> {
     match (package.generation, file.contains('/')) {
         (Generation::Ros1, true) => vec!["roslaunch".to_string(), file.to_string()],
@@ -1251,6 +1266,29 @@ fn parameters(shell: &Shell, defaults: &mut Defaults) -> CliResult<Vec<String>> 
     }
 }
 
+/// How the parameter files of the package are named to the person, each by
+/// its name when no other has the same, and by its path under the package's
+/// share otherwise, which tells the two apart.
+fn config_labels(package: &Package, files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| {
+            let unique = files
+                .iter()
+                .all(|other| other == file || other.file_name() != file.file_name());
+            if unique {
+                file.file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            } else {
+                file.strip_prefix(&package.share)
+                    .unwrap_or(file)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        })
+        .collect()
+}
+
 /// A parameter file of the package, when one is wanted. `none` is the
 /// default, so the question has the rows under it to take every default.
 fn config_file(
@@ -1263,10 +1301,7 @@ fn config_file(
         return Ok(None);
     }
     let mut choices = vec!["none".to_string()];
-    choices.extend(files.iter().map(|file| {
-        file.file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-    }));
+    choices.extend(config_labels(package, &files));
     let mut choices: Vec<&str> = choices.iter().map(String::as_str).collect();
     let rows = defaults.rows();
     // Where the files end and the rows begin.
@@ -1290,29 +1325,26 @@ fn config_file(
 }
 
 /// The parameter file the command line names, as one of the package's: by its
-/// path, or by its name alone.
+/// path, by the name it is labelled by, or by its name alone when it is the
+/// only one to have it; a name that two share names neither, and the labels
+/// are said instead.
 fn params_file(package: &Package, given: &str) -> CliResult<String> {
     let files = package.config_files();
-    let found = files.iter().find(|file| {
-        file.as_path() == Path::new(given)
-            || file
-                .file_name()
-                .is_some_and(|name| name.to_str() == Some(given))
-    });
-    let Some(file) = found else {
-        let names: Vec<String> = files
-            .iter()
-            .map(|file| {
-                file.file_name().map_or_else(
-                    || file.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                )
-            })
-            .collect();
-        let help = if names.is_empty() {
+    params_file_in(package, &files, given)
+}
+
+/// [`params_file`] over `files`, the list as the package gives it.
+fn params_file_in(package: &Package, files: &[PathBuf], given: &str) -> CliResult<String> {
+    let labels = config_labels(package, files);
+    let found = files
+        .iter()
+        .zip(&labels)
+        .find(|(file, label)| file.as_path() == Path::new(given) || label.as_str() == given);
+    let Some((file, _)) = found else {
+        let help = if labels.is_empty() {
             format!("{} has none", package.name)
         } else {
-            format!("the parameter files are: {}", names.join(", "))
+            format!("the parameter files are: {}", labels.join(", "))
         };
         return Err(CliError::with_help(
             format!("`{given}` is not a parameter file of {}", package.name),
@@ -1940,13 +1972,93 @@ mod tests {
             launch_defaults(&package, "talker.launch.py", false)
         );
         // With several launch files, by the file: its name as it is run by,
-        // without its directory and its extensions.
+        // without its extensions; a directory stays, as it runs by it.
         assert_eq!(
             (
-                "demo-nodes-cpp-talk".to_string(),
-                "demo_nodes_cpp (talk)".to_string()
+                "demo-nodes-cpp-sub-talk".to_string(),
+                "demo_nodes_cpp (sub/talk)".to_string()
             ),
             launch_defaults(&package, "sub/talk.launch.xml", true)
+        );
+        // A file run by its absolute path, where another has its name: the
+        // directories under `launch` stay in the name, and it is run by the
+        // path alone.
+        let path = "/opt/ros/jazzy/share/demo_nodes_cpp/launch/robots/talk.launch.py";
+        assert_eq!(
+            (
+                "demo-nodes-cpp-robots-talk".to_string(),
+                "demo_nodes_cpp (robots/talk)".to_string()
+            ),
+            launch_defaults(&package, path, true)
+        );
+        assert_eq!(
+            vec!["ros2".to_string(), "launch".to_string(), path.to_string()],
+            launch_command(&package, path)
+        );
+    }
+
+    #[test]
+    fn files_that_share_a_name_are_told_apart_by_their_directories() {
+        let (_temp, _workspace, package, _found) = installed();
+        // A second `params.yaml`, below another directory of `config`, as the
+        // package lists both once its parameter files may be nested.
+        let nested = package.share.join("config/robot/params.yaml");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "node:\n").unwrap();
+        let plain = package.share.join("config/params.yaml");
+        let files = vec![plain.clone(), nested.clone()];
+        assert_eq!(
+            ["config/params.yaml", "config/robot/params.yaml"],
+            config_labels(&package, &files).as_slice()
+        );
+        // A bare name that two share names neither: the labels are said.
+        let error = params_file_in(&package, &files, "params.yaml").unwrap_err();
+        assert_eq!(
+            "`params.yaml` is not a parameter file of demo",
+            error.message()
+        );
+        assert_eq!(
+            Some("the parameter files are: config/params.yaml, config/robot/params.yaml"),
+            error.help_text()
+        );
+        // By its label, or by its path.
+        assert_eq!(
+            plain.display().to_string(),
+            params_file_in(&package, &files, "config/params.yaml").unwrap()
+        );
+        assert_eq!(
+            nested.display().to_string(),
+            params_file_in(&package, &files, "config/robot/params.yaml").unwrap()
+        );
+        assert_eq!(
+            nested.display().to_string(),
+            params_file_in(&package, &files, &nested.display().to_string()).unwrap()
+        );
+        // One file of a name is still had by its name alone.
+        assert_eq!(
+            plain.display().to_string(),
+            params_file_in(&package, std::slice::from_ref(&plain), "params.yaml").unwrap()
+        );
+
+        // Two launch files of one name, in two directories: their services are
+        // named after the directory too, and each is run by its path.
+        let twin = package.share.join("launch/other/talker.launch.xml");
+        std::fs::create_dir_all(twin.parent().unwrap()).unwrap();
+        std::fs::write(&twin, "<launch version=\"other\"/>\n").unwrap();
+        let all = package.launch_files();
+        let top = package.share.join("launch/talker.launch.xml");
+        let names: Vec<String> = [&top, &twin]
+            .iter()
+            .map(|file| launch_defaults(&package, &package.launch_name(file, &all), true).0)
+            .collect();
+        assert_eq!(["demo-talker", "demo-other-talker"], names.as_slice());
+        assert_eq!(
+            vec![
+                "ros2".to_string(),
+                "launch".to_string(),
+                twin.display().to_string()
+            ],
+            launch_command(&package, &package.launch_name(&twin, &all))
         );
     }
 

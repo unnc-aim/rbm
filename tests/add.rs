@@ -1450,6 +1450,50 @@ fn a_package_with_several_launch_files_names_a_service_after_its_file() {
 }
 
 #[test]
+fn two_launch_files_of_one_name_are_named_after_their_directories_and_run_by_path() {
+    let (_temp, ws, _log) = workspace();
+    let launch = ws.join("install/demo/share/demo/launch");
+    let top = launch.join("talker.launch.xml");
+    let nested = launch.join("other/talker.launch.xml");
+    std::fs::create_dir_all(launch.join("other")).unwrap();
+    // Not the bytes of the one at the top: a copy of it is offered once.
+    std::fs::write(&nested, "<launch version=\"other\"/>\n").unwrap();
+
+    // Each by the path it is known by, since another has its name: the
+    // service of the one below `other` is named after the directory too, and
+    // a path is run without the package.
+    let output = support::rbm_run(
+        &ws,
+        &["add", "--yes", "demo", "--launch", top.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = support::rbm_run(
+        &ws,
+        &["add", "--yes", "demo", "--launch", nested.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        commands_of(&ws),
+        [
+            format!("ros2 launch {}", top.display()),
+            format!("ros2 launch {}", nested.display()),
+        ]
+    );
+    assert_eq!(
+        "demo-talker.service\ndemo-other-talker.service\n",
+        support::rbm(&ws, &["list"])
+    );
+    let text = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    assert!(
+        text.contains(&format!(
+            "name = \"demo-other-talker\"\ncommand = \"ros2 launch {}\"\ndescription = \"demo (other/talker)\"\n",
+            nested.display()
+        )),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_name_another_service_of_this_run_has_is_asked_for_again() {
     if which("script").is_none() {
         eprintln!("skipped: script is not installed");
