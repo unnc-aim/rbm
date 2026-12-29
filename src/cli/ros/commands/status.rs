@@ -488,8 +488,8 @@ struct Status {
     workspaces: Option<Vec<Block>>,
 }
 
-/// One service as `--json` writes it: what its file says, then what the
-/// manager says of its unit.
+/// One service as `--json` writes it: what its file says, then everything
+/// the manager says of its unit.
 #[derive(Debug, Serialize)]
 struct Service {
     /// The name it is called by on the command line.
@@ -502,12 +502,30 @@ struct Service {
     command: Option<String>,
     /// `active`, `changing`, `failed`, `inactive`, `restarting` or `missing`.
     state: &'static str,
-    /// What the manager says beyond the state, as `running` or `dead`; `None`
-    /// when the unit is not installed.
+    /// What the manager says beyond the state, as `running`, `dead` or
+    /// `auto-restart`; `None` when the unit is not installed.
     sub_state: Option<String>,
+    /// `active`, `inactive`, `activating` or `failed`, as the manager says.
+    active_state: Option<String>,
+    /// `loaded` or `not-found`, as the manager says of the unit.
+    load_state: Option<String>,
     /// `enabled`, `disabled` or `static`, as the manager says of the unit
     /// file; `None` when there is none.
     unit_file_state: Option<String>,
+    /// How long the service has been active, in seconds; `None` where it is
+    /// not.
+    active_for_seconds: Option<u64>,
+    /// How many times the manager started the service again after a failure;
+    /// `None` where it keeps no count, or has no unit.
+    restarts: Option<u32>,
+    /// What the last run ended in, as the manager says: `success`,
+    /// `exit-code`, `signal` or another word of its; `None` where it says
+    /// nothing.
+    result: Option<String>,
+    /// How the main process of the last run ended, `{"status": 3}` or
+    /// `{"signal": "9"}`; `None` where it has not run, ended well, or the
+    /// manager does not say.
+    exit: Option<Exit>,
     /// `auto` or `manual`: whether the commands that take no names start it.
     start: Option<Policy>,
     /// `auto` or `manual`: whether they stop it.
@@ -534,9 +552,17 @@ impl Service {
             command: Some(unit.command.clone()),
             state: state.as_json(),
             sub_state: known.map(|known| known.sub_state.clone()),
+            active_state: known.map(|known| known.active_state.clone()),
+            load_state: known.map(|known| known.load_state.clone()),
             unit_file_state: known.and_then(|known| {
                 (!known.unit_file_state.is_empty()).then(|| known.unit_file_state.clone())
             }),
+            active_for_seconds: known
+                .and_then(|known| known.active_for)
+                .map(|up| up.as_secs()),
+            restarts: known.and_then(|known| known.restarts),
+            result: known.and_then(|known| known.result.clone()),
+            exit: known.and_then(|known| known.exit.clone()),
             start: Some(unit.start),
             stop: Some(unit.stop),
             enable: Some(unit.enable),
@@ -560,9 +586,17 @@ impl Service {
             command: None,
             state: state.as_json(),
             sub_state: known.map(|known| known.sub_state.clone()),
+            active_state: known.map(|known| known.active_state.clone()),
+            load_state: known.map(|known| known.load_state.clone()),
             unit_file_state: known.and_then(|known| {
                 (!known.unit_file_state.is_empty()).then(|| known.unit_file_state.clone())
             }),
+            active_for_seconds: known
+                .and_then(|known| known.active_for)
+                .map(|up| up.as_secs()),
+            restarts: known.and_then(|known| known.restarts),
+            result: known.and_then(|known| known.result.clone()),
+            exit: known.and_then(|known| known.exit.clone()),
             start: None,
             stop: None,
             enable: None,
@@ -1035,14 +1069,20 @@ mod tests {
         let (shell, _human, result) = captured_shell();
         let units = deploy::units(&family.tree);
 
-        // chassis is activating, power is not installed.
-        let states = vec![unit(
+        // chassis is activating, started twice again after a failure and up
+        // for an hour; power is not installed.
+        let mut chassis = unit(
             "chassis.service",
             "loaded",
             "activating",
             "enabled",
             "Chassis",
-        )];
+        );
+        chassis.restarts = Some(2);
+        chassis.active_for = Some(std::time::Duration::from_secs(3_725));
+        chassis.result = Some("exit-code".to_string());
+        chassis.exit = Some(Exit::Status(1));
+        let states = vec![chassis];
         shell.result_json(&document(Some(&family), &units, &states));
 
         let directory = family.own.directory.display().to_string();
@@ -1067,7 +1107,15 @@ mod tests {
       "command": "a",
       "state": "changing",
       "sub_state": "running",
+      "active_state": "activating",
+      "load_state": "loaded",
       "unit_file_state": "enabled",
+      "active_for_seconds": 3725,
+      "restarts": 2,
+      "result": "exit-code",
+      "exit": {{
+        "status": 1
+      }},
       "start": "manual",
       "stop": "auto",
       "enable": true,
@@ -1084,7 +1132,13 @@ mod tests {
       "command": "b",
       "state": "missing",
       "sub_state": null,
+      "active_state": null,
+      "load_state": null,
       "unit_file_state": null,
+      "active_for_seconds": null,
+      "restarts": null,
+      "result": null,
+      "exit": null,
       "start": "auto",
       "stop": "manual",
       "enable": false,
@@ -1116,13 +1170,17 @@ mod tests {
     #[test]
     fn json_of_the_machine_knows_the_units_and_not_their_files() {
         let (shell, _human, result) = captured_shell();
-        let states = vec![unit(
+        let mut talker = unit(
             "talker.service",
             "loaded",
             "active",
             "enabled",
             "ROS 2 demo: publishes Hello World",
-        )];
+        );
+        talker.restarts = Some(0);
+        talker.active_for = Some(std::time::Duration::from_secs(11_040));
+        talker.result = Some("success".to_string());
+        let states = vec![talker];
         let managed = [
             Managed {
                 unit: "talker.service".to_string(),
@@ -1167,7 +1225,13 @@ mod tests {
       "command": null,
       "state": "active",
       "sub_state": "running",
+      "active_state": "active",
+      "load_state": "loaded",
       "unit_file_state": "enabled",
+      "active_for_seconds": 11040,
+      "restarts": 0,
+      "result": "success",
+      "exit": null,
       "start": null,
       "stop": null,
       "enable": null,
@@ -1182,7 +1246,13 @@ mod tests {
       "command": null,
       "state": "missing",
       "sub_state": null,
+      "active_state": null,
+      "load_state": null,
       "unit_file_state": null,
+      "active_for_seconds": null,
+      "restarts": null,
+      "result": null,
+      "exit": null,
       "start": null,
       "stop": null,
       "enable": null,

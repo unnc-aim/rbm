@@ -10,13 +10,16 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 
+use serde::Serialize;
+
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
 use crate::cli::shell::Shell;
 
 /// How the main process of a unit ended, where it did: by an exit status, or
-/// by a signal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// by a signal. As `--json` writes it, `{"status": 3}` or `{"signal": "9"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Exit {
     /// It exited with this status.
     Status(i32),

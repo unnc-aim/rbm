@@ -247,7 +247,13 @@ fn status_says_what_the_services_do_as_json() {
       "command": "a",
       "state": "active",
       "sub_state": "running",
+      "active_state": "active",
+      "load_state": "loaded",
       "unit_file_state": "enabled",
+      "active_for_seconds": null,
+      "restarts": null,
+      "result": null,
+      "exit": null,
       "start": "auto",
       "stop": "auto",
       "enable": true,
@@ -262,7 +268,13 @@ fn status_says_what_the_services_do_as_json() {
       "command": "b",
       "state": "missing",
       "sub_state": null,
+      "active_state": null,
+      "load_state": null,
       "unit_file_state": null,
+      "active_for_seconds": null,
+      "restarts": null,
+      "result": null,
+      "exit": null,
       "start": "auto",
       "stop": "auto",
       "enable": true,
@@ -355,7 +367,7 @@ fn status_says_what_the_services_do_as_json() {
     );
     assert!(machine.status.success(), "{}", stderr(&machine));
     let shown = stdout(&machine);
-    let base = "\"from\": \"/gone/rbm.toml\",\n      \"description\": \"Base unit\",\n      \"command\": null,\n      \"state\": \"active\",\n      \"sub_state\": \"running\",\n      \"unit_file_state\": \"enabled\",\n      \"start\": null,\n      \"stop\": null,\n      \"enable\": null,\n      \"requires\": null,\n      \"hint\": null\n";
+    let base = "\"from\": \"/gone/rbm.toml\",\n      \"description\": \"Base unit\",\n      \"command\": null,\n      \"state\": \"active\",\n      \"sub_state\": \"running\",\n      \"active_state\": \"active\",\n      \"load_state\": \"loaded\",\n      \"unit_file_state\": \"enabled\",\n      \"active_for_seconds\": null,\n      \"restarts\": null,\n      \"result\": null,\n      \"exit\": null,\n      \"start\": null,\n      \"stop\": null,\n      \"enable\": null,\n      \"requires\": null,\n      \"hint\": null\n";
     assert!(shown.contains(base), "{base}\n{shown}");
     assert!(!shown.contains("\"workspace\":"), "{shown}");
     assert!(!shown.contains("\"workspaces\":"), "{shown}");
