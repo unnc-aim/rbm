@@ -324,6 +324,9 @@ pub enum Commands {
         /// Services to apply, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
+        /// How long to wait for a started service to stay up, in seconds, instead of the file's `confirm_sec`
+        #[arg(long, value_name = "SEC", display_order = OWN)]
+        wait: Option<u32>,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]

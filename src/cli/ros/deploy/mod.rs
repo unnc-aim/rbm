@@ -31,9 +31,10 @@ pub(super) use manager::{Exit, Manager, UnitState};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::cli::error::{CliError, CliResult};
-use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace};
+use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace, stem};
 use crate::cli::ros::terminal::diff::unified;
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
@@ -374,8 +375,16 @@ pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
 /// brought up the way its file describes it. A service that is up as its file
 /// wants it already is left alone, and one that runs a unit file written again
 /// is restarted, so that it runs what the file says now. A service whose unit
-/// file is missing a source script is left as it is, running or not.
-pub fn apply(session: &Session, family: &Family, units: &[Unit], whole: bool) -> CliResult<()> {
+/// file is missing a source script is left as it is, running or not. What
+/// this run brought up is waited for `confirm`, and a service that is not
+/// active then is said, and fails `apply`.
+pub fn apply(
+    session: &Session,
+    family: &Family,
+    units: &[Unit],
+    whole: bool,
+    confirm: Duration,
+) -> CliResult<()> {
     if whole {
         let stale = stale(family, units);
         if stale.is_empty() {
@@ -474,27 +483,35 @@ pub fn apply(session: &Session, family: &Family, units: &[Unit], whole: bool) ->
     }
     // One that is restarted counts as restarted, and as nothing else.
     let restarted = |unit: &String| installed.restart.contains(unit);
-    let started = installed
+    let started: Vec<String> = installed
         .enable_now
         .iter()
         .chain(&installed.start_only)
         .filter(|unit| !restarted(unit))
-        .count();
+        .cloned()
+        .collect();
+    // What this run brought up is waited for; only those that stayed up are
+    // counted as started or restarted.
+    let stayed = stayed_up(session, &started, &installed.restart, confirm)?;
+    let down =
+        (started.len() + installed.restart.len()).saturating_sub(stayed.started + stayed.restarted);
     let on_demand = installed
         .deferred_start
         .iter()
         .filter(|unit| !restarted(unit))
         .count();
-    let kept = installed
-        .units
-        .len()
-        .saturating_sub(started + installed.restart.len() + on_demand + installed.settled.len());
-    let mut count = format!("{started} started");
-    if !installed.restart.is_empty() {
-        count += &format!(", {} restarted", installed.restart.len());
+    let kept = installed.units.len().saturating_sub(
+        started.len() + installed.restart.len() + on_demand + installed.settled.len(),
+    );
+    let mut count = format!("{} started", stayed.started);
+    if stayed.restarted > 0 {
+        count += &format!(", {} restarted", stayed.restarted);
     }
     if !installed.settled.is_empty() {
         count += &format!(", {} running already", installed.settled.len());
+    }
+    if down > 0 {
+        count += &format!(", {down} did not stay up");
     }
     count += &format!(", {on_demand} installed on demand, {kept} kept running");
     session.shell.status("Finished", count);
@@ -504,7 +521,121 @@ pub fn apply(session: &Session, family: &Family, units: &[Unit], whole: bool) ->
             join(&installed.start_only)
         ));
     }
-    Ok(())
+    match stayed.down {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// What came of waiting for the services this run brought up.
+#[derive(Debug, Default)]
+struct Stayed {
+    /// How many of the started are up, as the `Finished` line counts them.
+    started: usize,
+    /// How many of the restarted are up.
+    restarted: usize,
+    /// The error of `apply` where some did not stay up, said after the
+    /// `Finished` line.
+    down: Option<CliError>,
+}
+
+/// Wait `confirm` after the services this run brought up were started, and
+/// ask the manager once whether they stayed: a unit that is active, and not
+/// on its way to being started again, did. Any other is said with a warning
+/// and how it ended, and the error counts them and names their logs. Nothing
+/// is asked where nothing was brought up, or where the wait is nothing.
+fn stayed_up(
+    session: &Session,
+    started: &[String],
+    restarted: &[String],
+    confirm: Duration,
+) -> CliResult<Stayed> {
+    let brought_up: Vec<String> = started.iter().chain(restarted).cloned().collect();
+    if brought_up.is_empty() || confirm.is_zero() {
+        return Ok(Stayed {
+            started: started.len(),
+            restarted: restarted.len(),
+            down: None,
+        });
+    }
+    session.shell.status(
+        "Confirming",
+        format!(
+            "{} service{} {} up ({}s)",
+            brought_up.len(),
+            if brought_up.len() == 1 { "" } else { "s" },
+            if brought_up.len() == 1 {
+                "stays"
+            } else {
+                "stay"
+            },
+            confirm.as_secs()
+        ),
+    );
+    std::thread::sleep(confirm);
+    let known = session.manager.show(&brought_up)?;
+    let down: Vec<&UnitState> = known
+        .iter()
+        .filter(|state| brought_up.contains(&state.id))
+        .filter(|state| !(state.active_state == "active" && state.sub_state != "auto-restart"))
+        .collect();
+    let up = |units: &[String]| {
+        units
+            .iter()
+            .filter(|unit| !down.iter().any(|state| &state.id == *unit))
+            .count()
+    };
+    let stayed = Stayed {
+        started: up(started),
+        restarted: up(restarted),
+        down: None,
+    };
+    if down.is_empty() {
+        return Ok(stayed);
+    }
+    for state in &down {
+        session.shell.warning(format!(
+            "{} did not stay up: {}",
+            state.id,
+            what_became_of(state)
+        ));
+    }
+    let logs: Vec<String> = down
+        .iter()
+        .map(|state| format!("`rbm logs {}`", stem(&state.id)))
+        .collect();
+    Ok(Stayed {
+        down: Some(CliError::with_help(
+            format!(
+                "{} service{} did not stay up",
+                down.len(),
+                if down.len() == 1 { "" } else { "s" }
+            ),
+            format!(
+                "see what {} wrote with {}",
+                if down.len() == 1 { "it" } else { "they" },
+                logs.join(" and ")
+            ),
+        )),
+        ..stayed
+    })
+}
+
+/// What became of a service that did not stay up, in a few words: `exited
+/// with status 3, restarting`, `killed by signal 9, failed`.
+fn what_became_of(state: &UnitState) -> String {
+    let mut said = Vec::new();
+    if let Some(exit) = &state.exit {
+        said.push(exit.said());
+    }
+    if state.sub_state == "auto-restart" {
+        said.push("restarting".to_string());
+    } else if state.active_state == "failed" {
+        said.push("failed".to_string());
+    } else {
+        said.push(state.active_state.clone());
+    }
+    said.join(", ")
 }
 
 /// The services among `chosen`, each after those of `units` that it requires,

@@ -130,7 +130,9 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             }
         }
         Commands::Install { services, .. } => units::install(options, shell, services),
-        Commands::Apply { services, .. } => units::apply(options, shell, services),
+        Commands::Apply { services, wait, .. } => {
+            units::apply_waiting(options, shell, services, *wait)
+        }
         Commands::Uninstall { services, .. } => units::uninstall(options, shell, services),
         Commands::Start { services, .. } => lifecycle::start(options, shell, services),
         Commands::Stop { services, .. } => lifecycle::stop(options, shell, services),

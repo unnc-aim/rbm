@@ -221,7 +221,7 @@ fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
     let text = "# Services as systemd units, turned from ros2_services.yaml.\n\n[[services]]\nname = \"a\"\ncommand = \"a\"\n\n[[service]]\nname = \"b\"\ncommand = \"b\"\n";
     let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
     assert_eq!(
-        "unknown field `service`, expected one of `submodules`, `systemd`, `launchd`, `default`, `services`",
+        "unknown field `service`, expected one of `submodules`, `systemd`, `launchd`, `apply`, `default`, `services`",
         error.message
     );
     assert_eq!(text.rfind("service"), error.offset);
@@ -919,4 +919,56 @@ fn the_config_is_found_from_the_current_directory_upwards() {
         "{}",
         error.message()
     );
+}
+
+#[test]
+fn apply_waits_as_long_as_its_table_says_and_no_longer_than_ten_minutes() {
+    let parsed = |text: &str| {
+        Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text)
+            .map(|workspace| workspace.file.apply.confirm())
+    };
+
+    // Nothing said is two seconds; zero waits for nothing.
+    assert_eq!(Ok(Duration::from_secs(2)), parsed(""));
+    assert_eq!(Ok(Duration::from_secs(2)), parsed("[apply]\n"));
+    assert_eq!(Ok(Duration::ZERO), parsed("[apply]\nconfirm_sec = 0\n"));
+    assert_eq!(
+        Ok(Duration::from_secs(600)),
+        parsed("[apply]\nconfirm_sec = 600\n")
+    );
+
+    // What is not a number of seconds is refused, at the place of its value.
+    for (text, message, value) in [
+        (
+            "[apply]\nconfirm_sec = \"two\"\n",
+            "invalid type: string \"two\", expected u32",
+            "\"two\"",
+        ),
+        (
+            "[apply]\nconfirm_sec = 1.5\n",
+            "invalid type: floating point `1.5`, expected u32",
+            "1.5",
+        ),
+        (
+            "[apply]\nconfirm_sec = -1\n",
+            "invalid value: integer `-1`, expected u32",
+            "-1",
+        ),
+        (
+            "[apply]\nconfirm_sec = 601\n",
+            "`confirm_sec` is 601, and at most 600",
+            "601",
+        ),
+        (
+            "[apply]\nwait = 2\n",
+            "unknown field `wait`, expected `confirm_sec`",
+            "wait",
+        ),
+    ] {
+        let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text)
+            .expect_err("refused");
+        assert_eq!(message, error.message, "{text}");
+        assert_eq!(text.rfind(value), error.offset, "{text}");
+        assert_eq!(value.len(), error.length, "{text}");
+    }
 }

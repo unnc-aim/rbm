@@ -25,6 +25,7 @@ pub(super) mod edit;
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use uzers::os::unix::UserExt;
 
@@ -131,6 +132,9 @@ pub struct File {
     /// For launchd instead, on macOS: where the plists go, and the logs.
     #[serde(default)]
     pub launchd: Launchd,
+    /// What `rbm apply` waits for after it starts a service.
+    #[serde(default)]
+    pub apply: Apply,
     /// What every service of the file takes, its variables included, unless
     /// the service says otherwise.
     #[serde(default)]
@@ -138,6 +142,44 @@ pub struct File {
     /// The services of the file, a `[[services]]` table each.
     #[serde(default)]
     pub services: Vec<Service>,
+}
+
+/// What `rbm apply` waits for after it starts a service.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Apply {
+    /// How long apply waits to see that a service it started stays up; the
+    /// key is `confirm_sec`, and `None` where the file does not say.
+    #[serde(rename = "confirm_sec", deserialize_with = "seconds")]
+    pub confirm_sec: Option<u32>,
+}
+
+impl Apply {
+    /// How long apply waits, as the file says it, or 2 seconds.
+    pub fn confirm(&self) -> Duration {
+        Duration::from_secs(u64::from(self.confirm_sec.unwrap_or(DEFAULT_CONFIRM_SEC)))
+    }
+}
+
+/// How long apply waits for a service to stay up where the file says nothing.
+pub const DEFAULT_CONFIRM_SEC: u32 = 2;
+
+/// The most apply waits, in seconds: longer than a boot, shorter than a day.
+const MOST_CONFIRM_SEC: u32 = 600;
+
+/// `confirm_sec`: a whole number of seconds from 0 to [`MOST_CONFIRM_SEC`],
+/// refused with the place of the value where it is not.
+fn seconds<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u32>::deserialize(deserializer)?;
+    match value {
+        Some(value) if value > MOST_CONFIRM_SEC => Err(serde::de::Error::custom(format!(
+            "`confirm_sec` is {value}, and at most {MOST_CONFIRM_SEC}"
+        ))),
+        _ => Ok(value),
+    }
 }
 
 /// Where the unit files go and what brings them up at boot.

@@ -130,13 +130,14 @@ fn a_service_named_is_put_in_place_brought_up_and_taken_down_on_its_own() {
     // it is asking for it. Its unit file is in place from the install: none
     // is written, and systemd is not reloaded. What systemd knows is asked
     // twice: before the password, to see whether root is needed at all, and
-    // again once it has been asked for.
+    // again once it has been asked for; and once more after the wait, to see
+    // whether it stayed up.
     clear(&log);
     let applied = run(&workspace, &systemctl, &["apply", "driver.service"]);
     assert!(applied.status.success(), "{}", text_of(&applied));
     assert_eq!(
         format!(
-            "{0}\n{0}\nenable --now -- driver.service\n",
+            "{0}\n{0}\nenable --now -- driver.service\n{0}\n",
             asked(&["driver.service"])
         ),
         calls(&log)
@@ -160,7 +161,8 @@ fn a_service_named_is_put_in_place_brought_up_and_taken_down_on_its_own() {
     );
 
     // Its file changed, and applied by name: it runs what the file says
-    // before, so it is written again and restarted.
+    // before, so it is written again and restarted, and asked about after
+    // the wait as what was started is.
     let file = workspace.join("src/driver_ws/rbm.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("command = \"c\"", "command = \"d\"")).unwrap();
@@ -169,7 +171,7 @@ fn a_service_named_is_put_in_place_brought_up_and_taken_down_on_its_own() {
     assert!(changed.status.success(), "{}", text_of(&changed));
     assert_eq!(
         format!(
-            "daemon-reload\n{}\nrestart -- driver.service\n",
+            "daemon-reload\n{0}\nrestart -- driver.service\n{0}\n",
             asked(&["driver.service"])
         ),
         calls(&log)
@@ -675,4 +677,67 @@ fn status_check_exits_with_1_where_apply_would_change_something() {
         "{}",
         stdout(&document)
     );
+}
+
+#[test]
+fn apply_waits_for_a_started_service_and_fails_where_it_did_not_stay_up() {
+    let (temp, workspace, _units, log) = workspace();
+    let systemctl = temp.path().join("systemctl");
+    // The wait of the file: a short one, as the test is not about time.
+    let file = workspace.join("rbm.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replacen(
+            "[[services]]",
+            "[apply]\nconfirm_sec = 1\n\n[[services]]",
+            1,
+        ),
+    )
+    .unwrap();
+    // What systemd says of `base` from then on: it exits at once, and is on
+    // its way up again.
+    std::fs::write(
+        support::states_file(&log),
+        "Result=exit-code\nNRestarts=15\nExecMainCode=1\nExecMainStatus=3\nId=base.service\nDescription=base.service\nLoadState=loaded\nActiveState=activating\nSubState=auto-restart\nUnitFileState=enabled\n\n",
+    )
+    .unwrap();
+
+    // Both are brought up; after the wait both are asked about once, and
+    // `base` did not stay up.
+    let applied = run(&workspace, &systemctl, &["apply", "--force"]);
+    assert_eq!(
+        Some(101),
+        applied.status.code(),
+        "{:?} {}",
+        applied.status,
+        text_of(&applied)
+    );
+    assert!(
+        calls(&log).ends_with(&format!("{}\n", asked(&["base.service", "bridge.service"]))),
+        "{}",
+        calls(&log)
+    );
+    let said = stderr(&applied);
+    for line in [
+        "Confirming 2 services stay up (1s)",
+        "warning: base.service did not stay up: exited with status 3, restarting",
+        "Finished 1 started, 1 did not stay up",
+        "error: 1 service did not stay up\n\nhelp: see what it wrote with `rbm logs base`\n",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+
+    // `--wait 0` in place of the file: nothing is waited for, so nothing is
+    // asked after the start.
+    clear(&log);
+    std::fs::write(support::states_file(&log), "").unwrap();
+    let none = run(&workspace, &systemctl, &["apply", "--force", "--wait", "0"]);
+    assert!(none.status.success(), "{}", text_of(&none));
+    assert!(
+        calls(&log).ends_with("enable --now -- base.service\nenable -- bridge.service\n"),
+        "{}",
+        calls(&log)
+    );
+    assert!(!stderr(&none).contains("Confirming"), "{}", stderr(&none));
 }

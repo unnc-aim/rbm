@@ -26,6 +26,15 @@ pub enum Exit {
 }
 
 impl Exit {
+    /// In a sentence, as `systemctl status` says it: `exited with status 3`,
+    /// `killed by signal 9`.
+    pub fn said(&self) -> String {
+        match self {
+            Self::Status(status) => format!("exited with status {status}"),
+            Self::Signal(signal) => format!("killed by signal {signal}"),
+        }
+    }
+
     /// For the narrow room of a column: `exit status 3`, `signal 9`.
     pub fn short(&self) -> String {
         match self {

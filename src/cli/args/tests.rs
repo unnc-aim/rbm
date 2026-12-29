@@ -212,6 +212,22 @@ fn status_watches_and_checks_apart_from_long() {
 }
 
 #[test]
+fn apply_waits_as_long_as_it_is_told_to() {
+    let wait = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
+        Commands::Apply { wait, .. } => wait,
+        _ => panic!("expected apply"),
+    };
+    // Without `--wait` the file says how long.
+    assert_eq!(None, wait(&["rbm", "apply"]));
+    // Services named come after it as they do after every option.
+    assert_eq!(Some(5), wait(&["rbm", "apply", "--wait", "5", "talker"]));
+    assert_eq!(Some(0), wait(&["rbm", "apply", "--wait=0"]));
+    // What is not a number of seconds is refused.
+    let error = parse_from(["rbm", "apply", "--wait", "soon"]).expect_err("refused");
+    assert_eq!(2, error.exit_code());
+}
+
+#[test]
 fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
     // Everything after `--` belongs to colcon, whatever it looks like: rbm's own
     // options are read before it only.

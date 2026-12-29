@@ -391,6 +391,15 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         "--check",
         offered("bash", &fixture.root, &["rbm", "status", "--ch"])
     );
+    // What `apply` waits comes before the rest.
+    assert_eq!(
+        "--wait\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        offered("bash", &fixture.root, &["rbm", "apply", "--"])
+    );
+    assert_eq!(
+        "--wait",
+        offered("bash", &fixture.root, &["rbm", "apply", "--wa"])
+    );
 }
 
 #[test]

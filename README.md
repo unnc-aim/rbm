@@ -171,7 +171,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm add [TARGET]`                           |             | Adds services from the packages of the workspace; offers to build it first                                                       |
 | `rbm build [SERVICE…] [-- …]`                |             | Runs `colcon build` for the packages the services run, where they run                                                            |
 | `rbm install [SERVICE…]`                     | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                             |
-| `rbm apply [SERVICE…]`                       |             | Writes the unit files, starts the services and enables them on boot; restarts those whose file changed, removes what is gone     |
+| `rbm apply [SERVICE…]`                       |             | Writes the unit files; starts, enables and waits for each to stay up; restarts those whose file changed, removes what is gone    |
 | `rbm start [SERVICE…]`                       |             | Starts services                                                                                                                  |
 | `rbm stop [SERVICE…]`                        |             | Stops services                                                                                                                   |
 | `rbm restart [SERVICE…]`                     |             | Restarts services                                                                                                                |
@@ -207,7 +207,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2`, `build`, `wsl`, and `upgrade`  | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                               | As in Cargo: coloring, diagnostic details, no status lines                             |
 
-`start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`, `-l`, `--machine`, `--json`, `--watch` and `--check` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
+`start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`, `-l`, `--machine`, `--json`, `--watch` and `--check` for `status`, `--wait` for `apply`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
 
 **Actions:** `init` · `install` · `apply` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set` · `upgrade`
 
@@ -215,7 +215,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 
 - **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, `--minimal` for a short file without the notes, or `--demo` for a file that runs the two demo nodes of ROS 2, talker and listener. See [Init](#init).
 - **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. A unit file in place as `rbm.toml` describes it is left as it is and said to be unchanged; with every one in place already, no password is asked for. Under launchd a plist in place comes up at the next boot by itself, so it is kept from it until `rbm apply`. **Requires root.**
-- **`apply`** — Brings the machine in line with `rbm.toml`: the unit files are written, the services started and enabled on boot, and a service that runs a unit file written again is restarted. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. Without a service named, what the file no longer defines is taken down first; only the units this file owns are touched. To restart everything after a build, use `restart`. **Requires root.**
+- **`apply`** — Brings the machine in line with `rbm.toml`: the unit files are written, the services started and enabled on boot, and a service that runs a unit file written again is restarted. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. Without a service named, what the file no longer defines is taken down first; only the units this file owns are touched. What was started or restarted is then waited for, two seconds by default as `confirm_sec` of `[apply]` says, and asked once whether it stayed up: a service that did not is said with how it ended, `rbm apply` exits with 101, and the help names `rbm logs` for it; `--wait SEC` sets the wait for one run, and a dry run waits for nothing. To restart everything after a build, use `restart`. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. A service with neither a unit file in place nor anything systemd knows of it is not installed, and said so; with none installed, no password is asked for. **Requires root.**
 - **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them, and with nothing to prune no password is asked for. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. A service that is as asked already, running, stopped, enabled or disabled, is left alone and said; where every one is, no password is asked for. **Require root.**
@@ -239,6 +239,8 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
 `rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release.
+
+`rbm apply` exits with `101` as well where a service it brought up did not stay up: a `warning:` line says how each ended, and the `help:` names `rbm logs` for it.
 
 The columns of `rbm status` are as wide as their widest cell. In a terminal narrower than the table, the columns on the right are cut short with `...`: what to do about a failing service goes first, then the description; when the output goes to a file or a pipe, nothing is cut.
 
@@ -550,7 +552,7 @@ An existing `rbm.toml` is only written again with `--force`. `--user` and `--glo
 
 ## TOML reference
 
-**Sections:** `submodules`, `[systemd]` or `[launchd]`, `[default]`, `[[services]]`. A file has one manager, named by its section; with neither, it is for the one of the machine it is on, systemd on Linux and launchd on macOS.
+**Sections:** `submodules`, `[systemd]` or `[launchd]`, `[apply]`, `[default]`, `[[services]]`. A file has one manager, named by its section; with neither, it is for the one of the machine it is on, systemd on Linux and launchd on macOS.
 
 ### `systemd` — where the units go
 
@@ -567,6 +569,16 @@ An existing `rbm.toml` is only written again with `--force`. `--user` and `--glo
 | `log_dir`    | `/Library/Logs/rbm`       | Where each service writes its log, as `<name>.log`  |
 
 Under launchd `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order `rbm apply` starts the services in; and a service takes no `options` and no `unit` keys, as launchd has no settings to pass on: one that needs capabilities runs as root.
+
+### `apply` — what apply waits for
+
+How `rbm apply` makes sure that what it started is still up. After the last service is started, or restarted with a unit file written again, rbm waits and then asks the service manager once: a service that is active then stayed up, and one that is not is said with how it ended, as `exited with status 3, restarting`. `rbm apply` exits with 101 where any did not.
+
+| Key           | Default | What it says                                                                           |
+| ------------- | ------- | -------------------------------------------------------------------------------------- |
+| `confirm_sec` | `2`     | How long to wait before a service that was started counts as up; `0` waits for nothing |
+
+`rbm apply --wait SEC` sets the wait for one run. A service that starts only on demand is not waited for unless it is named, a dry run waits for nothing, and `rbm add --apply` waits as `rbm apply` does.
 
 ### `default` — what every service takes
 

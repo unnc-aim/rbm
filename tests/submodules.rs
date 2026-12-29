@@ -120,10 +120,12 @@ fn the_commands_go_on_with_the_workspaces_that_are_there() {
         "{}",
         stderr(&applied)
     );
+    // After the start, what was brought up is asked once more whether it
+    // stayed up.
     assert!(
         std::fs::read_to_string(&log)
             .unwrap()
-            .ends_with("enable --now -- base.service driver.service\n"),
+            .ends_with("enable --now -- base.service driver.service\nshow --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description,NRestarts,ActiveEnterTimestampMonotonic,Result,ExecMainCode,ExecMainStatus -- base.service driver.service\n"),
         "{}",
         std::fs::read_to_string(&log).unwrap()
     );

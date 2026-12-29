@@ -5,6 +5,7 @@
 //! on every service.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::cli::args::Options;
 use crate::cli::error::CliResult;
@@ -81,8 +82,19 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
 /// brought up the way its file describes it. A service that is up as its file
 /// wants it already is left alone; where nothing is left to do, no password is
 /// asked for. Of the services named, only they are applied, and nothing is
-/// taken down.
+/// taken down. The services started are waited for as the file says.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
+    apply_waiting(options, shell, requested, None)
+}
+
+/// `apply` with `--wait`: how long to wait for a started service to stay up,
+/// in place of the `confirm_sec` of the file.
+pub(super) fn apply_waiting(
+    options: &Options,
+    shell: &Shell,
+    requested: &[String],
+    wait: Option<u32>,
+) -> CliResult<()> {
     let whole = requested.is_empty();
     changing_when(
         options,
@@ -103,7 +115,13 @@ pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> C
         |_, (units, stale), manager| {
             !stale.is_empty() || !deploy::settled(manager, units, options.all, !whole)
         },
-        |session, family, (units, _)| deploy::apply(session, family, &units, whole),
+        |session, family, (units, _)| {
+            let confirm = match wait {
+                Some(seconds) => Duration::from_secs(u64::from(seconds)),
+                None => family.own.file.apply.confirm(),
+            };
+            deploy::apply(session, family, &units, whole, confirm)
+        },
     )
 }
 

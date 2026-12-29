@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -100,6 +101,12 @@ impl Fixture {
                 )
             })
             .collect();
+        self.systemd_reports(&report);
+    }
+
+    /// What systemd says of units from now on, as its own report: for what
+    /// the triples of [`Fixture::systemd_says`] cannot say, as a restart loop.
+    pub(crate) fn systemd_reports(&self, report: &str) {
         fs::write(self.root.path().join("systemctl.says"), report).unwrap();
     }
 
@@ -397,6 +404,7 @@ fn apply_enables_starts_and_leaves_the_ones_on_demand() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -430,6 +438,7 @@ fn all_includes_the_services_that_are_kept_out_of_the_group() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -452,6 +461,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -463,6 +473,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert!(
@@ -491,6 +502,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!("restart -- d.service", fixture.calls().last().unwrap());
@@ -514,6 +526,7 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -540,6 +553,7 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
             &fixture.family(),
             &fixture.units(),
             true,
+            Duration::ZERO,
         )
         .unwrap();
 
@@ -585,6 +599,7 @@ fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_l
         &fixture.family(),
         &units,
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -664,6 +679,7 @@ fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_l
         &fixture.family(),
         &units,
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -696,6 +712,7 @@ fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -710,6 +727,7 @@ fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -741,6 +759,7 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -753,6 +772,7 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert!(
@@ -775,6 +795,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     fixture.systemd_says(&[
@@ -799,6 +820,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     // `a` runs a unit file written again, so it is restarted; `c` is brought
@@ -842,6 +864,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -870,6 +893,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     fixture.systemd_says(&[
@@ -890,6 +914,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &family,
         &named(&fixture.units(), &["a.service"]),
         false,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -911,6 +936,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -941,6 +967,7 @@ fn a_service_running_a_unit_file_written_again_is_restarted() {
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -986,6 +1013,7 @@ fn a_service_running_a_unit_file_written_again_is_restarted() {
         &family,
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1021,6 +1049,7 @@ fn a_named_service_is_started_and_taken_down_whatever_its_settings_say() {
         &fixture.family(),
         &named(&units, &["b.service", "d.service"]),
         false,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1046,6 +1075,7 @@ fn uninstall_keeps_a_kept_service_unless_all_is_given() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -1071,6 +1101,7 @@ fn prune_takes_down_what_no_file_declares_any_more() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     let directories = vec![fixture.root.path().join("units")];
@@ -1174,6 +1205,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         &fixture.family(),
         &units,
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1199,6 +1231,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         &fixture.family(),
         &units,
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1229,6 +1262,7 @@ fn an_uninstall_again_finds_nothing_to_take_down() {
         &fixture.family(),
         &named(&units, &["a.service"]),
         false,
+        Duration::ZERO,
     )
     .unwrap();
     let before = fixture.calls().len();
@@ -1300,6 +1334,7 @@ fn a_unit_whose_file_is_gone_by_hand_is_taken_down_while_systemd_knows_it() {
         &fixture.family(),
         &named(&units, &["a.service", "b.service"]),
         false,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -1376,6 +1411,174 @@ fn root_is_asked_for_until_every_service_is_as_the_files_want_it() {
     assert!(!settled(dry.manager.as_ref(), &units, false, false));
 }
 
+/// What systemd says of `unit` that runs.
+fn running_report(unit: &str) -> String {
+    format!(
+        "Id={unit}\nDescription={unit}\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n\n"
+    )
+}
+
+/// What systemd says of `unit` in a restart loop, in the order systemd says
+/// it: it started, exited with status 3, and is on its way up again.
+fn restart_loop_report(unit: &str) -> String {
+    format!(
+        "Result=exit-code\nNRestarts=15\nExecMainCode=1\nExecMainStatus=3\nId={unit}\nDescription={unit}\nLoadState=loaded\nActiveState=activating\nSubState=auto-restart\nUnitFileState=enabled\n\n"
+    )
+}
+
+/// What systemd says of `unit` that a signal ended and that it gave up on.
+fn signalled_report(unit: &str) -> String {
+    format!(
+        "Result=signal\nNRestarts=0\nExecMainCode=2\nExecMainStatus=9\nId={unit}\nDescription={unit}\nLoadState=loaded\nActiveState=failed\nSubState=failed\nUnitFileState=enabled\n\n"
+    )
+}
+
+#[test]
+fn apply_waits_for_what_it_brought_up_and_fails_where_a_service_did_not_stay_up() {
+    let fixture = Fixture::new(&service("crasher", "ros2 run demo crasher", ""));
+    fixture.systemd_reports(&restart_loop_report("crasher.service"));
+
+    let error = apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::from_secs(1),
+    )
+    .unwrap_err();
+
+    // Asked once more after the wait, of what was brought up.
+    assert_eq!(
+        vec![
+            "daemon-reload",
+            asked(&["crasher.service"]).as_str(),
+            "enable --now -- crasher.service",
+            asked(&["crasher.service"]).as_str(),
+        ],
+        fixture.calls()
+    );
+    let output = fixture.human.text();
+    for said in [
+        "Confirming 1 service stays up (1s)",
+        "warning: crasher.service did not stay up: exited with status 3, restarting",
+        "Finished 0 started, 1 did not stay up, 0 installed on demand, 0 kept running",
+    ] {
+        assert!(output.contains(said), "{output}");
+    }
+    assert_eq!(101, error.exit_code());
+    assert_eq!("1 service did not stay up", error.message());
+    assert_eq!(
+        Some("see what it wrote with `rbm logs crasher`"),
+        error.help_text()
+    );
+}
+
+#[test]
+fn apply_says_how_a_service_that_did_not_stay_up_ended() {
+    let fixture = Fixture::new(&service("talker", "ros2 run demo talker", ""));
+    fixture.systemd_reports(&signalled_report("talker.service"));
+
+    let error = apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::from_millis(20),
+    )
+    .unwrap_err();
+
+    let output = fixture.human.text();
+    assert!(
+        output.contains("warning: talker.service did not stay up: killed by signal 9, failed"),
+        "{output}"
+    );
+    assert_eq!("1 service did not stay up", error.message());
+    assert_eq!(
+        Some("see what it wrote with `rbm logs talker`"),
+        error.help_text()
+    );
+}
+
+#[test]
+fn a_dry_run_waits_for_nothing() {
+    let fixture = Fixture::new(SERVICES);
+    apply(
+        &fixture.session(false, true, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::from_secs(1),
+    )
+    .unwrap();
+
+    // Nothing is asked, and the wait of the file is not kept.
+    assert!(fixture.calls().is_empty());
+    let output = fixture.human.text();
+    assert!(
+        !output.contains("Confirming") && !output.contains("did not stay up"),
+        "{output}"
+    );
+}
+
+#[test]
+fn only_what_stayed_up_is_counted_and_the_rest_is_named() {
+    let fixture = Fixture::new(SERVICES);
+    fixture.systemd_reports(&format!(
+        "{}{}{}",
+        running_report("a.service"),
+        restart_loop_report("b.service"),
+        signalled_report("c.service")
+    ));
+    let started = ["a.service", "b.service"].map(String::from);
+    let restarted = ["c.service"].map(String::from);
+
+    let stayed = stayed_up(
+        &fixture.session(true, false, false),
+        &started,
+        &restarted,
+        Duration::from_millis(20),
+    )
+    .unwrap();
+
+    // Asked once, of everything that was brought up.
+    assert_eq!(
+        vec![asked(&["a.service", "b.service", "c.service"]).as_str()],
+        fixture.calls()
+    );
+    assert_eq!((1, 0), (stayed.started, stayed.restarted));
+    let error = stayed.down.unwrap();
+    assert_eq!("2 services did not stay up", error.message());
+    assert_eq!(
+        Some("see what they wrote with `rbm logs b` and `rbm logs c`"),
+        error.help_text()
+    );
+    let output = fixture.human.text();
+    assert!(
+        output.contains("warning: b.service did not stay up: exited with status 3, restarting")
+            && output.contains("warning: c.service did not stay up: killed by signal 9, failed"),
+        "{output}"
+    );
+    assert!(!output.contains("a.service did not stay up"), "{output}");
+
+    // With nothing to wait for, nothing is asked.
+    fixture.human.clear();
+    let stayed = stayed_up(
+        &fixture.session(true, false, false),
+        &started,
+        &[],
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!((2, 0), (stayed.started, stayed.restarted));
+    assert!(stayed.down.is_none());
+    assert_eq!(1, fixture.calls().len());
+    assert!(
+        !fixture.human.text().contains("Confirming"),
+        "{}",
+        fixture.human.text()
+    );
+}
+
 fn running(state: &UnitState) -> bool {
     state.active_state == "active"
 }
@@ -1420,6 +1623,7 @@ fn a_dry_run_changes_nothing_and_says_what_would_happen() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert!(!fixture.unit_file("a.service").exists());
@@ -1490,6 +1694,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -1524,6 +1729,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1546,6 +1752,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1575,6 +1782,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1595,6 +1803,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
@@ -1618,6 +1827,7 @@ fn under_launchd_uninstall_takes_the_services_out_of_the_domain_and_clears_what_
         &fixture.family(),
         &units,
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -1680,6 +1890,44 @@ fn under_launchd_what_is_settled_is_what_launchd_tells() {
     assert!(!settled(dry.manager.as_ref(), &units, false, false));
 }
 
+/// Under launchd the wait is kept as well, and `launchctl print` says how a
+/// service that did not stay up ended.
+#[test]
+fn under_launchd_what_did_not_stay_up_is_named_with_how_it_ended() {
+    let fixture = Fixture::under(
+        Flavour::Launchd,
+        &service("crasher", "ros2 run demo crasher", ""),
+    );
+    // In the domain, and out again: it exited with status 3.
+    fixture.launchd_says(&[("crasher", "exited 3")]);
+    let started = ["crasher.service"].map(String::from);
+
+    let stayed = stayed_up(
+        &fixture.session(true, false, false),
+        &started,
+        &[],
+        Duration::from_millis(20),
+    )
+    .unwrap();
+
+    assert_eq!(
+        vec!["print-disabled system", "print system/crasher"],
+        fixture.calls()
+    );
+    assert_eq!(0, stayed.started);
+    let error = stayed.down.unwrap();
+    assert_eq!("1 service did not stay up", error.message());
+    assert_eq!(
+        Some("see what it wrote with `rbm logs crasher`"),
+        error.help_text()
+    );
+    let output = fixture.human.text();
+    assert!(
+        output.contains("warning: crasher.service did not stay up: exited with status 3, failed"),
+        "{output}"
+    );
+}
+
 #[test]
 fn under_launchd_a_dry_run_plans_the_calls_and_changes_nothing() {
     let fixture = Fixture::under(Flavour::Launchd, SERVICES);
@@ -1688,6 +1936,7 @@ fn under_launchd_a_dry_run_plans_the_calls_and_changes_nothing() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
 
@@ -1737,6 +1986,7 @@ fn under_launchd_what_a_service_requires_is_started_before_it() {
         &fixture.family(),
         &fixture.units(),
         true,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(
