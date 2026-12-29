@@ -125,6 +125,7 @@
     "terminfo",
     "tiocswinsz",
     "tolower",
+    "unbuilt",
     "unnc",
     "untick",
     "urdf",

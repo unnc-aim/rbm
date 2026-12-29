@@ -52,13 +52,16 @@ rbm --version          # sanity check
 cd ~/robot_ws
 rbm init
 
-# 3. add services: it asks which packages to run, and how. Or write [[services]] tables by hand
+# 3. build the workspace: rbm add offers what is installed
+rbm build
+
+# 4. add services: it asks which packages to run, and how. Or write [[services]] tables by hand
 rbm add
 
-# 4. deploy: write the unit files, start the services, enable them on boot
+# 5. deploy: write the unit files, start the services, enable them on boot
 rbm apply
 
-# 5. live happily ever after
+# 6. live happily ever after
 rbm status            # how is everything doing?
 rbm logs              # follow the logs of the services
 rbm build demo-talker # changed a package? build the one a service runs
@@ -161,7 +164,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | Command                                      | Short form  | What it does                                                                                                                     |
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `rbm init`                                   |             | Writes `rbm.toml` for a workspace                                                                                                |
-| `rbm add [TARGET]`                           |             | Adds services by looking into the packages of the workspace                                                                      |
+| `rbm add [TARGET]`                           |             | Adds services from the packages of the workspace; offers to build it first                                                       |
 | `rbm build [SERVICE…] [-- …]`                |             | Runs `colcon build` for the packages the services run, where they run                                                            |
 | `rbm install [SERVICE…]`                     | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                             |
 | `rbm apply [SERVICE…]`                       |             | Writes the unit files, starts the services and enables them on boot; restarts those whose file changed, removes what is gone     |
@@ -215,7 +218,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`status`** — One line per service, as in the [Quick start](#quick-start). `--long` shows the full status from the service manager with the last log lines, and asks for root where this user may not read the journal, as `logs` does. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file. `--json` prints what is shown as one JSON document on stdout, the family with its workspaces or the machine's units, for a tool to read; `rbm submodule status --json` does the same for what is registered.
 - **`logs`** — What the services wrote, following until Ctrl+C: the journal under systemd, a file per service under launchd. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root.
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
-- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
+- **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. On a workspace that is not built it offers to run `rbm build` first. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
@@ -345,7 +348,7 @@ Each question of a package that has a default has two choices under it, `all def
 
 A question of the wizard is cancelled with Esc or Ctrl+C, and with it the wizard: nothing is written, and rbm exits with `130`. A yes/no question that is cancelled takes no answer at all, where one that nobody is there to answer takes its default.
 
-A tool with an interface of its own, such as an editor, stands in for the person at the terminal. `rbm add --list` prints what the wizard would offer, every package with its launch files and executables, the arguments of each launch file with its default, and the name and the description its service would be given, as one JSON document on stdout. What the wizard would ask is said on the command line instead, for a package that is named, and with `--yes` (`-y`) nothing is asked at all:
+A tool with an interface of its own, such as an editor, stands in for the person at the terminal. `rbm add --list` prints what the wizard would offer, every package with its launch files and executables, the arguments of each launch file with its default, the name and the description its service would be given, and whether the workspace is built, as one JSON document on stdout. What the wizard would ask is said on the command line instead, for a package that is named, and with `--yes` (`-y`) nothing is asked at all:
 
 ```bash
 rbm add --list                                   # what could be added, as JSON
@@ -358,7 +361,7 @@ Under `--yes` the service takes the first way to run it unless `--launch` or `--
 
 The source scripts are sourced in a clean environment, which is what a service gets, so that what the wizard finds is what the unit will run. Sourcing is the slow part, so what they bring in is kept for a minute under `$XDG_CACHE_HOME/rbm` (`~/.cache/rbm` by default): a rebuilt or edited workspace is noticed at once, and the next Tab or list is instant. The packages and their executables are read from the filesystem the way ROS reads them; of the ROS command line itself only `ros2 launch --show-args` is asked, for the arguments of a launch file. A launch file is looked for anywhere under `share/<package>`, where `ros2 launch` finds one: every `*.launch.py`, `*.launch.xml`, `*.launch.yaml` and `*.launch.yml`, and below a `launch` directory every `.py`, `.xml`, `.yaml` and `.yml`; a parameter file is every `*.yaml` and `*.yml` there that is no launch file. In ROS 1, a launch file below `launch/` is written by its path, since `roslaunch` only knows the files at the top by name, and an executable is whatever `rosrun` would find: under `lib/<package>` or in the package itself.
 
-The packages of the workspace come first. Anything from outside it is offered only with `--external`, after them. A workspace that was never built has no `install/setup.bash` yet: the wizard looks past the script that is missing, with a warning, into the ones that are there, so `rbm add --external` works before the first `colcon build`. A service for a package from outside the workspace is written with `source_scripts` of its own, so that it does not depend on the workspace being built, as the [example configuration](#example-toml-configuration) does by hand.
+The packages of the workspace come first. Anything from outside it is offered only with `--external`, after them. A workspace that was never built has no `install/setup.bash` yet: the wizard looks past the script that is missing, with a warning, into the ones that are there, so `rbm add --external` works before the first `colcon build`. A workspace with sources and none of them installed is not built: the wizard asks whether to run `rbm build` now, yes by default, and goes on with what that installs, and where nobody could answer, or under `--yes`, it stops with `error: the workspace is not built` and says to run `rbm build`, then `rbm add`. A service for a package from outside the workspace is written with `source_scripts` of its own, so that it does not depend on the workspace being built, as the [example configuration](#example-toml-configuration) does by hand.
 
 Example generated entry:
 
@@ -386,7 +389,7 @@ A service is named as everywhere else, by its unit or without the suffix, and Ta
 
 The build runs in the environment of this shell, with the source scripts of the file sourced first, as a service sources them, except for those inside the workspace: those are what the build is about to make. A script from outside that is not there is warned of and left out. What colcon prints is shown as it comes, and its exit status is rbm's: a build that fails stops there. `--packages-select` after `--` is refused beside named services, since colcon takes the last one it is given and the services would be left out.
 
-Without a service, every workspace of the tree is built whole: this one first, then the ones it registers. After the `--`, Tab offers the options of `colcon build` that rbm knows, each with what it does, and what takes packages offers the packages of the workspace. `RBM_COLCON` names another program to run in place of colcon, for tests.
+Without a service, every workspace of the tree is built whole: this one first, then the ones it registers. That is the build `rbm add` offers for a workspace that is not built yet. After the `--`, Tab offers the options of `colcon build` that rbm knows, each with what it does, and what takes packages offers the packages of the workspace. `RBM_COLCON` names another program to run in place of colcon, for tests.
 
 The defaults of colcon apply as well: an option written by [`rbm set build`](#defaults-for-colcon-build-rbm-set-build) is used by `rbm build` and by a plain `colcon build` alike, and what follows `--` wins over it.
 

@@ -19,7 +19,7 @@ use crate::cli::args::Options;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
 use crate::cli::ros::colcon::{command, sources};
-use crate::cli::ros::config::Family;
+use crate::cli::ros::config::{Family, Workspace};
 use crate::cli::ros::deploy::command_line;
 use crate::cli::shell::Shell;
 
@@ -49,20 +49,22 @@ pub(super) fn run(
     Ok(())
 }
 
+/// What `rbm build` does without a service named: every workspace of the
+/// `tree`, this one first and the ones it registers after it, built whole.
+/// For `rbm add` on a workspace that is not built yet, once the person agrees.
+pub(super) fn whole_tree(shell: &Shell, options: &Options, tree: &[Workspace]) -> CliResult<()> {
+    for target in whole(tree) {
+        target.build(shell, options, &[])?;
+    }
+    Ok(())
+}
+
 /// What building `services` comes to, or the whole tree without them.
 /// Everything is settled before anything runs: a service that is not there,
 /// or that names no package of its workspace, stops the command first.
 fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<Vec<Target>> {
     if services.is_empty() {
-        return Ok(family
-            .tree
-            .iter()
-            .map(|workspace| Target {
-                directory: workspace.directory.clone(),
-                packages: Vec::new(),
-                scripts: outside(&workspace.directory, &workspace.source_scripts()),
-            })
-            .collect());
+        return Ok(whole(&family.tree));
     }
     // colcon takes the last `--packages-select` it is given, so one of its
     // own would leave out everything the services named.
@@ -115,6 +117,18 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
         }
     }
     Ok(targets)
+}
+
+/// Every workspace of the `tree` built whole, with the source scripts from
+/// outside each one.
+fn whole(tree: &[Workspace]) -> Vec<Target> {
+    tree.iter()
+        .map(|workspace| Target {
+            directory: workspace.directory.clone(),
+            packages: Vec::new(),
+            scripts: outside(&workspace.directory, &workspace.source_scripts()),
+        })
+        .collect()
 }
 
 /// The source scripts from outside `directory`: those inside it install what
@@ -259,7 +273,6 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ros::config::Workspace;
 
     const ROS: &str = "/opt/ros/jazzy/setup.bash";
 

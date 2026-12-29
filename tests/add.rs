@@ -185,6 +185,71 @@ fn beside_ros(built_too: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, ws, log)
 }
 
+/// A `colcon` in `bin` that writes down what it was asked, in `log`, and lays
+/// down what a build of `demo` would under `install/`: the package with one
+/// executable in its ament index, and the setup script that puts it first.
+fn building_colcon(bin: &Path, log: &Path) -> PathBuf {
+    std::fs::create_dir_all(bin).unwrap();
+    std::fs::write(log, "").unwrap();
+    let colcon = bin.join("colcon");
+    std::fs::write(
+        &colcon,
+        format!(
+            r#"#!/bin/sh
+printf 'cwd=%s args=%s\n' "$PWD" "$*" >> '{log}'
+D="$PWD/install/demo"
+mkdir -p "$D/lib/demo" "$D/share/ament_index/resource_index/packages"
+printf '#!/bin/sh\n' > "$D/lib/demo/talker"
+chmod +x "$D/lib/demo/talker"
+: > "$D/share/ament_index/resource_index/packages/demo"
+printf 'export AMENT_PREFIX_PATH="%s:$AMENT_PREFIX_PATH"\n' "$D" > "$PWD/install/setup.bash"
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&colcon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    colcon
+}
+
+/// A workspace with sources, `demo` under `src/`, and nothing built, beside a
+/// ROS installation as [`beside_ros`] has it, with a `colcon` that builds it.
+/// Returns the workspace, that `colcon`, and the log of what it was asked.
+fn unbuilt() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    let (temp, ws, _log) = beside_ros(false);
+    std::fs::create_dir_all(ws.join("src/demo")).unwrap();
+    std::fs::write(
+        ws.join("src/demo/package.xml"),
+        "<package><name>demo</name></package>",
+    )
+    .unwrap();
+    let log = temp.path().join("colcon.log");
+    let colcon = building_colcon(&temp.path().join("bin"), &log);
+    (temp, ws, colcon, log)
+}
+
+/// `rbm` in `directory` with `colcon` as its stand-in, in a session without a
+/// terminal to ask on, as a script would run it.
+fn add_unattended(directory: &Path, colcon: &Path, arguments: &[&str]) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = support::program();
+    command
+        .env("RBM_COLCON", colcon)
+        .args(arguments)
+        .current_dir(directory)
+        .stdin(std::process::Stdio::null());
+    // SAFETY: called in the child between fork and exec, where only `setsid`
+    // runs; should that fail, the terminal this test has is kept.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command.output().unwrap()
+}
+
 fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -1555,6 +1620,204 @@ fn a_workspace_that_was_never_built_is_still_looked_into() {
 }
 
 #[test]
+fn an_unbuilt_workspace_is_refused_where_nobody_could_say_yes() {
+    let (_temp, ws, colcon, built) = unbuilt();
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // Without a terminal the question is not asked, nor under `--yes`: the way
+    // forward is said, for a package named as for none.
+    for arguments in [&["add"][..], &["add", "--yes", "demo"], &["add", "demo"]] {
+        let output = add_unattended(&ws, &colcon, arguments);
+        assert_eq!(Some(101), output.status.code(), "{arguments:?}");
+        let text = stderr(&output);
+        assert!(
+            text.contains("error: the workspace is not built\n"),
+            "{arguments:?}: {text}"
+        );
+        assert!(
+            text.contains("help: run `rbm build`, then `rbm add`\n"),
+            "{arguments:?}: {text}"
+        );
+    }
+    // Nothing was built, and nothing written.
+    assert_eq!("", std::fs::read_to_string(&built).unwrap());
+    assert!(!ws.join("install").exists());
+    assert_eq!(
+        before,
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn the_listing_says_of_an_unbuilt_workspace_that_it_is_not_built() {
+    let (_temp, ws, colcon, built) = unbuilt();
+
+    // Only reported, with nothing built for it: exit 0, and none of it offered.
+    let output = add_unattended(&ws, &colcon, &["add", "--list"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown = stdout(&output);
+    assert!(shown.contains("  \"built\": false,\n"), "{shown}");
+    assert!(shown.contains("  \"packages\": []\n"), "{shown}");
+
+    // With `--external` what the installation brings in is listed as before,
+    // and the workspace is unbuilt all the same.
+    let output = add_unattended(&ws, &colcon, &["add", "--list", "--external"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown = stdout(&output);
+    assert!(shown.contains("  \"built\": false,\n"), "{shown}");
+    assert!(shown.contains(r#""name": "foxglove_bridge""#), "{shown}");
+    assert_eq!("", std::fs::read_to_string(&built).unwrap());
+}
+
+#[test]
+fn on_a_terminal_an_unbuilt_workspace_is_built_on_a_yes_and_the_wizard_goes_on() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, colcon, built) = unbuilt();
+    let colcon = colcon.display().to_string();
+
+    // Yes is the default. Then tick the package that was installed, run its
+    // executable, and take the parameter line and every name after.
+    let tick = [SPACE, ENTER].concat();
+    let names = [ENTER; 5].concat();
+    let shown = support::pressing(
+        &ws,
+        &[("RBM_COLCON", &colcon)],
+        &["add"],
+        &[
+            support::Pressed {
+                wait_for: Some("Build it now"),
+                keys: ENTER,
+            },
+            support::Pressed {
+                wait_for: Some("Packages to add"),
+                keys: &tick,
+            },
+            support::Pressed {
+                wait_for: Some("choose how to run it"),
+                keys: &names,
+            },
+        ],
+        None,
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert!(
+        text.contains("This workspace is not built yet. Build it now with `rbm build`?"),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&format!("Building every package in {}", ws.display())),
+        "{text:?}"
+    );
+    assert!(text.contains("wrote 1 service(s) to"), "{text:?}");
+    // What `rbm build` runs for the whole workspace: once, in the workspace.
+    assert_eq!(
+        format!("cwd={} args=build\n", ws.display()),
+        std::fs::read_to_string(&built).unwrap()
+    );
+    assert!(
+        commands_of(&ws).contains(&"ros2 run demo talker".to_string()),
+        "{}",
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn on_a_terminal_an_unbuilt_workspace_is_left_alone_on_a_no_or_a_cancel() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, colcon, built) = unbuilt();
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+    let colcon = colcon.display().to_string();
+
+    // No: the way forward is said, as it is without a terminal.
+    let no = [DOWN, ENTER].concat();
+    let shown = support::pressing(
+        &ws,
+        &[("RBM_COLCON", &colcon)],
+        &["add"],
+        &[support::Pressed {
+            wait_for: Some("Build it now"),
+            keys: &no,
+        }],
+        None,
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(101), shown.code, "{text:?}");
+    assert!(
+        text.contains("error: the workspace is not built"),
+        "{text:?}"
+    );
+    assert!(
+        text.contains("help: run `rbm build`, then `rbm add`"),
+        "{text:?}"
+    );
+
+    // Esc: cancelled, as any question is.
+    let shown = support::pressing(
+        &ws,
+        &[("RBM_COLCON", &colcon)],
+        &["add"],
+        &[support::Pressed {
+            wait_for: Some("Build it now"),
+            keys: ESC,
+        }],
+        None,
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(130), shown.code, "{text:?}");
+
+    assert_eq!("", std::fs::read_to_string(&built).unwrap());
+    assert!(!ws.join("install").exists());
+    assert_eq!(
+        before,
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
+fn with_external_an_unbuilt_workspace_goes_on_as_before() {
+    if which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let (_temp, ws, colcon, built) = unbuilt();
+    let before = std::fs::read_to_string(ws.join("rbm.toml")).unwrap();
+
+    // The build is not offered: the packages from outside are asked about
+    // first, as on a workspace that was never built.
+    let shown_as = colcon.display().to_string();
+    let shown = support::pressing(
+        &ws,
+        &[("RBM_COLCON", &shown_as)],
+        &["add", "--external"],
+        &[support::Pressed {
+            wait_for: Some("Packages to add"),
+            keys: ESC,
+        }],
+        None,
+    );
+    let text = plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(130), shown.code, "{text:?}");
+    assert!(text.contains("Packages to add cancelled"), "{text:?}");
+    assert!(!text.contains("Build it now"), "{text:?}");
+
+    // Without a terminal, nothing is chosen and nothing written, as before.
+    let output = add_unattended(&ws, &colcon, &["add", "--external"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("the workspace is not built"));
+    assert_eq!("", std::fs::read_to_string(&built).unwrap());
+    assert_eq!(
+        before,
+        std::fs::read_to_string(ws.join("rbm.toml")).unwrap()
+    );
+}
+
+#[test]
 fn with_external_a_package_from_outside_is_added_with_a_setup_of_its_own() {
     if which("script").is_none() {
         eprintln!("skipped: script is not installed");
@@ -1886,6 +2149,7 @@ fn what_could_be_added_is_listed_as_json() {
   "workspace": "{ws}",
   "file": "{ws}/rbm.toml",
   "missing": [],
+  "built": true,
   "packages": [
     {{
       "name": "demo",

@@ -18,10 +18,16 @@
 //! and services are already there.
 //!
 //! A tool with an interface of its own, such as an editor, has the wizard's
-//! answers said for it. `--list` prints what would be offered as JSON. What
-//! the command line gives takes the place of the question it answers, and
-//! with `--yes` nothing is asked at all: what is left out takes its default,
-//! and what has none, as a launch argument without one, is refused.
+//! answers said for it. `--list` prints what would be offered as JSON, and
+//! says whether the workspace is built. What the command line gives takes the
+//! place of the question it answers, and with `--yes` nothing is asked at all:
+//! what is left out takes its default, and what has none, as a launch argument
+//! without one, is refused.
+//!
+//! A workspace with sources and none of them installed is not built. On a
+//! terminal the wizard offers to run `rbm build` for it, and goes on with what
+//! that installs; where nobody could answer, or under `--yes`, the way forward
+//! is said instead. `--list` only reports, and `--external` goes on as it is.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -32,11 +38,12 @@ use crate::cli::args::{Choices, Options};
 use crate::cli::completions::engine::matching::closest;
 use crate::cli::completions::{Account, current_account};
 use crate::cli::error::{CliError, CliResult};
-use crate::cli::ros::colcon::sources::package_name;
+use crate::cli::ros::colcon::sources::{self, package_name};
 use crate::cli::ros::config::edit::{self, Entry};
 use crate::cli::ros::config::{FILE_NAME, Flavour, SYSTEM_FILE, Workspace, is_unit_name};
 use crate::cli::ros::inspect::distro::Generation;
 use crate::cli::ros::inspect::introspect::{self, Argument, Package};
+use crate::cli::ros::terminal::Terminal;
 use crate::cli::ros::terminal::prompt::{self, Prompts};
 use crate::cli::shell::Shell;
 
@@ -101,6 +108,54 @@ impl Found {
             .cloned()
             .collect()
     }
+}
+
+/// Whether the workspace is built, as far as `rbm add` cares: its packages
+/// are in what the source scripts bring in, or it has no sources to build.
+pub(in crate::cli) fn built(workspace: &Workspace, found: &Found) -> bool {
+    // The packages in the sources are what a build would install; a workspace
+    // without any is built as far as a build could make it.
+    sources::packages(&workspace.directory).is_empty()
+        || found
+            .packages
+            .iter()
+            .any(|package| package.is_under(&workspace.directory))
+}
+
+/// What is said when the workspace is not built, with the way forward.
+fn unbuilt() -> CliError {
+    CliError::with_help(
+        "the workspace is not built",
+        "run `rbm build`, then `rbm add`",
+    )
+}
+
+/// Whether a question would reach a person: there is a terminal to ask on.
+fn somebody_there() -> bool {
+    Terminal::open().is_some()
+}
+
+/// A workspace that is not built yet: on a terminal, and with nobody having
+/// said no, `rbm build` runs over `tree` as `rbm build` would; otherwise the
+/// way forward is said. With `--dry-run` nothing runs and the build is only
+/// listed.
+fn build_first(
+    shell: &Shell,
+    options: &Options,
+    tree: &[Workspace],
+    choices: &Choices,
+) -> CliResult<()> {
+    if choices.yes || !somebody_there() {
+        return Err(unbuilt());
+    }
+    let prompts = Prompts::new(shell, false, options.dry_run);
+    if !prompts.yes_no(
+        "This workspace is not built yet. Build it now with `rbm build`?",
+        true,
+    )? {
+        return Err(unbuilt());
+    }
+    super::build::whole_tree(shell, options, tree)
 }
 
 fn runs(scripts: &[PathBuf], package: &Package) -> bool {
@@ -199,16 +254,35 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
         "Discovering",
         format!("the packages of {}", workspace.directory.display()),
     );
-    let found = found(&workspace, external)?;
+    let mut found = found(&workspace, external)?;
     for script in &found.missing {
         shell.warning(format!(
             "source script not found: {script}; looking into the rest without it"
         ));
     }
-    let scripts = &found.present;
     if list {
         return listing(shell, &workspace, &found, target, external);
     }
+    // A workspace with sources and nothing of them installed is not built:
+    // on a terminal `rbm build` is offered for it, and the wizard goes on
+    // with what that installs. A dry run lists the build and stops there.
+    if !external && !built(&workspace, &found) {
+        build_first(shell, options, &family.tree, choices)?;
+        if options.dry_run {
+            return Ok(());
+        }
+        shell.status(
+            "Discovering",
+            format!("the packages of {}", workspace.directory.display()),
+        );
+        found = self::found(&workspace, external)?;
+        for script in &found.missing {
+            shell.warning(format!(
+                "source script not found: {script}; looking into the rest without it"
+            ));
+        }
+    }
+    let scripts = &found.present;
 
     let targets = targets(shell, &workspace, &found, target, all_packages, external)?;
     let mut planned: Vec<Planned> = Vec::new();
@@ -557,8 +631,8 @@ fn overwrite(shell: &Shell, name: &str, taken: &mut Option<bool>) -> CliResult<b
 }
 
 /// What the wizard would offer, as one JSON document for a tool to read: every
-/// package with something to run, or the one named. Nothing is asked for, and
-/// nothing written.
+/// package with something to run, or the one named, and whether the workspace
+/// is built. Nothing is asked for, and nothing written.
 fn listing(
     shell: &Shell,
     workspace: &Workspace,
@@ -578,6 +652,7 @@ fn listing(
         workspace: workspace.directory.clone(),
         file: workspace.path.clone(),
         missing: found.missing.clone(),
+        built: built(workspace, found),
         packages,
     });
     Ok(())
@@ -1330,6 +1405,9 @@ struct Listing {
     file: PathBuf,
     /// The source scripts that are not there, by path.
     missing: Vec<String>,
+    /// Whether a package of the workspace is installed: the wizard would go
+    /// on as it is, where `false` says that it is not built yet.
+    built: bool,
     /// The packages with something to run, those of the workspace first.
     packages: Vec<Listed>,
 }
@@ -1530,6 +1608,7 @@ mod tests {
   "workspace": "{ws}",
   "file": "{file}",
   "missing": [],
+  "built": true,
   "packages": [
     {{
       "name": "demo",
@@ -1584,6 +1663,94 @@ mod tests {
             "package 'nope' is not installed in this workspace",
             error.message()
         );
+    }
+
+    #[test]
+    fn a_workspace_is_built_once_one_of_its_packages_is_installed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let ws = temp.path().join("ws");
+        std::fs::create_dir_all(ws.join("src/demo")).unwrap();
+        std::fs::write(ws.join("rbm.toml"), "[default]\n").unwrap();
+        let workspace = Workspace::open(&ws.join("rbm.toml")).unwrap();
+        let jazzy = PathBuf::from("/opt/ros/jazzy/setup.bash");
+        // A package that came with ROS: found through the scripts, but not
+        // the workspace's own.
+        let theirs = Package {
+            name: "demo_nodes_cpp".to_string(),
+            share: PathBuf::from("/opt/ros/jazzy/share/demo_nodes_cpp"),
+            generation: Generation::Ros2,
+        };
+        let ours = Package {
+            share: ws.join("install/demo/share/demo"),
+            ..theirs.clone()
+        };
+        let found = |packages: Vec<Package>| Found {
+            packages,
+            present: vec![jazzy.clone()],
+            missing: Vec::new(),
+        };
+
+        // No sources: nothing a build could install, so not unbuilt.
+        assert!(built(&workspace, &found(vec![theirs.clone()])));
+        // Sources, and nothing of them installed: unbuilt, whether ROS brings
+        // in its own packages or nothing at all.
+        std::fs::write(
+            ws.join("src/demo/package.xml"),
+            "<package><name>demo</name></package>",
+        )
+        .unwrap();
+        assert!(!built(&workspace, &found(vec![theirs.clone()])));
+        assert!(!built(&workspace, &found(Vec::new())));
+        // One package of the workspace among the installed ones.
+        assert!(built(&workspace, &found(vec![theirs, ours])));
+    }
+
+    #[test]
+    fn an_unbuilt_workspace_is_refused_with_the_way_forward() {
+        let error = unbuilt();
+        assert_eq!("the workspace is not built", error.message());
+        assert_eq!(Some("run `rbm build`, then `rbm add`"), error.help_text());
+        assert_eq!(101, error.exit_code());
+    }
+
+    #[test]
+    fn the_listing_says_whether_the_workspace_is_built() {
+        let (_temp, workspace, _package, found) = installed();
+        let (shell, _human, result) = captured_shell();
+        // Built: the one package of the fixture is under the workspace.
+        listing(&shell, &workspace, &found, None, false).unwrap();
+        assert!(
+            result.text().contains("  \"built\": true,\n"),
+            "{}",
+            result.text()
+        );
+        // Sources, and nothing of them installed: not built, whether ROS
+        // brings in its own packages or nothing at all.
+        std::fs::create_dir_all(workspace.directory.join("src/demo")).unwrap();
+        std::fs::write(
+            workspace.directory.join("src/demo/package.xml"),
+            "<package><name>demo</name></package>",
+        )
+        .unwrap();
+        let theirs = Package {
+            name: "demo_nodes_cpp".to_string(),
+            share: PathBuf::from("/opt/ros/jazzy/share/demo_nodes_cpp"),
+            generation: Generation::Ros2,
+        };
+        let without = |packages| Found {
+            packages,
+            present: found.present.clone(),
+            missing: found.missing.clone(),
+        };
+        for found in [without(vec![theirs]), without(Vec::new())] {
+            result.clear();
+            listing(&shell, &workspace, &found, None, false).unwrap();
+            assert!(
+                result.text().contains("  \"built\": false,\n"),
+                "{}",
+                result.text()
+            );
+        }
     }
 
     #[test]
