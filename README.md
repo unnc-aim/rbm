@@ -48,22 +48,27 @@ Boot Manager for ROS projects.
 curl -fsSL https://raw.githubusercontent.com/unnc-aim/rbm/main/scripts/install.sh | bash
 rbm --version          # sanity check
 
-# 2. in your ROS workspace, write rbm.toml, filled in from this machine
+# 2. see it run: the two demo nodes of ROS 2, talker and listener, in any empty directory
+mkdir ~/demo && cd ~/demo
+rbm init --demo
+rbm apply              # write the unit files, start the two, enable them on boot
+rbm status             # how is everything doing?
+rbm logs               # follow the logs, until Ctrl+C
+
+# 3. in your ROS workspace, write rbm.toml, filled in from this machine
 cd ~/robot_ws
 rbm init
 
-# 3. build the workspace: rbm add offers what is installed
+# 4. build the workspace: rbm add offers what is installed
 rbm build
 
-# 4. add services: it asks which packages to run, and how. Or write [[services]] tables by hand
+# 5. add services: it asks which packages to run, and how. Or write [[services]] tables by hand
 rbm add
 
-# 5. deploy: write the unit files, start the services, enable them on boot
+# 6. deploy, and live happily ever after
 rbm apply
-
-# 6. live happily ever after
-rbm status            # how is everything doing?
-rbm logs              # follow the logs of the services
+rbm status
+rbm logs
 rbm build demo-talker # changed a package? build the one a service runs
 ```
 
@@ -163,7 +168,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 
 | Command                                      | Short form  | What it does                                                                                                                     |
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `rbm init`                                   |             | Writes `rbm.toml` for a workspace                                                                                                |
+| `rbm init`                                   |             | Writes `rbm.toml` for a workspace; `--demo`, the two demo nodes of ROS 2                                                         |
 | `rbm add [TARGET]`                           |             | Adds services from the packages of the workspace; offers to build it first                                                       |
 | `rbm build [SERVICE…] [-- …]`                |             | Runs `colcon build` for the packages the services run, where they run                                                            |
 | `rbm install [SERVICE…]`                     | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                             |
@@ -203,13 +208,13 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2` and `build`, and `upgrade`      | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                               | As in Cargo: coloring, diagnostic details, no status lines                             |
 
-`start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` for `init`, `-l`, `--machine` and `--json` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
+`start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`, `-l`, `--machine` and `--json` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
 
 **Actions:** `init` · `install` · `apply` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set` · `upgrade`
 
 ### Action reference
 
-- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, or `--minimal` for a short file without the notes. See [Init](#init).
+- **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, `--minimal` for a short file without the notes, or `--demo` for a file that runs the two demo nodes of ROS 2, talker and listener. See [Init](#init).
 - **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. A unit file in place as `rbm.toml` describes it is left as it is and said to be unchanged; with every one in place already, no password is asked for. Under launchd a plist in place comes up at the next boot by itself, so it is kept from it until `rbm apply`. **Requires root.**
 - **`apply`** — Brings the machine in line with `rbm.toml`: the unit files are written, the services started and enabled on boot, and a service that runs a unit file written again is restarted. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. Without a service named, what the file no longer defines is taken down first; only the units this file owns are touched. To restart everything after a build, use `restart`. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. A service with neither a unit file in place nor anything systemd knows of it is not installed, and said so; with none installed, no password is asked for. **Requires root.**
@@ -507,6 +512,25 @@ Generates:
 - `./rbm.toml` — how the services run, and nothing running yet, laid out like the file ROS2 Systemd Manager scaffolds: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in from the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` the shell has, with more variables and settings that robots often set commented in, ready to take in by removing the `#` in front. The file names no account and no shell: the services run as whoever deploys them, in that user's group, home and login shell. A service is added by `rbm add`, or by filling in an example. On macOS the file is for launchd, with `[launchd]` in place of `[systemd]`.
 
 For a workspace whose services `rbm add` will write, `rbm init --minimal` gives a short file instead: the commands, one commented service with every key, and the same sections, without the notes and the four examples.
+
+To see rbm run before there is a workspace, `rbm init --demo` writes a file whose two services are the demo nodes of ROS 2, `talker` and `listener`, and nothing else. It follows the rules of `rbm init`, so an existing `rbm.toml` is only written again with `--force`, and it needs the ROS found to have the package: where `demo_nodes_py` is not installed, as on a `ros-base` install, it stops with the package to install, `sudo apt install ros-<distro>-demo-nodes-py`. It writes, with a comment on each part:
+
+```toml
+[default]
+restart = "on-failure"
+restart_sec = 3
+source_scripts = ["/opt/ros/jazzy/setup.bash"]
+
+[[services]]
+name = "talker"
+command = "ros2 run demo_nodes_py talker"
+description = "ROS 2 demo: publishes Hello World"
+
+[[services]]
+name = "listener"
+command = "ros2 run demo_nodes_py listener"
+description = "ROS 2 demo: hears what the talker says"
+```
 
 The ROS installation is the one the shell already sourced or the only one installed. ROS 2 and ROS 1 are found the same way, since all a workspace needs from either is its `setup.bash`; what follows it differs. A ROS 2 workspace is built by colcon into `install`, a ROS 1 one by catkin into `devel`, and ROS 1 needs a master before anything else runs, so its examples start with a commented `roscore` service.
 

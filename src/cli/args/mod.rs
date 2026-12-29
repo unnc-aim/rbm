@@ -298,6 +298,9 @@ pub enum Commands {
         /// Write a short file: the commands, one example service and the sections
         #[arg(long, display_order = OWN)]
         minimal: bool,
+        /// Fill the file with the two demo nodes of ROS 2, talker and listener
+        #[arg(long, conflicts_with = "minimal", display_order = OWN + 1)]
+        demo: bool,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]

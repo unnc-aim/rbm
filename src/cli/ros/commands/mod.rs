@@ -36,7 +36,7 @@ use crate::cli::upgrade;
 
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
     match command {
-        Commands::Init { minimal, .. } => init::run(*minimal, options, shell),
+        Commands::Init { minimal, demo, .. } => init::run(*minimal, *demo, options, shell),
         Commands::Build {
             services, colcon, ..
         } => build::run(options, shell, services, colcon),

@@ -406,3 +406,144 @@ fn an_unknown_key_is_pointed_at_and_not_at_a_comment_naming_it() {
     assert!(text.contains("7 | [[service]]"), "{text}");
     assert!(text.contains("  |   ^^^^^^^"), "{text}");
 }
+
+/// A ROS 2 distribution on disk that the shell names, as `rbm init` finds it
+/// before any under `/opt/ros`: with the package of the demo nodes when
+/// `demo` says so. Returns its root and the variables of that shell.
+fn with_ros(demo: bool) -> (tempfile::TempDir, Vec<(&'static str, String)>) {
+    let root = fresh();
+    let prefix = root.path().join("ros/jazzy");
+    std::fs::create_dir_all(prefix.join("share/ament_index")).unwrap();
+    std::fs::write(prefix.join("setup.bash"), "").unwrap();
+    if demo {
+        std::fs::create_dir_all(prefix.join("share/demo_nodes_py")).unwrap();
+    }
+    (
+        root,
+        vec![
+            ("ROS_DISTRO", "jazzy".to_string()),
+            ("AMENT_PREFIX_PATH", prefix.display().to_string()),
+        ],
+    )
+}
+
+/// `rbm` in `root` with `variables` in its shell.
+fn in_shell(root: &Path, variables: &[(&str, String)]) -> Command {
+    let mut command = rbm();
+    command.envs(variables.iter().cloned());
+    command.current_dir(root);
+    command
+}
+
+#[test]
+fn init_demo_writes_the_two_demo_nodes_and_nothing_else() {
+    let (root, shell) = with_ros(true);
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "note: `rbm apply` starts the two, `rbm status` shows them, `rbm logs` follows them"
+        ),
+        "{}",
+        stderr(&output)
+    );
+
+    // The two nodes under a `[default]` that sources that distribution, and
+    // nothing else: no commented service, no notes.
+    let text = std::fs::read_to_string(root.path().join("rbm.toml")).unwrap();
+    assert!(
+        text.contains(&format!(
+            "source_scripts = [\"{}\"]\n",
+            root.path().join("ros/jazzy/setup.bash").display()
+        )),
+        "{text}"
+    );
+    for line in [
+        "[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo_nodes_py talker\"\n",
+        "description = \"ROS 2 demo: publishes Hello World\"",
+        "[[services]]\nname = \"listener\"\ncommand = \"ros2 run demo_nodes_py listener\"\n",
+        "description = \"ROS 2 demo: hears what the talker says\"",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert_eq!(2, text.matches("[[services]]").count(), "{text}");
+    assert!(!text.contains("# [[services]]"), "{text}");
+    names_no_account_nor_shell(&text);
+    let listed = in_shell(root.path(), &shell)
+        .args(["list"])
+        .output()
+        .unwrap();
+    assert_eq!("talker.service\nlistener.service\n", stdout(&listed));
+}
+
+#[test]
+fn init_demo_is_refused_where_the_ros_found_has_not_the_package() {
+    let (root, shell) = with_ros(false);
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo"])
+        .output()
+        .unwrap();
+    assert_eq!(Some(101), output.status.code());
+    let text = stderr(&output);
+    assert!(
+        text.contains(
+            "error: the demo needs the package demo_nodes_py, which this ROS does not have"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: sudo apt install ros-jazzy-demo-nodes-py"),
+        "{text}"
+    );
+    // Nothing was written.
+    assert!(!root.path().join("rbm.toml").exists());
+}
+
+#[test]
+fn init_demo_takes_the_rules_of_init() {
+    let (root, shell) = with_ros(true);
+
+    // Not with `--minimal`.
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo", "--minimal"])
+        .output()
+        .unwrap();
+    assert_eq!(Some(2), output.status.code());
+    assert!(!root.path().join("rbm.toml").exists());
+
+    // Listed under `--dry-run`, and not written.
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(&format!(
+            "Planned write {}",
+            root.path().join("rbm.toml").display()
+        )),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!root.path().join("rbm.toml").exists());
+
+    // A second run is refused without `--force`.
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = in_shell(root.path(), &shell)
+        .args(["init", "--demo"])
+        .output()
+        .unwrap();
+    assert_eq!(Some(101), output.status.code());
+    assert!(
+        stderr(&output).contains("help: edit it, or rerun with `--force` to write it again"),
+        "{}",
+        stderr(&output)
+    );
+}

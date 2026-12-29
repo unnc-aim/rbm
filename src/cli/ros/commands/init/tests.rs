@@ -616,3 +616,111 @@ fn a_file_for_launchd_says_what_launchd_takes() {
     assert!(!content.contains("rbm set"), "{content}");
     assert!(content.contains("# command = \"roscore\""), "{content}");
 }
+
+/// A distribution on disk, with or without the package of the demo nodes:
+/// its directory is kept for as long as the test needs it.
+fn on_disk(
+    kept: &mut Vec<tempfile::TempDir>,
+    name: &str,
+    generation: Generation,
+    demo: bool,
+) -> Distro {
+    let temp = tempfile::TempDir::new().unwrap();
+    let prefix = temp.path().join(name);
+    std::fs::create_dir_all(prefix.join("share")).unwrap();
+    std::fs::write(prefix.join("setup.bash"), "").unwrap();
+    if demo {
+        std::fs::create_dir_all(prefix.join("share").join(demo::DEMO_PACKAGE)).unwrap();
+    }
+    kept.push(temp);
+    Distro {
+        name: name.to_string(),
+        prefix,
+        generation,
+    }
+}
+
+#[test]
+fn the_demo_file_holds_the_two_nodes_under_systemd_and_under_launchd() {
+    for flavour in [Flavour::Systemd, Flavour::Launchd] {
+        let file = demo::demo(Path::new("/opt/ros/jazzy/setup.bash"), flavour);
+        let workspace =
+            Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &file).unwrap();
+        let services = workspace.services();
+        assert_eq!(2, services.len(), "{file}");
+        assert_eq!("talker", services[0].name);
+        assert_eq!("ros2 run demo_nodes_py talker", services[0].command);
+        assert_eq!("listener", services[1].name);
+        assert_eq!("ros2 run demo_nodes_py listener", services[1].command);
+        assert_eq!(
+            Some(&"ROS 2 demo: hears what the talker says".to_string()),
+            services[1].description.as_ref()
+        );
+        // What every service takes is the setup script of the ROS found.
+        assert_eq!(
+            vec![PathBuf::from("/opt/ros/jazzy/setup.bash")],
+            workspace.source_scripts()
+        );
+        // Nothing else: no tour, no other example, no account.
+        no_account_nor_shell(&file);
+        assert_eq!(2, file.matches("[[services]]").count(), "{file}");
+        assert!(!file.contains("# [[services]]"), "{file}");
+        assert!(!file.contains("foxglove"), "{file}");
+        let manager = match flavour {
+            Flavour::Launchd => "launchd daemons",
+            Flavour::Systemd => "systemd units",
+        };
+        assert!(
+            file.starts_with(&format!("# The demo nodes of ROS 2 as {manager}")),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn the_demo_is_refused_where_the_ros_found_has_not_the_package() {
+    let mut kept = Vec::new();
+    let jazzy = on_disk(&mut kept, "jazzy", Generation::Ros2, true);
+    assert!(demo::refused(&jazzy).is_none());
+    let written = content(Kind::Demo, Some(&jazzy), None, Flavour::Systemd).unwrap();
+    // What every service takes is the setup script of that distribution.
+    assert!(
+        written.contains(&format!(
+            "source_scripts = [\"{}\"]",
+            jazzy.setup_script().display()
+        )),
+        "{written}"
+    );
+
+    // A ROS 2 without the package: the way to it, by the distro's name.
+    let humble = on_disk(&mut kept, "humble", Generation::Ros2, false);
+    let error = demo::refused(&humble).unwrap();
+    assert_eq!(
+        "the demo needs the package demo_nodes_py, which this ROS does not have",
+        error.message()
+    );
+    assert_eq!(
+        Some("sudo apt install ros-humble-demo-nodes-py"),
+        error.help_text()
+    );
+    assert_eq!(101, error.exit_code());
+    assert!(
+        content(Kind::Demo, Some(&humble), None, Flavour::Systemd).is_err(),
+        "refused before anything is written"
+    );
+
+    // ROS 1 has no demo nodes of ROS 2, whatever else it has.
+    let noetic = on_disk(&mut kept, "noetic", Generation::Ros1, false);
+    assert_eq!(
+        Some("the demo nodes are ROS 2's: install a ROS 2 distribution, then rerun"),
+        demo::refused(&noetic).unwrap().help_text()
+    );
+
+    // No distribution at all.
+    let error = content(Kind::Demo, None, None, Flavour::Systemd).unwrap_err();
+    assert_eq!(
+        "the demo needs ROS 2, and no distribution was found",
+        error.message()
+    );
+    assert_eq!(101, error.exit_code());
+}

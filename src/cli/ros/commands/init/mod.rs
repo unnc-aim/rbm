@@ -15,11 +15,28 @@ use crate::cli::ros::inspect::distro::{Distro, Generation, ROS_ROOT};
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
 
-pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
+pub fn run(minimal: bool, demo: bool, options: &Options, shell: &Shell) -> CliResult<()> {
+    if demo {
+        if write(options, shell, Kind::Demo)? {
+            shell.note(
+                "`rbm apply` starts the two, `rbm status` shows them, `rbm logs` follows them",
+            );
+        }
+        return Ok(());
+    }
     if create(options, minimal, shell)? {
         shell.note("add services with `rbm add`, then start them with `rbm apply`");
     }
     Ok(())
+}
+
+/// What a new file holds.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// The notes and the examples, or without them under `minimal`.
+    Notes { minimal: bool },
+    /// The two demo nodes of ROS 2, and nothing else.
+    Demo,
 }
 
 /// Write the file, and register the new workspace in the one above when
@@ -27,6 +44,12 @@ pub fn run(minimal: bool, options: &Options, shell: &Shell) -> CliResult<()> {
 /// one. `rbm submodule add` writes a file for a directory without one the same
 /// way.
 pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResult<bool> {
+    write(options, shell, Kind::Notes { minimal })
+}
+
+/// [`create`] for any file `rbm init` writes: the rules are the same whatever
+/// the file holds, so the demo is refused, listed and registered as the rest.
+fn write(options: &Options, shell: &Shell, kind: Kind) -> CliResult<bool> {
     let prompts = Prompts::new(shell, options.force, options.dry_run);
     let identity = Identity::current()?;
     let target = target(options, &identity)?;
@@ -50,7 +73,8 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
     // The same goes for a directory, or a file, that only root may write.
     super::require_writable(options, shell, &target)?;
 
-    let content = template(
+    let content = content(
+        kind,
         Distro::pick(
             &Distro::installed(Path::new(ROS_ROOT)),
             None,
@@ -58,9 +82,8 @@ pub(super) fn create(options: &Options, minimal: bool, shell: &Shell) -> CliResu
         )
         .as_ref(),
         std::env::var("ROS_DOMAIN_ID").ok().as_deref(),
-        minimal,
         Flavour::machine(),
-    );
+    )?;
     if let Err(error) = Workspace::parse(&directory, &target, &content) {
         // rbm wrote the file itself.
         return Err(CliError::failure(format!(
@@ -176,8 +199,36 @@ impl Identity {
     }
 }
 
+mod demo;
 mod launchd;
 mod systemd;
+
+/// What the file of `kind` holds, from what the machine has: the `distro`
+/// found, the domain of the shell and the service manager. The demo runs the
+/// nodes of that distribution, and is refused where there is none, or where it
+/// has not the package: before anything is asked or written.
+fn content(
+    kind: Kind,
+    distro: Option<&Distro>,
+    domain: Option<&str>,
+    flavour: Flavour,
+) -> CliResult<String> {
+    match kind {
+        Kind::Notes { minimal } => Ok(template(distro, domain, minimal, flavour)),
+        Kind::Demo => {
+            let Some(distro) = distro else {
+                return Err(CliError::with_help(
+                    "the demo needs ROS 2, and no distribution was found",
+                    "install one, or source its setup script, then rerun".to_string(),
+                ));
+            };
+            match demo::refused(distro) {
+                Some(error) => Err(error),
+                None => Ok(demo::demo(&distro.setup_script(), flavour)),
+            }
+        }
+    }
+}
 
 /// A new file for the workspace, naming no account and no shell. With
 /// `minimal`, what there is to edit and nothing more: the commands, one

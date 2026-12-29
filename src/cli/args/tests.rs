@@ -136,6 +136,8 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
 fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
     // `add` and `set` ask their questions themselves, `list` and `status`
     // only read, and `start` and its kind ask nothing `--force` could answer.
+    // The demo file is not a short one: `--demo` and `--minimal` exclude each
+    // other.
     for arguments in [
         vec!["rbm", "add", "--force"],
         vec!["rbm", "build", "--force"],
@@ -149,6 +151,7 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "submodule", "--force"],
         vec!["rbm", "upgrade", "--force"],
         vec!["rbm", "upgrade", "--all"],
+        vec!["rbm", "init", "--demo", "--minimal"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");
@@ -164,6 +167,7 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         ],
         vec!["rbm", "set", "ros2", "--force", "--dry-run", "--global"],
         vec!["rbm", "init", "-f", "-d"],
+        vec!["rbm", "init", "--demo", "-f", "-d"],
         vec!["rbm", "uninstall", "-a", "-f", "-d", "--user"],
         vec!["rbm", "start", "-a", "-d"],
         vec!["rbm", "prune", "-f", "-d", "--global"],

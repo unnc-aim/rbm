@@ -359,6 +359,14 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         ),
         offered("bash", &fixture.root, &["rbm", "add", ""])
     );
+    // What the file holds comes first: `--demo` beside `--minimal`.
+    assert_eq!(
+        concat!(
+            "--minimal\n--demo\n--force\n--dry-run\n--config\n--user\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "init", ""])
+    );
 }
 
 #[test]
