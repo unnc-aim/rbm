@@ -34,6 +34,10 @@ const SYSTEM_BIN: &str = "/usr/local/bin/rbm";
 /// What leads to the page of a release in the feed of an index.
 const TAG: &str = "/releases/tag/";
 
+/// What to do where the index cannot be reached, as the installer says it
+/// under its errors. The domain is one that stands for any.
+const MIRROR: &str = "set `RBM_RELEASES_URL` to an index that mirrors the releases, for example `RBM_RELEASES_URL=https://mirrors.example.org/rbm`, or name one with `--releases URL`";
+
 pub fn run(
     given: Option<&str>,
     beta: bool,
@@ -370,7 +374,8 @@ impl Releases {
                 return Err(CliError::with_details(
                     format!("could not find the latest rbm release at {latest}"),
                     String::from_utf8_lossy(&output.stderr).trim(),
-                ));
+                )
+                .help(MIRROR));
             }
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         } else if let Some(wget) = root::find("wget") {
@@ -395,14 +400,15 @@ impl Releases {
                 return Err(CliError::with_details(
                     format!("could not find the latest rbm release at {latest}"),
                     response.trim(),
-                ));
+                )
+                .help(MIRROR));
             }
             wget_location(&response).unwrap_or_default()
         } else {
             return Err(CliError::with_help(
                 "curl or wget is required to find the latest rbm release",
                 format!(
-                    "or download a release from {} and run its install.sh",
+                    "or download a release from {} and run its install.sh; {MIRROR}",
                     self.url
                 ),
             ));
@@ -435,7 +441,8 @@ impl Releases {
                 return Err(CliError::with_details(
                     format!("could not read the releases at {feed}"),
                     String::from_utf8_lossy(&output.stderr).trim(),
-                ));
+                )
+                .help(MIRROR));
             }
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else if let Some(wget) = root::find("wget") {
@@ -454,14 +461,15 @@ impl Releases {
                 return Err(CliError::with_details(
                     format!("could not read the releases at {feed}"),
                     String::from_utf8_lossy(&output.stderr).trim(),
-                ));
+                )
+                .help(MIRROR));
             }
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
             Err(CliError::with_help(
                 "curl or wget is required to find the latest rbm beta",
                 format!(
-                    "or download a release from {} and run its install.sh",
+                    "or download a release from {} and run its install.sh; {MIRROR}",
                     self.url
                 ),
             ))

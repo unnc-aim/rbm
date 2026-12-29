@@ -92,7 +92,7 @@ The installer shows its plan and asks once: for all users under `/usr/local`, th
 | `--yes`            | Install without asking                                 |
 | `--dry-run`        | Print the planned steps without changing anything      |
 
-`--shell` may be repeated; by default every installed shell is configured. Set `RBM_RELEASES_URL` to install from a GitHub mirror.
+`--shell` may be repeated; by default every installed shell is configured. `RBM_RELEASES_URL` names the index of releases the installer downloads from, GitHub by default: where GitHub is out of reach, set it to an index that mirrors the releases, as in `RBM_RELEASES_URL=https://mirrors.example.org/rbm`.
 
 On macOS the script runs with the bash 3.2 that ships with the system, and it installs for zsh, the default login shell, without any extra setup.
 

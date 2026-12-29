@@ -825,7 +825,8 @@ fn an_index_with_no_release_to_take_leaves_rbm_as_it_is() {
     );
     assert_eq!(current(), nightly.version());
 
-    // An address nothing answers on.
+    // An address nothing answers on: the error says what to do instead, as
+    // the installer does, and names the mirror variable and its flag.
     let closed = closed();
     let index = Index::new("tag/v9.9.9");
     let output = index.upgrade(&["--releases", &format!("http://{closed}/releases")]);
@@ -837,6 +838,8 @@ fn an_index_with_no_release_to_take_leaves_rbm_as_it_is() {
         "{}",
         shown(&output)
     );
+    let help = "help: set `RBM_RELEASES_URL` to an index that mirrors the releases, for example `RBM_RELEASES_URL=https://mirrors.example.org/rbm`, or name one with `--releases URL`";
+    assert!(stderr(&output).contains(help), "{}", shown(&output));
     assert_eq!(current(), index.version());
 }
 

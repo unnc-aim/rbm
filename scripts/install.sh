@@ -91,7 +91,9 @@ Without --system or --user, the plan is for all users where the script runs
 as root or may use sudo, and for the current user everywhere else.
 
 Environment:
-  RBM_RELEASES_URL    Release index to download from (default: GitHub)
+  RBM_RELEASES_URL    Release index to download from (default: GitHub); set it
+                      where GitHub is out of reach, to an index that mirrors
+                      the releases
 EOF
 }
 
@@ -109,13 +111,24 @@ ok() {
   $DRY_RUN || status "$@"
 }
 
+# End with `error: message`; a second argument is the line of help after it,
+# as rbm prints it: plain, after a blank line.
 fail() {
   if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
-    printf '\033[1m\033[91m%s\033[0m: %s\n' "error" "$*" >&2
+    printf '\033[1m\033[91m%s\033[0m: %s\n' "error" "$1" >&2
   else
-    printf 'error: %s\n' "$*" >&2
+    printf 'error: %s\n' "$1" >&2
+  fi
+  if (($# > 1)); then
+    printf '\nhelp: %s\n' "$2" >&2
   fi
   exit 1
+}
+
+# What to do where the index cannot be reached: an index that mirrors the
+# releases, named in RBM_RELEASES_URL. The domain is one that stands for any.
+mirror_help() {
+  printf 'set RBM_RELEASES_URL to an index that mirrors the releases, for example: RBM_RELEASES_URL=https://mirrors.example.org/rbm'
 }
 
 run() {
@@ -233,7 +246,7 @@ resolve_latest_release_tag() {
         --output /dev/null \
         --write-out '%{url_effective}' \
         "$RELEASES_URL/latest"
-    )" || fail "failed to resolve the latest rbm release from $RELEASES_URL/latest"
+    )" || fail "failed to resolve the latest rbm release from $RELEASES_URL/latest" "$(mirror_help)"
   elif command -v wget >/dev/null 2>&1; then
     local response
     response="$(
@@ -244,7 +257,7 @@ resolve_latest_release_tag() {
         "$RELEASES_URL/latest" 2>&1
     )" || {
       printf '%s\n' "$response" >&2
-      fail "failed to resolve the latest rbm release"
+      fail "failed to resolve the latest rbm release from $RELEASES_URL/latest" "$(mirror_help)"
     }
     final_url="$(
       printf '%s\n' "$response" |
@@ -323,9 +336,9 @@ bootstrap_online() {
   archive="$BOOTSTRAP_DIR/$asset"
   checksums="$BOOTSTRAP_DIR/SHA256SUMS"
   download_file "$RELEASE_BASE/$tag/SHA256SUMS" "$checksums" ||
-    fail "failed to download SHA256SUMS for $tag; is it a published release tag?"
+    fail "failed to download SHA256SUMS for $tag from $RELEASE_BASE/$tag/SHA256SUMS; is it a published release tag?" "$(mirror_help)"
   download_file "$RELEASE_BASE/$tag/$asset" "$archive" bar ||
-    fail "failed to download $asset"
+    fail "failed to download $asset from $RELEASE_BASE/$tag/$asset" "$(mirror_help)"
 
   expected="$(awk -v asset="$asset" '$2 == asset { print tolower($1); exit }' "$checksums")"
   [[ -n "$expected" ]] || fail "SHA256SUMS does not list $asset"
