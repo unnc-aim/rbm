@@ -509,7 +509,7 @@ fn a_row_is_cut_where_the_terminal_ends() {
         .collect::<Vec<_>>();
     let mut narrow = Screen::new(&many);
     narrow.resize(30, TALL);
-    assert_eq!("q quit · / filter · w wra...", status(&narrow));
+    assert_eq!("q quit · / filter · w wrap...", status(&narrow));
     let colored = narrow.frame(true)[TALL - 1].clone();
     assert!(
         colored.starts_with("\x1b[2mq quit") && colored.ends_with("...\x1b[0m"),

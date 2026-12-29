@@ -953,7 +953,7 @@ pub(super) fn window(len: usize, cursor: usize, rows: usize, top: &mut usize) ->
 
 /// The line as a terminal `width` columns wide shows it, in one row: a longer
 /// one is cut short on the right, with `...` where it was, its colors kept.
-pub(super) fn fitted(line: &str, width: usize) -> String {
+pub(in crate::cli::ros) fn fitted(line: &str, width: usize) -> String {
     // One column to spare: at the last, a terminal wraps into the next row.
     let room = width.saturating_sub(1);
     if room < 3 {

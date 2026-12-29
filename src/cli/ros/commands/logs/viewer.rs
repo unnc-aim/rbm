@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 use anstyle::{AnsiColor, Effects, Style};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::cli::ros::terminal::prompt::fitted;
 use crate::cli::style::{ERROR, WARN};
 
 /// How many lines are kept at most, the oldest dropped.
@@ -533,7 +534,7 @@ impl Screen {
                 }
             }
         }
-        cut(&line, self.width.saturating_sub(1), colored)
+        fitted(&line, self.width)
     }
 }
 
@@ -562,67 +563,6 @@ fn paint(text: &str, style: Option<Style>, colored: bool) -> String {
         Some(style) if colored && !text.is_empty() => format!("{style}{text}{style:#}"),
         _ => text.to_string(),
     }
-}
-
-/// The line as a terminal `room` columns wide shows it, in one row: a longer
-/// one is cut short on the right with `...` where it was, its colors kept,
-/// and what comes after the cut is colored no longer.
-fn cut(line: &str, room: usize, colored: bool) -> String {
-    if !colored {
-        return cut_plain(line, room);
-    }
-    let mut kept = String::with_capacity(line.len());
-    let mut columns = 0;
-    let mut whole = 0;
-    let mut characters = line.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character == '\x1b' {
-            // A color: escape, `[`, then up to the letter that ends it. It
-            // takes no column.
-            for code in std::iter::once(character).chain(characters.by_ref()) {
-                kept.push(code);
-                if code.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        let span = character.width().unwrap_or(0);
-        whole += span;
-        // One column to spare: at the last, a terminal wraps into the next
-        // row, and three for the `...`.
-        if columns + span <= room.saturating_sub(1).saturating_sub(3) {
-            columns += span;
-            kept.push(character);
-        }
-    }
-    if whole <= room.saturating_sub(1) {
-        return line.to_string();
-    }
-    kept.push_str("...");
-    if kept.contains('\x1b') {
-        kept.push_str("\x1b[0m");
-    }
-    kept
-}
-
-/// [`cut`] for a line without colors.
-fn cut_plain(line: &str, room: usize) -> String {
-    if line.width() <= room.saturating_sub(1) {
-        return line.to_string();
-    }
-    let mut kept = String::new();
-    let mut columns = 0;
-    for character in line.chars() {
-        let span = character.width().unwrap_or(0);
-        if columns + span > room.saturating_sub(1).saturating_sub(3) {
-            break;
-        }
-        columns += span;
-        kept.push(character);
-    }
-    kept.push_str("...");
-    kept
 }
 
 /// The service name of a unit, without `.service`.
