@@ -159,6 +159,14 @@ fn the_viewer_shows_each_line_with_its_service_and_follows_until_q() {
     assert!(text.starts_with("\x1b[?1049h\x1b[?25l"), "{text:?}");
     assert!(text.ends_with("\x1b[?1049l\x1b[?25h"), "{text:?}");
 
+    // A row is written where it belongs, from the first column: the first
+    // line on the first row, the keys on the last one of the twelve, and
+    // never on the first row in a column but the first.
+    assert!(text.contains("\x1b[1;1H"), "{text:?}");
+    assert!(text.contains("\x1b[12;1H"), "{text:?}");
+    assert!(!text.contains("\x1b[1;2H"), "{text:?}");
+    assert!(text.contains("\x1b[11;1H"), "{text:?}");
+
     // Each line says its service, bold in a color of its own; a warning is
     // yellow and an error red.
     for painted in [

@@ -74,13 +74,16 @@ pub(super) fn run(
         }
     }
     let manager = manager(shell, options, family.unit_dirs(), flavour);
-    // A dry run only lists the commands: nothing is started, and nothing is
-    // read.
+    // Nothing to read: a dry run only lists the commands, and under launchd
+    // a service without a log has nothing to read.
     let started = manager.log_sources(&services, lines, !recent)?;
     if started.is_empty() {
         return Ok(());
     }
-    let known: Vec<String> = services.iter().map(|(unit, _)| stem(unit)).collect();
+    let known: Vec<String> = services
+        .iter()
+        .map(|(unit, _)| viewer::stem(unit).to_string())
+        .collect();
     let mut sources = Sources::start(started, &known);
     // The viewer needs a terminal to draw on and somebody to press a key.
     let viewer = !recent && std::io::stdout().is_terminal() && Terminal::open().is_some();
@@ -89,12 +92,6 @@ pub(super) fn run(
     } else {
         plain(shell, &mut sources)
     }
-}
-
-/// The service name of a unit, without its suffix: `talker` for
-/// `talker.service`.
-fn stem(unit: &str) -> String {
-    unit.strip_suffix(".service").unwrap_or(unit).to_string()
 }
 
 /// The lines as they came, printed one per line in the one format of a pipe:
@@ -211,9 +208,10 @@ fn draw(
         if drawn.get(row) == Some(line) {
             continue;
         }
+        // The column first, as a terminal is told where to go.
         queue!(
             out,
-            MoveTo(row as u16, 0),
+            MoveTo(0, row as u16),
             Print(line),
             Clear(ClearType::UntilNewLine)
         )?;

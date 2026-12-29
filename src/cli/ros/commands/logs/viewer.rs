@@ -67,6 +67,7 @@ pub(super) struct Line {
     pub time: String,
     /// The service, without its suffix.
     pub service: String,
+    /// The priority, where the source knows it.
     pub priority: Priority,
     /// What the service wrote, without its control sequences.
     pub message: String,
@@ -76,6 +77,11 @@ impl Line {
     /// The line as it is read, without its colors.
     pub fn text(&self) -> String {
         format!("{} {} {}", self.time, self.service, self.message)
+    }
+
+    /// How many columns the line takes, as it is read.
+    fn width(&self) -> usize {
+        self.time.width() + 1 + self.service.width() + 1 + self.message.width()
     }
 }
 
@@ -357,7 +363,7 @@ impl Screen {
     /// many as its width needs.
     fn rows_of(&self, line: &Line) -> usize {
         if self.wrap {
-            line.text().width().div_ceil(self.width).max(1)
+            line.width().div_ceil(self.width).max(1)
         } else {
             1
         }
@@ -462,7 +468,7 @@ impl Screen {
             Priority::Plain => None,
         };
         let from = row.part * self.width;
-        let cut = !self.wrap && line.text().width() > self.width;
+        let cut = !self.wrap && line.width() > self.width;
         let to = from + self.width - if cut { 3 } else { 0 };
         let mut text = String::new();
         let mut at = 0;
