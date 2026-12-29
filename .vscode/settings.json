@@ -118,6 +118,7 @@
     "shellcheck",
     "shlex",
     "shopt",
+    "sighandler",
     "silverblue",
     "soem",
     "stopp",

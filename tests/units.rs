@@ -7,8 +7,10 @@
 
 mod support;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 /// The call by which rbm asks what systemd knows of `units` before it acts
 /// on them.
@@ -547,4 +549,71 @@ fn start_and_its_kind_say_which_services_are_as_asked_already() {
         text_of(&done)
     );
     assert_eq!(format!("{}\n", asked(&["base.service"])), calls(&log));
+}
+
+/// A watch piped to a tool: drawn again every second, and Ctrl+C ends it well.
+#[test]
+fn a_watch_is_drawn_again_until_ctrl_c_ends_it_well() {
+    let (temp, workspace, _units, log) = workspace();
+    let systemctl = temp.path().join("systemctl");
+    systemd_says(
+        &log,
+        &[
+            ("base.service", "active", "enabled"),
+            ("bridge.service", "active", "enabled"),
+        ],
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(["status", "--watch", "--json"])
+        .current_dir(&workspace)
+        .env("RBM_SYSTEMCTL", &systemctl)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        out.read_to_string(&mut text).unwrap();
+        text
+    });
+
+    // The second drawing under way, Ctrl+C: the signal goes to rbm alone.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while calls(&log).matches("show").count() < 2 {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("one drawing only: {}", calls(&log));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(0, unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT)
+    });
+
+    // It ends by itself, and well: no clear code reaches the pipe.
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if std::time::Instant::now() > deadline => {
+                let _ = child.kill();
+                panic!("the watch went on after Ctrl+C");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    let drawn = reader.join().unwrap();
+    assert!(status.success(), "{status}: {err}");
+    assert_eq!("", err);
+    assert!(drawn.matches("\"summary\"").count() >= 2, "{drawn}");
+    assert!(!drawn.contains('\x1b'), "{drawn:?}");
 }

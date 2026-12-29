@@ -411,6 +411,9 @@ pub enum Commands {
         /// Print the services as one JSON document, for a tool to read
         #[arg(long, conflicts_with = "long", display_order = OWN + 2)]
         json: bool,
+        /// Draw the table again every second until Ctrl+C; with `--json`, one document each time
+        #[arg(long, conflicts_with = "long", display_order = OWN + 3)]
+        watch: bool,
         #[command(flatten)]
         scope: Scope,
     },

@@ -182,6 +182,25 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
 }
 
 #[test]
+fn status_watches_apart_from_long() {
+    let watch = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
+        Commands::Status { watch, .. } => watch,
+        _ => panic!("expected status"),
+    };
+    assert!(watch(&["rbm", "status", "--watch"]));
+    assert!(watch(&["rbm", "status", "--watch", "--json"]));
+    assert!(!watch(&["rbm", "status"]));
+    // `--long` passes on what the manager prints, which rbm cannot draw again.
+    for arguments in [
+        vec!["rbm", "status", "--watch", "--long"],
+        vec!["rbm", "status", "--watch", "-l"],
+    ] {
+        let error = parse_from(arguments.clone()).expect_err("refused");
+        assert_eq!(2, error.exit_code(), "{arguments:?}");
+    }
+}
+
+#[test]
 fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
     // Everything after `--` belongs to colcon, whatever it looks like: rbm's own
     // options are read before it only.

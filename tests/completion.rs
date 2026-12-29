@@ -373,6 +373,19 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         ),
         offered("bash", &fixture.root, &["rbm", "init", ""])
     );
+
+    // What `status` shows first, then what it draws again, and the rest.
+    assert_eq!(
+        concat!(
+            "--long\n--machine\n--json\n--watch\n--config\n--user\n--global\n",
+            "--color\n--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "status", "--"])
+    );
+    assert_eq!(
+        "--watch",
+        offered("bash", &fixture.root, &["rbm", "status", "--wa"])
+    );
 }
 
 #[test]

@@ -5,11 +5,18 @@
 //! every line says how long the service has been up, and a failing one how its
 //! last run ended and where its logs are. The columns are as wide as their
 //! widest cell, and in a narrow terminal the right-hand ones are cut short. With
-//! `--json` the same services come as one document for a tool to read.
+//! `--json` the same services come as one document for a tool to read. With
+//! `--watch` all of it is drawn again every second until Ctrl+C.
 
 use std::collections::HashSet;
+use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use crossterm::Command;
+use crossterm::cursor::MoveTo;
+use crossterm::terminal::{Clear, ClearType};
 use serde::Serialize;
 
 use crate::cli::args::Options;
@@ -24,6 +31,9 @@ use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
 use super::{locate, machine, manager, pass_on, require_journal};
 
+/// How still a watch is between two drawings.
+const EVERY_SECOND: Duration = Duration::from_secs(1);
+
 pub(super) fn run(
     options: &Options,
     shell: &Shell,
@@ -31,9 +41,10 @@ pub(super) fn run(
     long: bool,
     machine: bool,
     json: bool,
+    watch: bool,
 ) -> CliResult<()> {
     if machine {
-        return machine_status(shell, options, long, json);
+        return showing(shell, watch, || machine_status(shell, options, long, json));
     }
     let family = locate(options, shell)?;
     let flavour = family.flavour()?;
@@ -62,13 +73,82 @@ pub(super) fn run(
         }
         return pass_on(manager.status(&names, 100)?);
     }
-    let states = manager.show(&names)?;
-    if json {
-        shell.result_json(&document(Some(&family), &units, &states));
+    showing(shell, watch, || {
+        let states = manager.show(&names)?;
+        if json {
+            shell.result_json(&document(Some(&family), &units, &states));
+        } else {
+            render_status(shell, &groups, &states);
+        }
+        Ok(())
+    })
+}
+
+/// `draw` once, or with `watch` again every second until Ctrl+C.
+fn showing(shell: &Shell, watch: bool, mut draw: impl FnMut() -> CliResult<()>) -> CliResult<()> {
+    if watch {
+        watching(shell, EVERY_SECOND, draw)
     } else {
-        render_status(shell, &groups, &states);
+        draw()
+    }
+}
+
+/// The watch: `draw`, and again `every` until Ctrl+C, the screen cleared
+/// first where the output goes to a terminal. It ends well, with exit code
+/// 0, and what was drawn last stays on the screen.
+fn watching(
+    shell: &Shell,
+    every: Duration,
+    mut draw: impl FnMut() -> CliResult<()>,
+) -> CliResult<()> {
+    ENDED.store(false, Ordering::Relaxed);
+    catch_ctrl_c();
+    let screen = std::io::stdout().is_terminal();
+    loop {
+        if screen {
+            shell.result_raw(&cleared());
+        }
+        // Ctrl+C reaches the manager's process as well, so that asking it may
+        // fail: that is the end of the watch, not an error.
+        match draw() {
+            Ok(()) => {}
+            Err(error) if ended() => break,
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(every);
+        if ended() {
+            break;
+        }
     }
     Ok(())
+}
+
+/// Whether Ctrl+C came since the watch began.
+static ENDED: AtomicBool = AtomicBool::new(false);
+
+fn ended() -> bool {
+    ENDED.load(Ordering::Relaxed)
+}
+
+/// What the signal's handler does, and all it may do: note that it came.
+extern "C" fn noted(_: libc::c_int) {
+    ENDED.store(true, Ordering::Relaxed);
+}
+
+/// Ctrl+C ends the watch instead of rbm: the signal is caught, and noted.
+fn catch_ctrl_c() {
+    // SAFETY: the handler only stores a flag, which is allowed from one.
+    unsafe {
+        libc::signal(libc::SIGINT, noted as *const () as libc::sighandler_t);
+    }
+}
+
+/// What clears the screen and brings the cursor home, as crossterm spells it.
+fn cleared() -> String {
+    let mut spelled = String::new();
+    let _ = Clear(ClearType::All).write_ansi(&mut spelled);
+    let _ = MoveTo(0, 0).write_ansi(&mut spelled);
+    spelled
 }
 
 /// The units to show: those named on the command line, or those of the
@@ -578,8 +658,10 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::PathBuf;
 
+    use crate::cli::error::{CliError, EXIT_FAILURE};
     use crate::cli::ros::deploy;
     use crate::cli::ros::deploy::registry::Managed;
     use crate::cli::ros::deploy::tests::Fixture;
@@ -704,6 +786,43 @@ mod tests {
         assert_eq!("3h04m", up(3 * 3_600 + 4 * 60));
         assert_eq!("2d", up(2 * 86_400 + 9 * 3_600));
         assert_eq!("-", up_for(None));
+    }
+
+    #[test]
+    fn a_watch_draws_again_until_ctrl_c_and_ends_well() {
+        let (shell, _human, result) = captured_shell();
+        let draws = Cell::new(0);
+        let ended_by = watching(&shell, Duration::ZERO, || {
+            draws.set(draws.get() + 1);
+            shell.result(format!("draw {}", draws.get()));
+            // Ctrl+C after the third drawing.
+            if draws.get() == 3 {
+                ENDED.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        });
+        assert!(ended_by.is_ok());
+        assert_eq!("draw 1\ndraw 2\ndraw 3\n", result.text());
+
+        // Ctrl+C while the manager is asked fails that drawing, and ends the
+        // watch all the same.
+        let (shell, _human, _result) = captured_shell();
+        let ended_by = watching(&shell, Duration::ZERO, || {
+            ENDED.store(true, Ordering::Relaxed);
+            Err(CliError::failure("systemctl was killed"))
+        });
+        assert!(ended_by.is_ok());
+
+        // A failure of its own is an error still.
+        let failed = watching(&shell, Duration::ZERO, || {
+            Err(CliError::failure("no manager"))
+        });
+        assert_eq!(EXIT_FAILURE, failed.unwrap_err().exit_code());
+    }
+
+    #[test]
+    fn a_watch_clears_the_screen_and_comes_home() {
+        assert_eq!("\x1b[2J\x1b[1;1H", cleared());
     }
 
     #[test]
