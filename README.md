@@ -135,6 +135,15 @@ sudo dnf install rbm.$(arch)
 
 `rbm.$(arch)` names the package of this machine's architecture, `x86_64` or `aarch64`: Fedora has a package called `rbm` of its own, and this tells the two apart.
 
+With Homebrew, on macOS and on Linux:
+
+```bash
+brew install unnc-aim/rbm/rbm
+rbm set completion install
+```
+
+`rbm set completion install` puts the completion files where the shells of this user look, which the package leaves to `rbm` itself; `brew upgrade` brings the next release.
+
 ### Upgrade
 
 An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest one in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
@@ -1027,6 +1036,7 @@ Tests sit at the end of the file they test while they are short. Past about 200 
 | `scripts/install.sh`            | Installer for Linux and macOS                                |
 | `scripts/release-stage.sh`      | Builds one platform into `dist/`                             |
 | `scripts/release-package.sh`    | Builds the distribution packages from `dist/`                |
+| `scripts/homebrew-formula.sh`   | Brings `Formula/rbm.rb` to a release from its `SHA256SUMS`   |
 | `scripts/verify-install.sh`     | Installs a build as a user and completes in real shells      |
 | `scripts/verify-packages.sh`    | Installs and checks a release inside a container             |
 | `scripts/verify-completion.sh`  | Presses Tab in bash, zsh and fish and checks the result      |
@@ -1065,6 +1075,8 @@ Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The 
 1. Builds `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on x86_64 machines, the second cross-built and started under qemu, and `aarch64-apple-darwin` and `x86_64-apple-darwin` cross-built on Linux, their Mach-O headers checked, each with its `install.sh` tarball; runs the installer on the x86_64 machine
 1. Packages `.deb`, `.rpm`, `.apk` and Arch Linux archives
 1. Publishes the GitHub Release with `SHA256SUMS`
+
+Once the release is published, the **Homebrew** workflow brings `Formula/rbm.rb` to it, and the **Repository** workflow publishes its apt and dnf repositories on GitHub Pages.
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
 
