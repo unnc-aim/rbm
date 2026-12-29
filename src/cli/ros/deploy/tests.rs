@@ -686,7 +686,6 @@ fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_l
         vec![
             "daemon-reload",
             asked(&["a.service", "b.service", "c.service", "d.service"]).as_str(),
-            "enable -- d.service",
             "restart -- a.service c.service",
         ],
         fixture.calls()[before..]
@@ -1021,7 +1020,6 @@ fn a_service_running_a_unit_file_written_again_is_restarted() {
             "daemon-reload",
             asked(&["a.service", "b.service", "c.service", "d.service"]).as_str(),
             "enable --now -- a.service",
-            "enable -- d.service",
             "restart -- a.service",
         ],
         fixture.calls()[4..]
@@ -1196,7 +1194,8 @@ fn an_apply_again_leaves_what_is_running_already() {
 
     // The files in place from an install before, and everything `apply`
     // brings up up: nothing is written, enabled for boot and started, or
-    // restarted.
+    // restarted. The kept-running one is on the boot already, so `enable` is
+    // not asked for it again.
     install(&fixture.session(true, false, false), &units).unwrap();
     up("active");
     fixture.human.clear();
@@ -1208,10 +1207,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         Duration::ZERO,
     )
     .unwrap();
-    assert_eq!(
-        vec![all.as_str(), "enable -- d.service"],
-        fixture.calls()[1..]
-    );
+    assert_eq!(vec![all.as_str()], fixture.calls()[1..]);
     let output = fixture.human.text();
     assert!(
         output.contains(
@@ -1235,17 +1231,43 @@ fn an_apply_again_leaves_what_is_running_already() {
     )
     .unwrap();
     assert_eq!(
-        vec![
-            all.as_str(),
-            "enable --now -- a.service",
-            "enable -- d.service"
-        ],
-        fixture.calls()[3..]
+        vec![all.as_str(), "enable --now -- a.service"],
+        fixture.calls()[2..]
     );
     assert!(
         fixture.human.text().contains(
             "Finished 1 started, 1 running already, 1 installed on demand, 1 kept running"
         ),
+        "{}",
+        fixture.human.text()
+    );
+
+    // The kept-running one taken off the boot by hand: `apply` puts it back,
+    // without starting it.
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("b.service", "inactive", "enabled"),
+        ("c.service", "active", ""),
+        ("d.service", "active", "disabled"),
+    ]);
+    fixture.human.clear();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!(
+        vec![all.as_str(), "enable -- d.service"],
+        fixture.calls()[4..]
+    );
+    assert!(
+        fixture
+            .human
+            .text()
+            .contains("Enabling d.service for boot only"),
         "{}",
         fixture.human.text()
     );
@@ -1403,6 +1425,15 @@ fn root_is_asked_for_until_every_service_is_as_the_files_want_it() {
     assert!(!settled(session.manager.as_ref(), &units, false, false));
     // One that is enabled but down is not either.
     up("inactive", "enabled");
+    assert!(!settled(session.manager.as_ref(), &units, false, false));
+
+    // The kept-running one off the boot by hand, the rest as wanted: `apply`
+    // would enable it, which is root's to do.
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("c.service", "active", ""),
+        ("d.service", "active", "disabled"),
+    ]);
     assert!(!settled(session.manager.as_ref(), &units, false, false));
 
     // A dry run asks nothing, and so knows nothing.
@@ -1722,7 +1753,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
     );
 
     // Again: everything `apply` brings up is up, nothing is bootstrapped, and
-    // the one kept running is enabled for boot only, as under systemd.
+    // the one kept running is on the boot already, as under systemd.
     let before = fixture.calls().len();
     apply(
         &fixture.session(true, false, false),
@@ -1732,10 +1763,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         Duration::ZERO,
     )
     .unwrap();
-    assert_eq!(
-        vec!["disable system/b", "enable system/d"],
-        fixture.changes_from(before)
-    );
+    assert_eq!(vec!["disable system/b"], fixture.changes_from(before));
     let output = fixture.human.text();
     assert!(
         output.contains(
@@ -1759,8 +1787,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         vec![
             "disable system/b",
             "enable system/a",
-            bootstrap("a").as_str(),
-            "enable system/d"
+            bootstrap("a").as_str()
         ],
         fixture.changes_from(before)
     );
@@ -1790,13 +1817,13 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
             "disable system/b",
             "enable system/a",
             "bootout system/a",
-            bootstrap("a").as_str(),
-            "enable system/d"
+            bootstrap("a").as_str()
         ],
         fixture.changes_from(before)
     );
-    // Kept from the boot by hand while it ran: enabled, and left running.
-    fixture.launchd_keeps(&["a", "b", "c"]);
+    // Kept from the boot by hand while they ran, `d` too: enabled, and left
+    // running.
+    fixture.launchd_keeps(&["a", "b", "c", "d"]);
     let before = fixture.calls().len();
     apply(
         &fixture.session(true, false, false),

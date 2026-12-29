@@ -184,8 +184,9 @@ pub fn anything_to_write(units: &[Unit]) -> bool {
 
 /// Whether `apply` would find every service as the files want it, so that
 /// nothing is left for root: nothing to write, and each service that would be
-/// started or enabled active, and enabled, already. Asked before root is, as
-/// [`anything_to_write`] is.
+/// started or enabled active, and enabled, already. A service kept running is
+/// put on the boot by `apply` alone, so the file's wanting that is work until
+/// the manager made it so. Asked before root is, as [`anything_to_write`] is.
 pub fn settled(manager: &dyn Manager, units: &[Unit], include_manual: bool, chosen: bool) -> bool {
     if anything_to_write(units) {
         return false;
@@ -197,15 +198,20 @@ pub fn settled(manager: &dyn Manager, units: &[Unit], include_manual: bool, chos
     let Some(known) = manager.known(&names) else {
         return false;
     };
+    let state_of = |unit: &Unit| known.iter().find(|state| state.id == unit.unit);
     units.iter().all(|unit| {
+        if unit.stop == Policy::Manual && !include_manual && unit.enable {
+            let enabled = state_of(unit).is_some_and(|state| state.unit_file_state == "enabled");
+            if !enabled {
+                return false;
+            }
+        }
         // A service that starts only on demand is left as it is.
         if !(include_manual || chosen || unit.start == Policy::Auto) {
             return true;
         }
-        known.iter().any(|state| {
-            state.id == unit.unit
-                && state.active_state == "active"
-                && (!unit.enable || state.unit_file_state == "enabled")
+        state_of(unit).is_some_and(|state| {
+            state.active_state == "active" && (!unit.enable || state.unit_file_state == "enabled")
         })
     })
 }
@@ -724,6 +730,9 @@ fn settle(manager: &dyn Manager, installed: &mut Installed) {
         }
         true
     });
+    // One kept running that is on the boot already is not enabled again: the
+    // manager made it so, and only root may say so once more.
+    installed.enable_only.retain(|unit| !enabled(unit));
     // One that starts only on demand is left to whoever started it, unless
     // its unit file changed: then it is restarted, and left running.
     for unit in &installed.deferred_start {
