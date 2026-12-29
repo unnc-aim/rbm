@@ -120,9 +120,9 @@ rbm upgrade --release    # the latest release again, whatever runs
 
 | System                                      | `x86_64`  | `aarch64`  | How it is checked                                                                                   |
 | ------------------------------------------- | --------- | ---------- | --------------------------------------------------------------------------------------------------- |
-| Ubuntu 22.04, Ubuntu 24.04, Debian 12       | Yes       | Yes        | Package and installer run in a container per release                                                |
-| Fedora 41, Rocky Linux 9, openSUSE Leap 15  | Yes       | Yes        | Package and installer run in a container per release                                                |
-| Arch Linux, Alpine 3.21                     | Yes       | Yes        | Package and installer run in a container per release                                                |
+| Ubuntu 22.04, Ubuntu 24.04, Debian 12       | Yes       | Yes        | Package and installer checked in a container by hand, `scripts/verify-in-docker.sh`                 |
+| Fedora 41, Rocky Linux 9, openSUSE Leap 15  | Yes       | Yes        | Package and installer checked in a container by hand, `scripts/verify-in-docker.sh`                 |
+| Arch Linux, Alpine 3.21                     | Yes       | Yes        | Package and installer checked in a container by hand, `scripts/verify-in-docker.sh`                 |
 | macOS 11 and later                          | Yes       | Yes        | Cross-built on Linux, Mach-O header checked per release; services with a stand-in for `launchctl`   |
 
 The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos).
@@ -935,16 +935,15 @@ The same snippet is kept as a compiled doctest in `src/cli/completions/mod.rs`.
 
 Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The workflow bumps `Cargo.toml` and `Cargo.lock`, commits the bump to the branch it ran on, tags `v0.1.0`, and publishes:
 
-1. Builds `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on x86_64 machines, the second cross-built and started under qemu, and `aarch64-apple-darwin` and `x86_64-apple-darwin` on Macs, each with its `install.sh` tarball, and runs the installer on every build machine but the cross-built one
+1. Builds `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` on x86_64 machines, the second cross-built and started under qemu, and `aarch64-apple-darwin` and `x86_64-apple-darwin` cross-built on Linux, their Mach-O headers checked, each with its `install.sh` tarball; runs the installer on the x86_64 machine
 1. Packages `.deb`, `.rpm`, `.apk` and Arch Linux archives
-1. Installs them in Ubuntu, Debian, Fedora, Rocky Linux, Arch Linux, openSUSE and Alpine containers and checks that completion works in bash, zsh and fish
 1. Publishes the GitHub Release with `SHA256SUMS`
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
 
 Every push to `develop` that changes more than documentation runs the **Beta** workflow, which builds and packages that commit for Linux as above and publishes the result as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade --beta` brings the latest.
 
-The container checks can also be run locally:
+The packages and the installer are checked in a container by hand:
 
 ```bash
 scripts/release-stage.sh x86_64-unknown-linux-musl linux-x64

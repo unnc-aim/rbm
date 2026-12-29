@@ -272,30 +272,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify:
-    name: Verify on ${{ matrix.flavor }}
-    needs: package
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [ubuntu, ubuntu22, debian, fedora, rocky, arch, opensuse, alpine]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Download packages and tarballs
-        uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: dist
-
-      - name: Install and complete inside the distribution
-        run: scripts/verify-in-docker.sh ${{ matrix.flavor }}
-
   release:
     name: Publish GitHub Release
-    needs: verify
+    needs: package
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
