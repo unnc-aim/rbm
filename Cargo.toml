@@ -9,6 +9,9 @@ readme = "README.md"
 authors = ["Robert He <hnrobert@qq.com>"]
 keywords = ["ros", "ros2", "systemd", "cli"]
 categories = ["command-line-utilities"]
+# What the crate carries: the package would otherwise hold every file of the
+# repository, the workflows and the screenshots included.
+include = ["src/", "tests/", "build.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "scripts/install.sh", "scripts/uninstall.sh"]
 
 [dependencies]
 anstyle = "1.0"
