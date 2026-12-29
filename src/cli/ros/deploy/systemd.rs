@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::manager::{Manager, Runner, UnitState};
-use crate::cli::error::CliResult;
+use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
 use crate::cli::shell::Shell;
 
@@ -17,20 +17,30 @@ const STATE_PROPERTIES: &str = "Id,LoadState,ActiveState,SubState,UnitFileState,
 
 impl<'a> Systemd<'a> {
     /// Talk to the real `systemctl` and `journalctl`, or to the stand-ins
-    /// that `RBM_SYSTEMCTL` and `RBM_JOURNALCTL` name.
+    /// that `RBM_SYSTEMCTL` and `RBM_JOURNALCTL` name. Where systemd is not
+    /// running, every command stops before anything is asked of it.
     pub fn new(shell: &'a Shell, verbose: bool, dry_run: bool) -> Self {
         Self::detached(shell, verbose, dry_run)
+            .stopped_by(|| (!running()).then(absent))
             .systemctl(Runner::program("RBM_SYSTEMCTL", "systemctl"))
             .journalctl(Runner::program("RBM_JOURNALCTL", "journalctl"))
     }
 
-    /// The same runner without any command set, for tests that bring their own.
+    /// The same runner without any command set, and stopped by nothing, for
+    /// tests that bring their own.
     pub fn detached(shell: &'a Shell, verbose: bool, dry_run: bool) -> Self {
         Self {
             runner: Runner::new(shell, verbose, dry_run, NEEDS),
             systemctl: PathBuf::new(),
             journalctl: PathBuf::new(),
         }
+    }
+
+    /// Stop every command with the error `absent` gives, before anything is
+    /// asked of systemd.
+    fn stopped_by(mut self, absent: fn() -> Option<CliError>) -> Self {
+        self.runner = self.runner.stopped_by(absent);
+        self
     }
 
     pub fn systemctl(mut self, program: PathBuf) -> Self {
@@ -199,6 +209,33 @@ fn show_arguments(units: &[String]) -> Vec<String> {
 /// Why this machine may have no `systemctl`.
 const NEEDS: &str = "rbm needs systemd to run services, which Linux has";
 
+/// What to do where systemd is not running: the machine has it, as a
+/// container and WSL do, only not as the first process.
+const ABSENT: [&str; 2] = [
+    "under WSL, turn it on with `rbm set wsl`, then restart WSL with `wsl --shutdown` in PowerShell",
+    "in a container, start it with systemd as PID 1",
+];
+
+/// The error of a Linux where systemd is not the first process, as in a
+/// container or in WSL before systemd is turned on: the fact, and what to do
+/// about it, the same for every command.
+pub fn absent() -> CliError {
+    CliError::with_help(
+        "systemd is not running on this machine, and rbm manages its services through it",
+        ABSENT.join("\nhelp: "),
+    )
+}
+
+/// Whether systemd is running on this machine: the first process is it. A
+/// stand-in for one of its programs means a test, which runs as whoever starts
+/// it, wherever that is.
+pub fn running() -> bool {
+    [Flavour::Systemd.stand_in(), "RBM_JOURNALCTL"]
+        .iter()
+        .any(|variable| std::env::var_os(variable).is_some_and(|value| !value.is_empty()))
+        || std::fs::read_to_string("/proc/1/comm").is_ok_and(|comm| comm.trim() == "systemd")
+}
+
 /// Where journald keeps the journal of the machine: under either, a directory
 /// per machine id with the files in it.
 const JOURNAL_ROOTS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
@@ -305,6 +342,23 @@ mod tests {
             states
         );
         assert!(parse_states("").is_empty());
+    }
+
+    #[test]
+    fn where_systemd_is_absent_one_error_says_what_to_do() {
+        use crate::cli::test_support::text_shell;
+
+        let (shell, human) = text_shell();
+        absent().render(&shell);
+        assert_eq!(
+            concat!(
+                "error: systemd is not running on this machine, and rbm manages its services through it\n",
+                "\n",
+                "help: under WSL, turn it on with `rbm set wsl`, then restart WSL with `wsl --shutdown` in PowerShell\n",
+                "help: in a container, start it with systemd as PID 1\n",
+            ),
+            human.text()
+        );
     }
 
     #[test]

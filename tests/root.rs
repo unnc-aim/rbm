@@ -12,7 +12,8 @@
 //! none in place, and `start` with its kind when every service is as asked
 //! already. A file only root may write is asked for the same way, before the
 //! first question. As root none of this is asked for, so the tests of the
-//! password wait under root, where the command would only run.
+//! password wait under root, where the command would only run, and where
+//! systemd is not running, as the command is refused for that first.
 
 mod support;
 
@@ -276,8 +277,10 @@ fn orphans_on_this_machine() -> usize {
 
 #[test]
 fn from_a_terminal_the_command_runs_again_through_sudo() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -300,8 +303,10 @@ fn from_a_terminal_the_command_runs_again_through_sudo() {
 
 #[test]
 fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -320,8 +325,10 @@ fn under_a_terminal_that_controls_nothing_sudo_asks_on_standard_input() {
 
 #[test]
 fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -344,8 +351,10 @@ fn where_a_program_is_named_to_ask_with_sudo_asks_by_it() {
 
 #[test]
 fn without_a_terminal_it_is_refused() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -362,8 +371,10 @@ fn without_a_terminal_it_is_refused() {
 
 #[test]
 fn where_sudo_was_used_already_it_is_refused() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -394,8 +405,72 @@ fn where_there_is_no_systemd_no_password_is_asked() {
         None,
         &[],
     );
-    assert!(shown.contains(&format!("error: {NEEDS_ROOT}")), "{shown}");
-    assert!(!machine.sudo_was_asked());
+    // With systemd as the first process, what is missing is `systemctl` from
+    // the `PATH`; without it, what is missing is systemd, said with what to do.
+    let expected = if systemd_runs() {
+        format!("error: {NEEDS_ROOT}")
+    } else {
+        NO_SYSTEMD.to_string()
+    };
+    assert!(shown.contains(&expected), "{shown}");
+    assert!(!machine.sudo_was_asked(), "{shown}");
+}
+
+/// What is said where systemd is not running, as in a container: one error,
+/// and the two lines of help, whatever the command.
+const NO_SYSTEMD: &str =
+    "error: systemd is not running on this machine, and rbm manages its services through it";
+const NO_SYSTEMD_HELP: &str = "help: under WSL, turn it on with `rbm set wsl`, then restart WSL with `wsl --shutdown` in PowerShell\nhelp: in a container, start it with systemd as PID 1";
+
+/// Whether systemd is the first process of the machine the tests run on.
+fn systemd_runs() -> bool {
+    std::fs::read_to_string("/proc/1/comm").is_ok_and(|comm| comm.trim() == "systemd")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn where_systemd_is_not_running_nothing_is_written_and_the_help_says_what_to_do() {
+    // Where systemd runs, the other tests of this file cover the commands.
+    if systemd_runs() {
+        eprintln!("skipped: systemd runs here");
+        return;
+    }
+    // Said as root too, and nothing is asked of anyone.
+    let machine = Machine::new();
+    let plan = ["--config", machine.config(), "install"];
+    let output = machine.without_a_terminal(&machine.workspace, &[], &plan);
+    assert_eq!(Some(101), output.status.code(), "{}", text(&output));
+    let said = text(&output);
+    assert!(said.contains(NO_SYSTEMD), "{said}");
+    assert!(said.contains(NO_SYSTEMD_HELP), "{said}");
+    // No advice to become root, which would get no further.
+    assert!(!said.contains("rerun it with sudo"), "{said}");
+    assert!(!machine.sudo_was_asked(), "{said}");
+    assert!(!machine.unit().exists(), "{said}");
+
+    // The same for every command that changes services, and for the ones that
+    // only read; a dry run still has its plan to show.
+    for verb in [
+        "apply", "start", "stop", "restart", "enable", "disable", "status", "logs",
+    ] {
+        let output = machine.without_a_terminal(
+            &machine.workspace,
+            &[],
+            &["--config", machine.config(), verb],
+        );
+        let said = text(&output);
+        assert_eq!(Some(101), output.status.code(), "{verb}: {said}");
+        assert!(said.contains(NO_SYSTEMD), "{verb}: {said}");
+        assert!(!said.contains("rerun it with sudo"), "{verb}: {said}");
+    }
+    let output = machine.without_a_terminal(
+        &machine.workspace,
+        &[],
+        &["--config", machine.config(), "apply", "--dry-run"],
+    );
+    assert_eq!(Some(0), output.status.code(), "{}", text(&output));
+    assert!(text(&output).contains("Planned write talker.service"));
+    assert!(!machine.unit().exists());
 }
 
 #[test]
@@ -454,8 +529,10 @@ fn a_dry_run_needs_no_root() {
 
 #[test]
 fn prune_asks_for_root_only_once_something_is_found_to_prune() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     if orphans_on_this_machine() > 0 {
@@ -495,8 +572,10 @@ fn prune_asks_for_root_only_once_something_is_found_to_prune() {
 
 #[test]
 fn install_and_uninstall_ask_for_root_only_with_something_to_do() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -531,8 +610,10 @@ fn install_and_uninstall_ask_for_root_only_with_something_to_do() {
 
 #[test]
 fn start_asks_for_root_only_once_a_service_is_not_running_already() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();
@@ -681,8 +762,10 @@ fn logs_reads_the_journal_as_whoever_runs_it() {
 
 #[test]
 fn add_with_apply_asks_for_root_before_the_wizard() {
-    // Root is asked for no password, and needs no `sudo`.
-    if is_root() {
+    // Root is asked for no password, and needs no `sudo`. Where systemd does
+    // not run, the command is refused for that before root comes into it.
+    if is_root() || !systemd_runs() {
+        eprintln!("skipped: root, or no systemd running");
         return;
     }
     let machine = Machine::new();

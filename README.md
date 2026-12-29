@@ -132,7 +132,7 @@ rbm upgrade --release    # the latest release again, whatever runs
 | macOS 11 and later                          | Yes       | Yes        | Cross-built on Linux, Mach-O header checked per release; services with a stand-in for `launchctl`   |
 | WSL 2                                       | Yes       | Yes        | The same binary as Linux: systemd turned on by `rbm set wsl`; not run on a real WSL                 |
 
-The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos), and [Under WSL?](#under-wsl).
+The Linux binaries are static, so no particular glibc version is required. The services need systemd as the first process: under WSL turn it on with `rbm set wsl`, and in a container start the container with systemd as PID 1; where it does not run, `rbm` says so and writes nothing. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos), and [Under WSL?](#under-wsl).
 
 | ROS                   | Status                                                                                                                                                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -117,6 +117,9 @@ pub(super) struct Runner<'a> {
     dry_run: bool,
     /// What rbm needs when the program is not on this machine.
     needs: &'static str,
+    /// The error that stops every command where the manager itself does not
+    /// run, as systemd does not in a container: `None` where nothing does.
+    absent: Option<fn() -> Option<CliError>>,
 }
 
 impl<'a> Runner<'a> {
@@ -126,7 +129,23 @@ impl<'a> Runner<'a> {
             verbose,
             dry_run,
             needs,
+            absent: None,
         }
+    }
+
+    /// Stop every command with the error `absent` gives while the manager does
+    /// not run here, before anything is asked of it.
+    pub fn stopped_by(mut self, absent: fn() -> Option<CliError>) -> Self {
+        self.absent = Some(absent);
+        self
+    }
+
+    /// The error of a manager that does not run here, when there is one. A dry
+    /// run runs nothing, so it is stopped by nothing.
+    fn stopped(&self) -> Option<CliError> {
+        (!self.dry_run)
+            .then(|| self.absent.and_then(|absent| absent()))
+            .flatten()
     }
 
     pub fn is_dry_run(&self) -> bool {
@@ -148,6 +167,9 @@ impl<'a> Runner<'a> {
 
     /// Run a command and fail the operation when it fails.
     pub fn run(&self, program: &Path, arguments: &[&str]) -> CliResult<Output> {
+        if let Some(error) = self.stopped() {
+            return Err(error);
+        }
         self.announce(program, arguments);
         if self.dry_run {
             return Ok(empty_output());
@@ -165,6 +187,10 @@ impl<'a> Runner<'a> {
     /// Run a command whose failure is only worth a line, such as stopping a
     /// unit that was never started.
     pub fn leniently(&self, program: &Path, arguments: &[&str]) -> Output {
+        if let Some(error) = self.stopped() {
+            self.shell.warning(error.message());
+            return empty_output();
+        }
         self.announce(program, arguments);
         if self.dry_run {
             return empty_output();
@@ -193,6 +219,9 @@ impl<'a> Runner<'a> {
     /// Run a command on the user's terminal, for logs and full status; its
     /// exit code is passed on.
     pub fn attached(&self, program: &Path, arguments: &[&str]) -> CliResult<i32> {
+        if let Some(error) = self.stopped() {
+            return Err(error);
+        }
         self.announce(program, arguments);
         if self.dry_run {
             return Ok(0);
@@ -208,6 +237,9 @@ impl<'a> Runner<'a> {
     /// caller to read. Nothing is executed on a dry run, and the operation
     /// fails only where the program cannot be run at all.
     pub fn asked(&self, program: &Path, arguments: &[&str]) -> CliResult<Output> {
+        if let Some(error) = self.stopped() {
+            return Err(error);
+        }
         self.announce(program, arguments);
         if self.dry_run {
             return Ok(empty_output());

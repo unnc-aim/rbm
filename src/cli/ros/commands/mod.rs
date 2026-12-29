@@ -277,6 +277,11 @@ fn require_root(options: &Options, shell: &Shell, action: &str, flavour: Flavour
     if options.dry_run {
         return Ok(());
     }
+    // Where systemd is not running, root would get no further, and nothing is
+    // written: said before any password, with what to do about it.
+    if flavour == Flavour::Systemd && !systemd::running() {
+        return Err(systemd::absent());
+    }
     // A stand-in for the manager means a test, which runs as whoever starts it.
     if is_root() || std::env::var_os(flavour.stand_in()).is_some_and(|value| !value.is_empty()) {
         shell.verbose_status("Running", format!("as root for `{action}`"));
@@ -302,6 +307,11 @@ fn require_journal(shell: &Shell, action: &str) -> CliResult<()> {
     // A stand-in for journalctl means a test, which runs as whoever starts it.
     if is_root() || std::env::var_os("RBM_JOURNALCTL").is_some_and(|value| !value.is_empty()) {
         return Ok(());
+    }
+    // Where systemd is not running, root would read nothing either: the
+    // command says so, without a password.
+    if !systemd::running() {
+        return Err(systemd::absent());
     }
     // Where there is no journalctl, that is said when it is run.
     if systemd::system_journal_readable() != Some(false) || root::find("journalctl").is_none() {
