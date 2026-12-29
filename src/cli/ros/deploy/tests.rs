@@ -562,6 +562,132 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
     }
 }
 
+/// The unit file as rbm 0.1.2 wrote it: the advice as bare lines under the
+/// body, which systemd passed over with `Missing '='` in the journal at
+/// every load, and the checksum of all before it.
+fn as_written_by_0_1_2(rendered: &str) -> String {
+    let (written, _) = rendered.rsplit_once("# rbm checksum: ").unwrap();
+    let bare = marker::FOOTER
+        .iter()
+        .fold(written.to_string(), |text, line| {
+            let commented = format!("# {line}");
+            text.replacen(commented.as_str(), line, 1)
+        });
+    format!("{bare}# rbm checksum: {}\n", marker::checksum(&bare))
+}
+
+#[test]
+fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_left_running() {
+    let fixture = Fixture::new(SERVICES);
+    let units = fixture.units();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+    )
+    .unwrap();
+
+    // Every file as rbm 0.1.2 left it: its checksum intact and rbm's own,
+    // only the advice bare.
+    let back_to_0_1_2 = |units: &[Unit]| {
+        for unit in units {
+            fs::write(
+                fixture.unit_file(&unit.unit),
+                as_written_by_0_1_2(&unit::render(unit)),
+            )
+            .unwrap();
+        }
+    };
+    back_to_0_1_2(&units);
+    for unit in &units {
+        let text = fs::read_to_string(fixture.unit_file(&unit.unit)).unwrap();
+        assert!(
+            text.contains(&format!("\n{}\n", marker::FOOTER[0])),
+            "{text}"
+        );
+        let on_disk = unit::inspect(&text);
+        assert_eq!(Some(fixture.config_path.clone()), on_disk.origin);
+        assert!(on_disk.intact, "{text}");
+    }
+    assert!(anything_to_write(&units));
+
+    // An install writes every file again as it is written now. A file rbm
+    // wrote itself is brought up to date without a word: what `--force`
+    // answers is said in the output, and nothing is, for any of them.
+    let before = fixture.calls().len();
+    fixture.human.clear();
+    let installed = install(&fixture.session(true, false, false), &units).unwrap();
+    assert_eq!(
+        vec!["a.service", "b.service", "c.service", "d.service"],
+        installed.written
+    );
+    // The one kept running counts as unchanged as well: it is left as it is,
+    // its file brought up to date under it, and nothing is left to restart.
+    assert_eq!(vec!["d.service"], installed.unchanged);
+    assert!(installed.restart.is_empty());
+    let output = fixture.human.text();
+    for unit in &units {
+        assert!(
+            output.contains(&format!(
+                "Writing {}",
+                fixture.unit_file(&unit.unit).display()
+            )),
+            "{output}"
+        );
+        assert_eq!(
+            unit::render(unit),
+            fs::read_to_string(fixture.unit_file(&unit.unit)).unwrap()
+        );
+    }
+    assert!(
+        output.contains("Unchanged d.service (stop = \"manual\"), left running"),
+        "{output}"
+    );
+    assert!(!output.contains(" was "), "{output}");
+    assert!(!output.contains("configuration changed"), "{output}");
+    assert_eq!(vec!["daemon-reload"], fixture.calls()[before..]);
+
+    // The same of an apply, the files of v0.1.2 back in place and every
+    // service running: `a` and `c` run a file written again, so they are
+    // restarted; `d` is kept running, as systemd reads the same unit.
+    back_to_0_1_2(&units);
+    fixture.systemd_says(&[
+        ("a.service", "active", "enabled"),
+        ("c.service", "active", ""),
+        ("d.service", "active", "enabled"),
+    ]);
+    let before = fixture.calls().len();
+    fixture.human.clear();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &units,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        vec![
+            "daemon-reload",
+            asked(&["a.service", "b.service", "c.service", "d.service"]).as_str(),
+            "enable -- d.service",
+            "restart -- a.service c.service",
+        ],
+        fixture.calls()[before..]
+    );
+    assert_eq!(
+        unit::render(&units[3]),
+        fs::read_to_string(fixture.unit_file("d.service")).unwrap()
+    );
+    let output = fixture.human.text();
+    assert!(
+        output.contains("Unchanged d.service (stop = \"manual\"), left running"),
+        "{output}"
+    );
+    assert!(!output.contains(" was "), "{output}");
+    assert!(!output.contains("configuration changed"), "{output}");
+}
+
 #[test]
 fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
     let fixture = Fixture::new(SERVICES);

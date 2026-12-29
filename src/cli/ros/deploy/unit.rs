@@ -18,11 +18,13 @@
 //! says which units are rbm's and which file declares each, and the checksum
 //! says whether a file is still as it was written. A file rbm wrote before the
 //! end was written, which starts with the line that says where the unit came
-//! from, is still known by that line.
+//! from, is still known by that line, and so is one with the advice bare, as
+//! rbm wrote it up to v0.1.2: both read as rbm's own, and are written again
+//! without a word at the next install.
 
 use std::path::{Path, PathBuf};
 
-use super::marker::{FOOTER, OnDisk, checksum, intact};
+use super::marker::{FOOTER, OnDisk, UNIT_FOOTER, checksum, intact};
 use crate::cli::ros::config::{Dialect, Unit, dialect_of};
 
 const MANAGED: &str = "# Managed by rbm from ";
@@ -91,7 +93,7 @@ pub fn render(unit: &Unit) -> String {
         "{}\n{MANAGED}{}\n{}\n",
         body(unit),
         unit.origin.display(),
-        FOOTER.join("\n")
+        UNIT_FOOTER.join("\n")
     );
     format!("{written}{CHECKSUM}{}\n", checksum(&written))
 }
@@ -126,8 +128,9 @@ fn read(text: &str) -> (Option<PathBuf>, &str) {
 /// file as `unit` says, and systemd would read the same unit from it: it
 /// differs from what [`render`] writes in the lines of rbm alone, such as a
 /// file written before the footer or before the line that says where the unit
-/// came from moved to the end. It can be written over a running service, as
-/// nothing the service runs on changes.
+/// came from moved to the end, or one with the advice bare, as rbm wrote it
+/// up to v0.1.2. It can be written over a running service, as nothing the
+/// service runs on changes.
 pub fn reads_the_same(path: &Path, unit: &Unit) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
@@ -139,12 +142,15 @@ pub fn reads_the_same(path: &Path, unit: &Unit) -> bool {
     let Some((written, _)) = read(&text).1.rsplit_once(CHECKSUM) else {
         return false;
     };
-    let footer = format!(
-        "\n{MANAGED}{}\n{}\n",
-        unit.origin.display(),
-        FOOTER.join("\n")
-    );
-    written.strip_suffix(&footer).unwrap_or(written) == body(unit)
+    // The end as it is written, the advice a comment a line, and as v0.1.2
+    // wrote it, bare. Under either, or under none, what is left is the body.
+    let ends = [UNIT_FOOTER.join("\n"), FOOTER.join("\n")]
+        .map(|advice| format!("\n{MANAGED}{}\n{advice}\n", unit.origin.display()));
+    let rest = ends
+        .iter()
+        .find_map(|end| written.strip_suffix(end.as_str()))
+        .unwrap_or(written);
+    rest == body(unit)
 }
 
 /// A `KEY=value` for `Environment=`, quoted unless it is a plain word.
@@ -341,7 +347,9 @@ mod tests {
         // The body from the first line, nothing of rbm's over it.
         assert_eq!(Some("[Unit]"), lines.first().copied());
         assert_eq!(Some("Description=Talker"), lines.get(1).copied());
-        // Under the body: a blank line, then where it came from.
+        // Under the body: a blank line, then where it came from, and the
+        // advice as a comment a line: systemd takes a bare line for a setting
+        // and logs `Missing '='` at every load.
         let end = lines.len() - 4;
         assert_eq!(
             Some("WantedBy=multi-user.target"),
@@ -349,8 +357,12 @@ mod tests {
         );
         assert_eq!(Some(""), lines.get(end - 1).copied());
         assert_eq!(Some(managed.as_str()), lines.get(end).copied());
-        assert_eq!(Some(FOOTER[0]), lines.get(end + 1).copied());
-        assert_eq!(Some(FOOTER[1]), lines.get(end + 2).copied());
+        assert_eq!(Some(UNIT_FOOTER[0]), lines.get(end + 1).copied());
+        assert_eq!(Some(UNIT_FOOTER[1]), lines.get(end + 2).copied());
+        assert!(
+            lines[end..].iter().all(|line| line.starts_with('#')),
+            "{rendered}"
+        );
         // The checksum is of everything before it, the footer with it.
         let (written, _) = rendered.rsplit_once(CHECKSUM).unwrap();
         assert_eq!(
@@ -380,15 +392,25 @@ mod tests {
         let path = root.path().join("a.service");
         let origin = base.origin.display();
         let body = body(&base);
+        let line_first =
+            |rest: String| format!("{MANAGED}{origin}\n{rest}{CHECKSUM}{}\n", checksum(&rest));
 
         // The line that says where the unit came from came first, without the
-        // footer, then with it.
-        let with_footer = format!("{body}\n{MANAGED}{origin}\n{}\n", FOOTER.join("\n"));
+        // advice, then with it; then both moved to the end. Last, v0.1.2,
+        // which wrote the advice bare under the body.
+        let ends = [UNIT_FOOTER.join("\n"), FOOTER.join("\n")].map(|advice| {
+            let with_advice = format!("{body}\n{MANAGED}{origin}\n{advice}\n");
+            format!("{with_advice}{CHECKSUM}{}\n", checksum(&with_advice))
+        });
         let before = [
-            format!("{body}{CHECKSUM}{}\n", checksum(&body)),
-            format!("{with_footer}{CHECKSUM}{}\n", checksum(&with_footer)),
-        ]
-        .map(|written| format!("{MANAGED}{origin}\n{written}"));
+            line_first(body.clone()),
+            line_first(format!(
+                "{body}\n{MANAGED}{origin}\n{}\n",
+                UNIT_FOOTER.join("\n")
+            )),
+            ends[0].clone(),
+            ends[1].clone(),
+        ];
         for written in before.iter().chain(std::iter::once(&render(&base))) {
             std::fs::write(&path, written).unwrap();
             let on_disk = inspect(written);
@@ -396,6 +418,11 @@ mod tests {
             assert!(on_disk.intact, "{written}");
             assert!(reads_the_same(&path, &base), "{written}");
         }
+        // What the file of v0.1.2 and the one of now differ in is the lines
+        // of rbm alone: systemd reads the same unit from both.
+        let bare = ends[1].clone();
+        assert!(bare.contains(&FOOTER.join("\n")));
+        assert!(!render(&base).contains(&format!("\n{}", FOOTER[0])));
         let before = before[1].clone();
 
         // Edited by hand, and a line under the checksum.
@@ -406,6 +433,11 @@ mod tests {
         .unwrap();
         assert!(!reads_the_same(&path, &base));
         assert!(!inspect(&format!("{before}[Service]\nNice=1\n")).intact);
+        // The advice commented by hand in a file of v0.1.2 is a hand edit:
+        // the checksum says so, and it is asked about, not passed over.
+        std::fs::write(&path, bare.replace(FOOTER[0], UNIT_FOOTER[0])).unwrap();
+        assert!(!reads_the_same(&path, &base));
+        assert!(!inspect(&std::fs::read_to_string(&path).unwrap()).intact);
         std::fs::write(&path, render(&base)).unwrap();
         assert!(reads_the_same(&path, &base));
         // Written from another file.
