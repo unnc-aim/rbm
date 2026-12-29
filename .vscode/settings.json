@@ -29,6 +29,7 @@
     "clearsign",
     "clearsigned",
     "clippy",
+    "cmdline",
     "codegen",
     "codesign",
     "colcon",

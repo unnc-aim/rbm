@@ -299,3 +299,80 @@ fn a_source_that_fails_is_said_after_the_screen_is_gone() {
         .expect("the error is said");
     assert!(left < said, "{text:?}");
 }
+
+/// A workspace under launchd with the services `talker` and `listener`, and
+/// a log of two lines for one and of one for the other. Returns its
+/// directory and the directory of the logs.
+fn launchd_workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("ws");
+    let plists = temp.path().join("plists");
+    let logs = temp.path().join("logs");
+    for directory in [&workspace, &plists, &logs] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::fs::write(
+        workspace.join("rbm.toml"),
+        format!(
+            "[launchd]\nplist_dir = \"{}\"\nlog_dir = \"{}\"\n\n[[services]]\nname = \"talker\"\ncommand = \"ros2 run demo talker\"\n\n[[services]]\nname = \"listener\"\ncommand = \"ros2 run demo listener\"\n",
+            plists.display(),
+            logs.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(logs.join("talker.log"), "first\nsecond\nthird\n").unwrap();
+    std::fs::write(logs.join("listener.log"), "chattering\n").unwrap();
+    (temp, workspace, logs)
+}
+
+/// Whether a process on this machine runs `tail` on `file`: read from the
+/// command lines under `/proc`, where there are any.
+fn tailed(file: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let file = file.display().to_string();
+    entries.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("cmdline"))
+            .map(|command| command.contains(&file))
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn under_launchd_the_viewer_shows_the_files_and_leaves_no_tail_behind() {
+    if support::which("script").is_none() || support::which("tail").is_none() {
+        eprintln!("skipped: script or tail is not installed");
+        return;
+    }
+    let (_temp, workspace, logs) = launchd_workspace();
+    let shown = support::pressing(
+        &workspace,
+        &[],
+        &["logs"],
+        &[Pressed {
+            // The last lines of both files are on the terminal, each with
+            // its service in its color; q ends the viewer.
+            wait_for: Some("chattering"),
+            keys: b"q",
+        }],
+        Some("12 80"),
+    );
+    let text = String::from_utf8_lossy(&shown.bytes).into_owned();
+    assert_eq!(Some(0), shown.code, "{text:?}");
+    for painted in [
+        format!("\x1b[1m\x1b[36m{}\x1b[0m third", "talker"),
+        format!("\x1b[1m\x1b[33m{}\x1b[0m chattering", "listener"),
+    ] {
+        assert!(text.contains(&painted), "{painted:?} not in {text:?}");
+    }
+    assert!(
+        text.contains("\x1b[12;1H"),
+        "the keys on the last row: {text:?}"
+    );
+    // The terminal is as it was, and the tails that followed the files are
+    // gone with the viewer.
+    assert!(text.ends_with("\x1b[?1049l\x1b[?25h"), "{text:?}");
+    assert!(!tailed(&logs.join("talker.log")), "a tail is left behind");
+    assert!(!tailed(&logs.join("listener.log")), "a tail is left behind");
+}
