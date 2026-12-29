@@ -1,0 +1,28 @@
+# Maintainer: Robert He <hnrobert@qq.com>
+#
+# rbm as a binary package: the Arch package of the release, installed as it
+# is. Built for x86_64; the release has an aarch64 package as well, which the
+# AUR does not build.
+
+pkgname=rbm
+pkgver=0.1.2
+pkgrel=1
+pkgdesc="Boot Manager for ROS projects. A single binary that ships its own dynamic shell completion for bash, zsh and fish, replacing per-workspace Makefile wrappers."
+arch=('x86_64')
+url="https://github.com/unnc-aim/rbm"
+license=('Apache-2.0')
+depends=()
+# The binary comes stripped from the release: no debug package is split off.
+options=(!debug)
+source=("https://github.com/unnc-aim/rbm/releases/download/v$pkgver/rbm-v$pkgver-linux-x64.pkg.tar.zst")
+sha256sums=('f084adb85d9376f12e040e1642e4041ed3ff8a63aff4597dd62ed34ebedcb4a3')
+
+# A package of the release is an Arch package already: its files are unpacked
+# into $pkgdir, the three files that are pacman's own are left out, and the
+# owner is root by name, as a package must have it (a plain user unpacking a
+# package keeps the numbers only).
+package() {
+  bsdtar -xf "rbm-v$pkgver-linux-x64.pkg.tar.zst" -C "$pkgdir" \
+    --exclude='.BUILDINFO' --exclude='.PKGINFO' --exclude='.MTREE'
+  chown -R root:root "$pkgdir"
+}

@@ -144,6 +144,14 @@ rbm set completion install
 
 `rbm set completion install` puts the completion files where the shells of this user look, which the package leaves to `rbm` itself; `brew upgrade` brings the next release.
 
+On Arch Linux the package is in the AUR, built from the release's own Arch package:
+
+```bash
+paru -S rbm
+```
+
+`paru` stands for the AUR helper of your choice; `pacman -U rbm-v<version>-linux-x64.pkg.tar.zst` installs the same package from a release by hand.
+
 ### Upgrade
 
 An install made by `install.sh` is brought to the latest release by `rbm upgrade`. It finds where the rbm that runs was installed, `/usr/local` or `~/.local`, downloads the release for the platform, verifies it against `SHA256SUMS` and replaces the binary; the completion files ask `rbm` itself for what to offer, so they are left as they are. For all users the password is asked for, as by the other commands. With the latest one in place already nothing is downloaded and no password is asked for, and `--dry-run` says what would happen.
@@ -1037,12 +1045,15 @@ Tests sit at the end of the file they test while they are short. Past about 200 
 | `scripts/release-stage.sh`      | Builds one platform into `dist/`                             |
 | `scripts/release-package.sh`    | Builds the distribution packages from `dist/`                |
 | `scripts/homebrew-formula.sh`   | Brings `Formula/rbm.rb` to a release from its `SHA256SUMS`   |
+| `scripts/release-repo.sh`       | Builds the apt and dnf repositories of a release for Pages   |
+| `scripts/aur-update.sh`         | Brings the AUR package files to a release                    |
 | `scripts/verify-install.sh`     | Installs a build as a user and completes in real shells      |
 | `scripts/verify-packages.sh`    | Installs and checks a release inside a container             |
 | `scripts/verify-completion.sh`  | Presses Tab in bash, zsh and fish and checks the result      |
 | `scripts/verify-in-docker.sh`   | Runs the above on one distribution                           |
 | `scripts/screenshots.py`        | Draws the terminal images of this file from what rbm prints  |
 | `packaging/nfpm.yaml`           | Package metadata for deb, rpm, apk and Arch Linux            |
+| `packaging/aur/PKGBUILD`        | The AUR package: the Arch package of a release, as it is     |
 
 ### Adding a command
 

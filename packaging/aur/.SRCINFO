@@ -1,0 +1,12 @@
+pkgbase = rbm
+	pkgdesc = Boot Manager for ROS projects. A single binary that ships its own dynamic shell completion for bash, zsh and fish, replacing per-workspace Makefile wrappers.
+	pkgver = 0.1.2
+	pkgrel = 1
+	url = https://github.com/unnc-aim/rbm
+	arch = x86_64
+	license = Apache-2.0
+	options = !debug
+	source = https://github.com/unnc-aim/rbm/releases/download/v0.1.2/rbm-v0.1.2-linux-x64.pkg.tar.zst
+	sha256sums = f084adb85d9376f12e040e1642e4041ed3ff8a63aff4597dd62ed34ebedcb4a3
+
+pkgname = rbm
