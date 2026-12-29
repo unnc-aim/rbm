@@ -161,8 +161,8 @@ impl Package {
     /// and, finding a name twice, refuses; its path otherwise, which `ros2
     /// launch` takes as the launch file itself. `all` is the launch files of
     /// the package, as [`launch_files`](Self::launch_files) lists them. ROS 1
-    /// only knows a file at the top of `launch` by its name, and takes the
-    /// path of anything below.
+    /// names a file at the top of `launch` by its name, and takes the path of
+    /// anything below.
     pub fn launch_name(&self, file: &Path, all: &[PathBuf]) -> String {
         let name = file
             .file_name()
