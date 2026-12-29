@@ -1087,7 +1087,7 @@ Push a tag, or run the **Release** workflow with a version such as `0.1.0`. The 
 1. Packages `.deb`, `.rpm`, `.apk` and Arch Linux archives
 1. Publishes the GitHub Release with `SHA256SUMS`
 
-Once the release is published, the **Homebrew** workflow brings `Formula/rbm.rb` to it, and the **Repository** workflow publishes its apt and dnf repositories on GitHub Pages.
+Once the release is published, the **Homebrew** workflow brings `Formula/rbm.rb` to it, and the **Repository** workflow publishes its apt and dnf repositories on GitHub Pages; a pre-release goes to neither.
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
 

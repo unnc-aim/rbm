@@ -6,7 +6,9 @@ name: Homebrew
 # reads the formula from the default branch, so the new version is there
 # minutes after the release.
 #
-# - Release published: updates the formula for that release.
+# - Release published: updates the formula for that release. A pre-release is
+#   left out: it has no macOS tarballs, and `brew upgrade` should bring a
+#   full release.
 # - Manual run with a tag such as v0.1.2: the same for that one.
 #
 # The commit is made as github-actions[bot]. The push goes to main directly,
@@ -32,6 +34,8 @@ concurrency:
 jobs:
   update:
     name: Update the Homebrew formula
+    # A pre-release does not reach the formula; by hand, any tag does.
+    if: ${{ github.event.release.prerelease != true }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout main
