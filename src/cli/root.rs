@@ -26,7 +26,13 @@ pub fn is_root() -> bool {
 /// `SUDO_ASKPASS` set, that program asks instead, a terminal or not. In any
 /// other case `refused` is the error, which says what needs root.
 pub fn require(shell: &Shell, refused: CliError) -> CliResult<()> {
-    elevate(shell, refused, [])
+    elevate(shell, refused, &["needs root, elevating"], [])
+}
+
+/// [`require`], saying `notes` before `sudo` asks, in place of its one line:
+/// what root is needed for, and how the password is spared for good.
+pub fn require_saying(shell: &Shell, refused: CliError, notes: &[&str]) -> CliResult<()> {
+    elevate(shell, refused, notes, [])
 }
 
 /// [`require`], with arguments for the run as root beyond those of this one:
@@ -37,12 +43,67 @@ pub fn require_with(
     refused: CliError,
     arguments: impl IntoIterator<Item = OsString>,
 ) -> CliResult<()> {
-    elevate(shell, refused, arguments)
+    elevate(shell, refused, &["needs root, elevating"], arguments)
+}
+
+/// How the password of a command is spared for good: the line that says to
+/// join `group`, for this user where the account database has them outside
+/// of it. `None` for a member, who is asked for another reason, as a login
+/// that was opened before they joined: the line would be wrong there.
+pub fn spared_by_group(group: &str) -> Option<String> {
+    let user = uzers::get_user_by_uid(uzers::get_effective_uid())?;
+    (!in_group(&user, group)).then(|| {
+        format!(
+            "`sudo usermod -aG {group} {}` spares this password from the next login on",
+            user.name().to_string_lossy()
+        )
+    })
+}
+
+/// Whether `user` is in `group`, as the account database has it: the groups
+/// of a new login, not those of this process, which are those of the login
+/// that started it.
+fn in_group(user: &uzers::User, group: &str) -> bool {
+    let Some(gid) = uzers::get_group_by_name(group).map(|group| group.gid()) else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(user.name().as_encoded_bytes()) else {
+        return false;
+    };
+    // As many groups as a new login gives the user; the first call only counts them.
+    let mut groups = vec![user.primary_group_id(); 1];
+    let mut count = groups.len() as libc::c_int;
+    // SAFETY: the name is read up to its end, and the array is written up to `count`, which says its room.
+    if unsafe {
+        libc::getgrouplist(
+            name.as_ptr(),
+            user.primary_group_id(),
+            groups.as_mut_ptr(),
+            &mut count,
+        )
+    } == -1
+    {
+        groups = vec![user.primary_group_id(); count.max(0) as usize];
+        // SAFETY: as above, with the array as long as the count asked for.
+        if unsafe {
+            libc::getgrouplist(
+                name.as_ptr(),
+                user.primary_group_id(),
+                groups.as_mut_ptr(),
+                &mut count,
+            )
+        } == -1
+        {
+            return false;
+        }
+    }
+    groups[..count.max(0) as usize].contains(&gid)
 }
 
 fn elevate(
     shell: &Shell,
     refused: CliError,
+    notes: &[&str],
     arguments: impl IntoIterator<Item = OsString>,
 ) -> CliResult<()> {
     if is_root() {
@@ -57,7 +118,9 @@ fn elevate(
     };
     // The same few words for every command: what needs root, and why, is
     // said by `refused`, where the password cannot be asked for.
-    shell.note("needs root, elevating");
+    for note in notes {
+        shell.note(note);
+    }
     let error = Command::new(sudo)
         .args(channel.options())
         .arg("--")
@@ -204,5 +267,48 @@ mod tests {
         assert!(Terminal.options().is_empty());
         assert_eq!(["--stdin"], StandardInput.options());
         assert_eq!(["--askpass"], AskPass.options());
+    }
+
+    /// The user of this process, and its primary group by name: a group the
+    /// user is in on any machine, and the only one that is sure to be.
+    fn me() -> (uzers::User, String) {
+        let user = uzers::get_user_by_uid(uzers::get_effective_uid()).expect("this user is known");
+        let group = uzers::get_group_by_gid(user.primary_group_id()).expect("its primary group");
+        let name = group.name().to_string_lossy().into_owned();
+        (user, name)
+    }
+
+    #[test]
+    fn a_user_is_in_a_group_as_a_new_login_would_have_it() {
+        let (user, primary) = me();
+        assert!(in_group(&user, &primary), "the primary group, {primary}");
+        // A group that is not there has nobody in it.
+        assert!(!in_group(&user, "no-group-of-rbm"));
+        // root, by the same account database.
+        let root = uzers::get_user_by_uid(0).expect("root is known");
+        let root_group = uzers::get_group_by_gid(root.primary_group_id()).expect("root's group");
+        assert!(in_group(&root, &root_group.name().to_string_lossy()));
+        assert!(!in_group(&root, "no-group-of-rbm"));
+    }
+
+    #[test]
+    fn the_line_that_spares_the_password_is_said_to_who_is_outside_the_group() {
+        let (user, primary) = me();
+        let name = user.name().to_string_lossy().into_owned();
+        // A member is told nothing: asked for all the same, the reason is another one.
+        assert_eq!(None, spared_by_group(&primary));
+        // Outside the group: the command, in the words of a note.
+        let told = spared_by_group("no-group-of-rbm").expect("a line for the one outside");
+        assert_eq!(
+            format!(
+                "`sudo usermod -aG no-group-of-rbm {name}` spares this password from the next login on"
+            ),
+            told
+        );
+        // The journal's group, as the journal asks for it: this user is in it or is not, and the line follows.
+        assert_eq!(
+            !in_group(&user, "systemd-journal"),
+            spared_by_group("systemd-journal").is_some()
+        );
     }
 }

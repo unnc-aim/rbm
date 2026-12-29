@@ -295,8 +295,9 @@ fn require_root(options: &Options, shell: &Shell, action: &str, flavour: Flavour
 }
 
 /// The journal of the services is root's, or a group's. Where this user may
-/// not read it, root is asked for as by [`require_root`]; where there is no
-/// journal, there is nothing for root to read either.
+/// not read it, root is asked for as by [`require_root`], and told how the
+/// password is spared for good; where there is no journal, there is nothing
+/// for root to read either.
 fn require_journal(shell: &Shell, action: &str) -> CliResult<()> {
     // A stand-in for journalctl means a test, which runs as whoever starts it.
     if is_root() || std::env::var_os("RBM_JOURNALCTL").is_some_and(|value| !value.is_empty()) {
@@ -306,12 +307,20 @@ fn require_journal(shell: &Shell, action: &str) -> CliResult<()> {
     if systemd::system_journal_readable() != Some(false) || root::find("journalctl").is_none() {
         return Ok(());
     }
-    root::require(
+    // How the password is spared for good, said before `sudo` asks, and only
+    // where this user is not in the group that reads the journal already.
+    let spared = root::spared_by_group("systemd-journal");
+    let notes: Vec<&str> = ["needs root to read the journal, elevating"]
+        .into_iter()
+        .chain(spared.as_deref())
+        .collect();
+    root::require_saying(
         shell,
         CliError::with_help(
             format!("`rbm {action}` reads the journal of the machine, which needs root"),
             "rerun it with sudo, or join the group `systemd-journal`".to_string(),
         ),
+        &notes,
     )
 }
 
