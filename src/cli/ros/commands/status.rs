@@ -1,9 +1,11 @@
 //! `rbm status`: what the services are doing. This workspace's group comes first,
 //! then the rest of the family after a divider; `--machine` shows every unit of
-//! rbm's on this machine, grouped by the file it came from. The columns are as wide
-//! as their widest cell, and in a narrow terminal the right-hand ones are cut
-//! short. With `--json` the same services come as one document for a tool to
-//! read.
+//! rbm's on this machine, grouped by the file it came from. A service that the
+//! manager starts again after a failure is restarting, which counts as a failure;
+//! every line says how long the service has been up, and a failing one how its
+//! last run ended and where its logs are. The columns are as wide as their
+//! widest cell, and in a narrow terminal the right-hand ones are cut short. With
+//! `--json` the same services come as one document for a tool to read.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -11,12 +13,13 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::cli::args::Options;
+use crate::cli::color::ColorText;
 use crate::cli::error::CliResult;
 use crate::cli::ros::commands::submodule;
 use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace, stem};
 use crate::cli::ros::deploy;
-use crate::cli::ros::deploy::UnitState;
 use crate::cli::ros::deploy::registry::{Managed, Registry};
+use crate::cli::ros::deploy::{Exit, UnitState};
 use crate::cli::shell::{ResultList, Shell, StatusStyle};
 
 use super::{locate, machine, manager, pass_on, require_journal};
@@ -100,21 +103,32 @@ enum State {
     Changing,
     Failed,
     Inactive,
+    /// The manager starts it again after a failure, and waits to.
+    Restarting,
     /// The unit file is not in place.
     Missing,
 }
 
 impl State {
     /// From what the manager says of `unit`; a unit it does not know is not
-    /// installed.
+    /// installed. A restart loop is told by its sub state, whatever the
+    /// active one says.
     fn of(unit: &str, states: &[UnitState]) -> Self {
-        match known(unit, states).map(|state| state.active_state.as_str()) {
-            Some("active") => Self::Active,
-            Some("failed") => Self::Failed,
-            Some("activating" | "reloading" | "deactivating") => Self::Changing,
-            Some(_) => Self::Inactive,
-            None => Self::Missing,
+        let Some(known) = known(unit, states) else {
+            return Self::Missing;
+        };
+        match (known.active_state.as_str(), known.sub_state.as_str()) {
+            (_, "auto-restart") => Self::Restarting,
+            ("active", _) => Self::Active,
+            ("failed", _) => Self::Failed,
+            ("activating" | "reloading" | "deactivating", _) => Self::Changing,
+            _ => Self::Inactive,
         }
+    }
+
+    /// Whether the service fails, for good or in a restart loop.
+    fn is_bad(self) -> bool {
+        matches!(self, Self::Failed | Self::Restarting)
     }
 
     fn label(self) -> &'static str {
@@ -123,6 +137,7 @@ impl State {
             Self::Changing => "CHANGING",
             Self::Failed => "FAILED",
             Self::Inactive => "INACTIVE",
+            Self::Restarting => "RESTARTING",
             Self::Missing => "MISSING",
         }
     }
@@ -131,7 +146,7 @@ impl State {
         match self {
             Self::Active => StatusStyle::Success,
             Self::Changing => StatusStyle::Warning,
-            Self::Failed | Self::Missing => StatusStyle::Error,
+            Self::Failed | Self::Missing | Self::Restarting => StatusStyle::Error,
             Self::Inactive => StatusStyle::Muted,
         }
     }
@@ -143,13 +158,19 @@ impl State {
             Self::Changing => "changing",
             Self::Failed => "failed",
             Self::Inactive => "inactive",
+            Self::Restarting => "restarting",
             Self::Missing => "missing",
         }
     }
+}
 
-    /// What to do about it, where there is something.
-    fn hint(self) -> Option<&'static str> {
-        (self == Self::Missing).then_some("run `rbm apply`")
+/// What to do about a unit, where there is something: `run \`rbm apply\`` for
+/// one that is not installed, and where its logs are for one that fails.
+fn hint_of(unit: &str, state: State, known: Option<&UnitState>) -> Option<String> {
+    match state {
+        State::Missing => Some("run `rbm apply`".to_string()),
+        _ if state.is_bad() => Some(bad_hint(unit, known)),
+        _ => None,
     }
 }
 
@@ -161,22 +182,80 @@ fn known<'a>(unit: &str, states: &'a [UnitState]) -> Option<&'a UnitState> {
         .filter(|state| state.load_state != "not-found")
 }
 
-/// What the manager says of a unit, and how to show it: its state, what
-/// became of its unit file, and its description, or the one its file gives
-/// where the manager has none, as launchd does not.
-fn state_of<'a>(
-    unit: &str,
-    states: &'a [UnitState],
+/// How long the service has been active, in the room of the `Up` column:
+/// `12s`, `5m`, `3h04m`, `2d`; nothing where it is not.
+fn up_for(state: Option<std::time::Duration>) -> String {
+    let Some(up) = state else {
+        return "-".to_string();
+    };
+    let seconds = up.as_secs();
+    match () {
+        _ if seconds < 60 => format!("{seconds}s"),
+        _ if seconds < 3_600 => format!("{}m", seconds / 60),
+        _ if seconds < 86_400 => format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+/// What to do about a service that is not running as its file wants, in the
+/// room of the last column: how its last run ended, how often the manager
+/// started it again, and where its logs are.
+fn bad_hint(unit: &str, known: Option<&UnitState>) -> String {
+    let mut said = Vec::new();
+    if let Some(known) = known {
+        said.extend(known.exit.as_ref().map(Exit::short));
+        match known.restarts {
+            Some(1) => said.push("restarted once".to_string()),
+            Some(count) if count > 1 => said.push(format!("restarted {count} times")),
+            _ => {}
+        }
+    }
+    let logs = format!("rbm logs {}", stem(unit));
+    if said.is_empty() {
+        logs
+    } else {
+        format!("{} · {logs}", said.join(", "))
+    }
+}
+
+/// One row of the text: its state, and what came of its unit file, how long
+/// it has been up, what its file says of it, and what to do about it.
+struct Row<'a> {
+    state: &'static str,
+    style: StatusStyle,
+    file: &'a str,
+    up: String,
     description: &'a str,
-) -> (&'static str, StatusStyle, &'a str, &'a str) {
+    hint: String,
+}
+
+impl Row<'_> {
+    /// The cells after the unit, in the order of the columns.
+    fn cells(&self) -> [String; 4] {
+        [
+            self.file.to_string(),
+            self.up.clone(),
+            self.description.to_string(),
+            self.hint.clone(),
+        ]
+    }
+}
+
+/// The row of `unit`: its state, what became of its unit file, how long it
+/// has been up, its description or the one its file gives where the manager
+/// has none, as launchd does not, and what to do about it. A unit that is not
+/// installed says that, and what to run.
+fn row_of<'a>(unit: &str, states: &'a [UnitState], description: &'a str) -> Row<'a> {
     let state = State::of(unit, states);
     let Some(known) = known(unit, states) else {
-        return (
-            state.label(),
-            state.style(),
-            "not installed",
-            "run `rbm apply`",
-        );
+        return Row {
+            state: state.label(),
+            style: state.style(),
+            file: "not installed",
+            up: "-".to_string(),
+            description: "",
+            hint: "run `rbm apply`".to_string(),
+        };
     };
     // What became of the unit file, as against a unit that is not installed.
     let file = match known.unit_file_state.as_str() {
@@ -190,7 +269,14 @@ fn state_of<'a>(
     } else {
         known.description.as_str()
     };
-    (state.label(), state.style(), file, said)
+    Row {
+        state: state.label(),
+        style: state.style(),
+        file,
+        up: up_for(known.active_for),
+        description: said,
+        hint: hint_of(unit, state, Some(known)).unwrap_or_default(),
+    }
 }
 
 /// The counts of the first line of the text, as `--json` writes them.
@@ -199,7 +285,10 @@ struct Summary {
     services: usize,
     active: usize,
     inactive: usize,
+    /// With the restarting ones, so that the counts add up to the services.
     failed: usize,
+    /// How many of the failed ones are in a restart loop.
+    restarting: usize,
     changing: usize,
 }
 
@@ -210,6 +299,7 @@ impl Summary {
             active: 0,
             inactive: 0,
             failed: 0,
+            restarting: 0,
             changing: 0,
         };
         for state in states {
@@ -218,6 +308,10 @@ impl Summary {
                 State::Active => summary.active += 1,
                 State::Changing => summary.changing += 1,
                 State::Failed => summary.failed += 1,
+                State::Restarting => {
+                    summary.failed += 1;
+                    summary.restarting += 1;
+                }
                 State::Inactive | State::Missing => summary.inactive += 1,
             }
         }
@@ -253,7 +347,7 @@ struct Service {
     from: PathBuf,
     description: Option<String>,
     command: Option<String>,
-    /// `active`, `changing`, `failed`, `inactive` or `missing`.
+    /// `active`, `changing`, `failed`, `inactive`, `restarting` or `missing`.
     state: &'static str,
     /// What the manager says beyond the state, as `running` or `dead`; `None`
     /// when the unit is not installed.
@@ -269,8 +363,8 @@ struct Service {
     enable: Option<bool>,
     /// The units that must be up first.
     requires: Option<Vec<String>>,
-    /// What to do about a unit that is not installed.
-    hint: Option<&'static str>,
+    /// What to do about the unit, where there is something.
+    hint: Option<String>,
 }
 
 impl Service {
@@ -294,7 +388,7 @@ impl Service {
             stop: Some(unit.stop),
             enable: Some(unit.enable),
             requires: Some(unit.requires.clone()),
-            hint: state.hint(),
+            hint: hint_of(&unit.unit, state, known),
         }
     }
 
@@ -320,7 +414,7 @@ impl Service {
             stop: None,
             enable: None,
             requires: None,
-            hint: state.hint(),
+            hint: hint_of(&managed.unit, state, known),
         }
     }
 }
@@ -418,13 +512,7 @@ fn machine_status(shell: &Shell, options: &Options, long: bool, json: bool) -> C
     }
     let summary = Summary::of(names.iter().map(|unit| State::of(unit, &states)));
     let color = shell.result_color();
-    shell.result(format!(
-        "Services: {}, Active: {}, Inactive: {}, Failed: {}",
-        color.cyan_bold(&summary.services.to_string()),
-        color.green_bold(&summary.active.to_string()),
-        color.dim(&summary.inactive.to_string()),
-        color.red_bold(&summary.failed.to_string())
-    ));
+    shell.result(summary_line(&summary, color));
     shell.result_list_separator();
     let mut list = ResultList::new();
     let mut origin: Option<&std::path::Path> = None;
@@ -433,11 +521,28 @@ fn machine_status(shell: &Shell, options: &Options, long: bool, json: bool) -> C
             list.group(managed.origin.clone());
             origin = Some(managed.origin.as_path());
         }
-        let (state, style, file, description) = state_of(&managed.unit, &states, "");
-        list.entry(state, &managed.unit, style, &[file, description]);
+        let row = row_of(&managed.unit, &states, "");
+        let cells = row.cells();
+        list.entry(
+            row.state,
+            &managed.unit,
+            row.style,
+            &cells.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
     }
     shell.result_list(&list);
     Ok(())
+}
+
+/// The first line: how many services, and how many in each state.
+fn summary_line(summary: &Summary, color: &ColorText) -> String {
+    format!(
+        "Services: {}, Active: {}, Inactive: {}, Failed: {}",
+        color.cyan_bold(&summary.services.to_string()),
+        color.green_bold(&summary.active.to_string()),
+        color.dim(&summary.inactive.to_string()),
+        color.red_bold(&summary.failed.to_string())
+    )
 }
 
 /// The services with their state: this workspace's group first, then the rest of the family after a divider.
@@ -448,14 +553,7 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
             .flat_map(|(units, _)| units.iter())
             .map(|unit| State::of(&unit.unit, states)),
     );
-    let color = shell.result_color();
-    shell.result(format!(
-        "Services: {}, Active: {}, Inactive: {}, Failed: {}",
-        color.cyan_bold(&summary.services.to_string()),
-        color.green_bold(&summary.active.to_string()),
-        color.dim(&summary.inactive.to_string()),
-        color.red_bold(&summary.failed.to_string())
-    ));
+    shell.result(summary_line(&summary, shell.result_color()));
     shell.result_list_separator();
     let mut list = ResultList::new();
     for (units, from) in groups {
@@ -465,8 +563,14 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
             list.group(from.clone());
         }
         for unit in units {
-            let (state, style, file, description) = state_of(&unit.unit, states, unit.summary());
-            list.entry(state, &unit.unit, style, &[file, description]);
+            let row = row_of(&unit.unit, states, unit.summary());
+            let cells = row.cells();
+            list.entry(
+                row.state,
+                &unit.unit,
+                row.style,
+                &cells.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
         }
     }
     shell.result_list(&list);
@@ -492,7 +596,26 @@ mod tests {
             sub_state: "running".to_string(),
             unit_file_state: boot.to_string(),
             description: description.to_string(),
+            restarts: None,
+            active_for: None,
+            result: None,
+            exit: None,
         }
+    }
+
+    /// What systemd says of a service in a restart loop after 15 failures.
+    fn crasher() -> UnitState {
+        let mut crasher = unit(
+            "crasher.service",
+            "loaded",
+            "activating",
+            "enabled",
+            "Crasher",
+        );
+        crasher.sub_state = "auto-restart".into();
+        crasher.restarts = Some(15);
+        crasher.exit = Some(Exit::Status(3));
+        crasher
     }
 
     #[test]
@@ -524,10 +647,63 @@ mod tests {
 
         assert_eq!(
             format!(
-                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n========================================================\n  [00] [ACTIVE] <talker.service> installed, enabled   Talker\n{DIVIDER}\nfrom /home/ros/perception/rbm.toml\n  [01] [FAILED] <vision.service> installed, disabled  Vision\n",
+                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n========================================================\n  [00] [ACTIVE] <talker.service> installed, enabled   -  Talker\n{DIVIDER}\nfrom /home/ros/perception/rbm.toml\n  [01] [FAILED] <vision.service> installed, disabled  -  Vision  rbm logs vision\n",
             ),
             result.text()
         );
+    }
+
+    #[test]
+    fn a_restart_loop_is_a_failure_that_counts_and_says_where_the_logs_are() {
+        let fixture = Fixture::new(concat!(
+            "[[services]]\nname = \"talker\"\ncommand = \"a\"\n\n",
+            "[[services]]\nname = \"crasher\"\ncommand = \"b\"\n",
+        ));
+        let (shell, _human, result) = captured_shell();
+        let family = fixture.family();
+        let units = deploy::units(&family.tree);
+        let states = vec![
+            unit("talker.service", "loaded", "active", "enabled", "Talker"),
+            crasher(),
+        ];
+
+        render_status(&shell, &[(units.clone(), None)], &states);
+
+        assert_eq!(
+            concat!(
+                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n",
+                "========================================================\n",
+                "  [00] [ACTIVE]     <talker.service>  installed, enabled  -  Talker\n",
+                "  [01] [RESTARTING] <crasher.service> installed, enabled  -  Crasher  exit status 3, restarted 15 times · rbm logs crasher\n",
+            ),
+            result.text()
+        );
+
+        // The same as a tool reads it.
+        let (shell, _human, result) = captured_shell();
+        shell.result_json(&document(Some(&family), &units, &states));
+        let json = result.text();
+        assert!(
+            json.contains("\"failed\": 1,\n    \"restarting\": 1,\n"),
+            "{json}"
+        );
+        assert!(json.contains("\"state\": \"restarting\""), "{json}");
+        assert!(
+            json.contains("\"hint\": \"exit status 3, restarted 15 times · rbm logs crasher\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn how_long_a_service_is_up_is_said_short() {
+        use std::time::Duration;
+
+        let up = |seconds: u64| up_for(Some(Duration::from_secs(seconds)));
+        assert_eq!("12s", up(12));
+        assert_eq!("5m", up(5 * 60 + 7));
+        assert_eq!("3h04m", up(3 * 3_600 + 4 * 60));
+        assert_eq!("2d", up(2 * 86_400 + 9 * 3_600));
+        assert_eq!("-", up_for(None));
     }
 
     #[test]
@@ -564,9 +740,9 @@ mod tests {
             concat!(
                 "Services: 3, Active: 1, Inactive: 2, Failed: 0\n",
                 "========================================================\n",
-                "  [00] [ACTIVE]   <talker.service>           installed, enabled   ROS 2 demo: publishes Hello World\n",
-                "  [01] [INACTIVE] <infantry-chassis.service> installed, disabled  ROS2 Infantry Chassis Controller\n",
-                "  [02] [MISSING]  <listener.service>         not installed        run `rbm apply`\n",
+                "  [00] [ACTIVE]   <talker.service>           installed, enabled   -  ROS 2 demo: publishes Hello World\n",
+                "  [01] [INACTIVE] <infantry-chassis.service> installed, disabled  -  ROS2 Infantry Chassis Controller\n",
+                "  [02] [MISSING]  <listener.service>         not installed        -                                     run `rbm apply`\n",
             ),
             result.text()
         );
@@ -616,6 +792,7 @@ mod tests {
     "active": 0,
     "inactive": 1,
     "failed": 0,
+    "restarting": 0,
     "changing": 1
   }},
   "workspace": "{directory}",
@@ -716,6 +893,7 @@ mod tests {
     "active": 1,
     "inactive": 1,
     "failed": 0,
+    "restarting": 0,
     "changing": 0
   },
   "services": [

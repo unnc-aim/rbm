@@ -27,7 +27,7 @@ pub(super) mod systemd;
 pub(super) mod unit;
 
 pub(crate) use manager::command_line;
-pub(super) use manager::{Manager, UnitState};
+pub(super) use manager::{Exit, Manager, UnitState};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

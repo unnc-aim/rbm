@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::manager::{Manager, Runner, UnitState};
+use super::manager::{Exit, Manager, Runner, UnitState};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
 use crate::cli::shell::Shell;
@@ -172,6 +172,10 @@ impl<'a> Launchd<'a> {
                     sub_state: "dead".to_string(),
                     unit_file_state: String::new(),
                     description: String::new(),
+                    restarts: None,
+                    active_for: None,
+                    result: None,
+                    exit: None,
                 },
             });
         };
@@ -182,7 +186,11 @@ impl<'a> Launchd<'a> {
         } else {
             ("inactive", "dead")
         };
-        Ok(loaded(unit, active, sub, at_boot))
+        let mut state = loaded(unit, active, sub, at_boot);
+        // launchd counts no restarts and dates no start, but says how the
+        // last run ended.
+        state.exit = report.exit;
+        Ok(state)
     }
 
     /// Start each service from its file as it is now, and keep its boot as it
@@ -381,6 +389,10 @@ fn loaded(unit: &str, active: &str, sub: &str, at_boot: &str) -> UnitState {
         sub_state: sub.to_string(),
         unit_file_state: at_boot.to_string(),
         description: String::new(),
+        restarts: None,
+        active_for: None,
+        result: None,
+        exit: None,
     }
 }
 
@@ -399,6 +411,8 @@ fn parse_disabled(text: &str) -> HashSet<String> {
 struct Report {
     running: bool,
     failed: bool,
+    /// How the last run ended, where the report says.
+    exit: Option<Exit>,
 }
 
 impl Report {
@@ -409,11 +423,30 @@ impl Report {
                 .find_map(|line| line.strip_prefix(key))
         };
         let running = value("state = ").is_some_and(|state| state == "running");
+        let code = value("last exit code = ").and_then(|code| code.trim().parse().ok());
         // One that ended otherwise than well: by a code that is not zero, or by a signal.
         let failed = !running
-            && (value("last exit code = ").is_some_and(|code| code.trim() != "0")
+            && (code.is_some_and(|code| code != 0)
                 || value("last terminating signal = ").is_some());
-        Self { running, failed }
+        // A signal is told by its number where launchd has one, as `Killed: 9`, and by its word otherwise.
+        let signal = value("last terminating signal = ").map(|said| {
+            let said = said.trim();
+            said.rsplit(": ")
+                .next()
+                .filter(|last| last.parse::<i32>().is_ok())
+                .unwrap_or(said.split_once(": ").map_or(said, |(word, _)| word))
+                .to_string()
+        });
+        let exit = match (signal, code) {
+            (Some(signal), _) => Some(Exit::Signal(signal)),
+            (None, Some(code)) if code != 0 => Some(Exit::Status(code)),
+            _ => None,
+        };
+        Self {
+            running,
+            failed,
+            exit,
+        }
     }
 }
 
@@ -454,13 +487,20 @@ mod tests {
             running.running && !running.failed,
             "running, whatever came before"
         );
+        assert_eq!(Some(Exit::Status(1)), running.exit);
         let exited = report(&["\tstate = exited", "\tlast exit code = 0"]);
         assert!(!exited.running && !exited.failed);
+        assert_eq!(None, exited.exit);
         let failed = report(&["\tstate = exited", "\tlast exit code = 134"]);
         assert!(!failed.running && failed.failed);
+        assert_eq!(Some(Exit::Status(134)), failed.exit);
         let signalled = report(&["\tstate = exited", "\tlast terminating signal = Kill"]);
         assert!(!signalled.running && signalled.failed);
+        assert_eq!(Some(Exit::Signal("Kill".into())), signalled.exit);
+        let numbered = report(&["\tstate = exited", "\tlast terminating signal = Killed: 9"]);
+        assert_eq!(Some(Exit::Signal("9".into())), numbered.exit);
         let never = report(&["\tstate = waiting"]);
         assert!(!never.running && !never.failed);
+        assert_eq!(None, never.exit);
     }
 }

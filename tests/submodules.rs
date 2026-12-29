@@ -136,7 +136,7 @@ fn the_commands_go_on_with_the_workspaces_that_are_there() {
     let started = run(&workspace, Some(&systemctl), &["start", "driver"]);
     assert!(started.status.success(), "{}", text_of(&started));
     assert_eq!(
-        "show --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description -- driver.service\nstart -- driver.service\n",
+        "show --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description,NRestarts,ActiveEnterTimestampMonotonic,Result,ExecMainCode,ExecMainStatus -- driver.service\nstart -- driver.service\n",
         std::fs::read_to_string(&log).unwrap()
     );
 
@@ -232,6 +232,7 @@ fn status_says_what_the_services_do_as_json() {
     "active": 1,
     "inactive": 1,
     "failed": 0,
+    "restarting": 0,
     "changing": 0
   }},
   "workspace": "{ws}",

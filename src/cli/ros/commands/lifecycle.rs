@@ -222,6 +222,10 @@ mod tests {
             sub_state: "dead".into(),
             unit_file_state: enabled.into(),
             description: String::new(),
+            restarts: None,
+            active_for: None,
+            result: None,
+            exit: None,
         }
     }
 

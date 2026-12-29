@@ -309,7 +309,7 @@ fn service(name: &str, command: &str, extra: &str) -> String {
 /// on them.
 fn asked(units: &[&str]) -> String {
     format!(
-        "show --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description -- {}",
+        "show --no-pager --property=Id,LoadState,ActiveState,SubState,UnitFileState,Description,NRestarts,ActiveEnterTimestampMonotonic,Result,ExecMainCode,ExecMainStatus -- {}",
         units.join(" ")
     )
 }

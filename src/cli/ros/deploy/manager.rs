@@ -14,6 +14,27 @@ use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
 use crate::cli::shell::Shell;
 
+/// How the main process of a unit ended, where it did: by an exit status, or
+/// by a signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    /// It exited with this status.
+    Status(i32),
+    /// A signal ended it: its number, as systemd counts it, or the word
+    /// launchd names it by.
+    Signal(String),
+}
+
+impl Exit {
+    /// For the narrow room of a column: `exit status 3`, `signal 9`.
+    pub fn short(&self) -> String {
+        match self {
+            Self::Status(status) => format!("exit status {status}"),
+            Self::Signal(signal) => format!("signal {signal}"),
+        }
+    }
+}
+
 /// What a manager reports for one unit. The words are those of systemd, which
 /// the operations are written in; launchd's are put in their terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,13 +43,26 @@ pub struct UnitState {
     /// `loaded` where the manager has the unit, or its file is in place, and
     /// `not-found` where neither.
     pub load_state: String,
-    /// `active`, `inactive` or `failed`.
+    /// `active`, `inactive`, `activating` or `failed`.
     pub active_state: String,
+    /// `auto-restart` while the manager waits to start a failed service again.
     pub sub_state: String,
     /// `enabled` where the unit starts at boot, `disabled` where it does not,
     /// and nothing where the manager has no unit.
     pub unit_file_state: String,
     pub description: String,
+    /// How many times the manager started the service again after a failure;
+    /// `None` where it keeps no count, or has no unit.
+    pub restarts: Option<u32>,
+    /// How long the service has been active; `None` where it is not.
+    pub active_for: Option<std::time::Duration>,
+    /// What the last run ended in, as the manager says: `success`,
+    /// `exit-code`, `signal` or another word of systemd's; `None` where it
+    /// says nothing.
+    pub result: Option<String>,
+    /// How the main process of the last run ended; `None` where it has not
+    /// run, ended well, or the manager does not say.
+    pub exit: Option<Exit>,
 }
 
 /// What the service managers have in common, as the operations spell out what
@@ -81,7 +115,8 @@ pub trait Manager {
     /// what follows then runs as it would have.
     fn known(&self, units: &[String]) -> Option<Vec<UnitState>>;
 
-    /// The same, and an error where the manager cannot be asked.
+    /// The same, and an error where the manager cannot be asked. How long a
+    /// unit has been active is told from the moment of the call.
     fn show(&self, units: &[String]) -> CliResult<Vec<UnitState>>;
 
     /// `units` in two: those that are not as `settled` wants them, which are

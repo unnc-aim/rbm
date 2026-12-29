@@ -1,8 +1,9 @@
 //! Talking to systemd, through `systemctl` and `journalctl`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::manager::{Manager, Runner, UnitState};
+use super::manager::{Exit, Manager, Runner, UnitState};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::config::Flavour;
 use crate::cli::shell::Shell;
@@ -13,7 +14,10 @@ pub struct Systemd<'a> {
     journalctl: PathBuf,
 }
 
-const STATE_PROPERTIES: &str = "Id,LoadState,ActiveState,SubState,UnitFileState,Description";
+/// What `systemctl show` is asked of each unit, in one call: what it is and
+/// how it is, how often systemd started it again, how long it has been up,
+/// and how its last run ended.
+const STATE_PROPERTIES: &str = "Id,LoadState,ActiveState,SubState,UnitFileState,Description,NRestarts,ActiveEnterTimestampMonotonic,Result,ExecMainCode,ExecMainStatus";
 
 impl<'a> Systemd<'a> {
     /// Talk to the real `systemctl` and `journalctl`, or to the stand-ins
@@ -290,22 +294,86 @@ fn is_system_journal(path: &Path) -> bool {
         })
 }
 
+/// What a block of `systemctl show` says, a `Key=value` line each.
+struct Report<'a>(&'a str);
+
+impl<'a> Report<'a> {
+    /// The value of the property `name`, as systemd wrote it.
+    fn value(&self, name: &str) -> Option<&'a str> {
+        self.0.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key == name).then_some(value)
+        })
+    }
+
+    /// The value of the property `name` as a number; `None` where systemd
+    /// says nothing of it, which is not a zero.
+    fn number(&self, name: &str) -> Option<u64> {
+        self.value(name)?.trim().parse().ok()
+    }
+}
+
+/// How long each unit has been active, from what systemd says of the moment
+/// it became so: the monotonic clock of this machine, in microseconds, which
+/// is zero where the unit is not active.
+fn active_for(entered: Option<u64>) -> Option<Duration> {
+    let entered = entered.filter(|entered| *entered > 0)?;
+    Some(Duration::from_micros(
+        monotonic_micros().saturating_sub(entered),
+    ))
+}
+
+/// The monotonic clock of this machine, in microseconds: the clock systemd
+/// dates its timestamps by, which starts over at boot and never stands still.
+fn monotonic_micros() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes into `now` and nothing else; the clock is
+    // one every Unix has.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+    }
+    u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000
+        + u64::try_from(now.tv_nsec / 1_000).unwrap_or(0)
+}
+
+/// How the main process ended, from `ExecMainCode` with `ExecMainStatus`:
+/// `0` it never ran or ended well, `1` it exited with the status, and from `2`
+/// a signal ended it, whose number stands in place of a status.
+fn exit(report: &Report<'_>) -> Option<Exit> {
+    let status = report.number("ExecMainStatus")?;
+    match report.number("ExecMainCode")? {
+        0 => None,
+        1 => i32::try_from(status).ok().map(Exit::Status),
+        _ => Some(Exit::Signal(status.to_string())),
+    }
+}
+
 fn parse_states(text: &str) -> Vec<UnitState> {
     text.split("\n\n")
         .filter_map(|block| {
-            let property = |name: &str| {
-                block.lines().find_map(|line| {
-                    let (key, value) = line.split_once('=')?;
-                    (key == name).then(|| value.to_string())
-                })
-            };
+            let report = Report(block);
+            let property = |name: &str| report.value(name).map(str::to_string);
+            let active_state = property("ActiveState")?;
             Some(UnitState {
                 id: property("Id")?,
                 load_state: property("LoadState")?,
-                active_state: property("ActiveState")?,
+                // A unit in a restart loop dates its last short start, which
+                // is not how long it is up.
+                active_for: (active_state == "active")
+                    .then(|| active_for(report.number("ActiveEnterTimestampMonotonic")))
+                    .flatten(),
+                active_state,
                 sub_state: property("SubState")?,
                 unit_file_state: property("UnitFileState")?,
                 description: property("Description")?,
+                restarts: report
+                    .number("NRestarts")
+                    .and_then(|count| u32::try_from(count).ok()),
+                result: property("Result").filter(|result| !result.is_empty()),
+                exit: exit(&report),
             })
         })
         .collect()
@@ -315,7 +383,16 @@ fn parse_states(text: &str) -> Vec<UnitState> {
 mod tests {
     use super::*;
 
-    const REPORT: &str = "Id=ssh.service\nDescription=OpenBSD Secure Shell server\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=disabled\n\nId=nope.service\nDescription=nope.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n\n";
+    /// What systemd printed of two units in a container, in its own order
+    /// rather than that of the request.
+    const REPORT: &str = "Result=success\nNRestarts=0\nExecMainCode=0\nExecMainStatus=0\nId=ssh.service\nDescription=OpenBSD Secure Shell server\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=disabled\nActiveEnterTimestampMonotonic=0\n\nResult=success\nNRestarts=0\nExecMainCode=0\nExecMainStatus=0\nId=nope.service\nDescription=nope.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\nActiveEnterTimestampMonotonic=0\n\n";
+
+    /// What systemd says of one unit, each line a property.
+    fn one(properties: &[&str]) -> UnitState {
+        let mut states = parse_states(&format!("{}\n\n", properties.join("\n")));
+        assert_eq!(1, states.len(), "{}", properties.join("\n"));
+        states.remove(0)
+    }
 
     #[test]
     fn each_unit_becomes_one_state() {
@@ -329,6 +406,10 @@ mod tests {
                     sub_state: "running".into(),
                     unit_file_state: "disabled".into(),
                     description: "OpenBSD Secure Shell server".into(),
+                    restarts: Some(0),
+                    active_for: None,
+                    result: Some("success".into()),
+                    exit: None,
                 },
                 UnitState {
                     id: "nope.service".into(),
@@ -337,6 +418,10 @@ mod tests {
                     sub_state: "dead".into(),
                     unit_file_state: String::new(),
                     description: "nope.service".into(),
+                    restarts: Some(0),
+                    active_for: None,
+                    result: Some("success".into()),
+                    exit: None,
                 },
             ],
             states
@@ -362,12 +447,104 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_loop_is_told_by_its_sub_state_its_count_and_its_status() {
+        let state = one(&[
+            "Result=exit-code",
+            "NRestarts=310",
+            "ExecMainCode=1",
+            "ExecMainStatus=3",
+            "Id=crasher.service",
+            "Description=crasher.service",
+            "LoadState=loaded",
+            "ActiveState=activating",
+            "SubState=auto-restart",
+            "UnitFileState=static",
+            "ActiveEnterTimestampMonotonic=1974766060508",
+        ]);
+        assert_eq!(Some(310), state.restarts);
+        assert_eq!(Some("exit-code"), state.result.as_deref());
+        assert_eq!(None, state.active_for, "it is not up");
+
+        let exit = state.exit.expect("it ended badly");
+        assert_eq!(Exit::Status(3), exit);
+        assert_eq!("exit status 3", exit.short());
+    }
+
+    #[test]
+    fn a_signal_is_told_apart_from_an_exit_status() {
+        let state = one(&[
+            "Result=signal",
+            "NRestarts=0",
+            "ExecMainCode=2",
+            "ExecMainStatus=9",
+            "Id=killed.service",
+            "Description=killed.service",
+            "LoadState=loaded",
+            "ActiveState=failed",
+            "SubState=failed",
+            "UnitFileState=static",
+            "ActiveEnterTimestampMonotonic=1973758957566",
+        ]);
+        assert_eq!(Some(0), state.restarts, "a count of zero is a zero");
+        assert_eq!(Some(Exit::Signal("9".into())), state.exit);
+
+        let exit = state.exit.expect("it ended badly");
+        assert_eq!("signal 9", exit.short());
+    }
+
+    #[test]
+    fn an_active_unit_is_up_since_the_monotonic_clock() {
+        let entered = monotonic_micros().saturating_sub(5_000_000);
+        let state = one(&[
+            "Id=talker.service",
+            "LoadState=loaded",
+            "ActiveState=active",
+            "SubState=running",
+            "UnitFileState=enabled",
+            "Description=talker.service",
+            "Result=success",
+            "NRestarts=2",
+            "ExecMainCode=1",
+            "ExecMainStatus=1",
+            &format!("ActiveEnterTimestampMonotonic={entered}"),
+        ]);
+        let up = state.active_for.expect("it is active");
+        assert!(
+            Duration::from_secs(5) <= up && up < Duration::from_secs(6),
+            "{up:?}"
+        );
+        assert_eq!(Some(2), state.restarts);
+        assert_eq!(
+            Some(Exit::Status(1)),
+            state.exit,
+            "what the run before ended in stays while this one runs"
+        );
+    }
+
+    #[test]
+    fn what_systemd_does_not_say_is_nothing_and_never_a_zero() {
+        // The properties rbm used to ask for alone, as a stand-in says them.
+        let state = one(&[
+            "Id=a.service",
+            "LoadState=loaded",
+            "ActiveState=active",
+            "SubState=running",
+            "UnitFileState=enabled",
+            "Description=A",
+        ]);
+        assert_eq!(None, state.restarts);
+        assert_eq!(None, state.active_for);
+        assert_eq!(None, state.result);
+        assert_eq!(None, state.exit);
+    }
+
+    #[test]
     fn the_state_of_every_unit_is_asked_in_one_call() {
         assert_eq!(
             [
                 "show",
                 "--no-pager",
-                "--property=Id,LoadState,ActiveState,SubState,UnitFileState,Description",
+                "--property=Id,LoadState,ActiveState,SubState,UnitFileState,Description,NRestarts,ActiveEnterTimestampMonotonic,Result,ExecMainCode,ExecMainStatus",
                 "--",
                 "a.service",
                 "b.service"
