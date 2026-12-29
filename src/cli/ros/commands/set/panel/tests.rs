@@ -2,11 +2,22 @@ use super::*;
 use crate::cli::test_support::text_shell;
 
 /// What the files have, by setting: a variable by its name, an option of
-/// colcon by its flag, the completion by its shell.
+/// colcon by its flag, the completion by its shell; nothing of systemd in
+/// WSL, which is not this machine.
 fn files(
     variables: &[(&'static str, &'static str)],
     options: &[(&'static str, Value)],
     installed: &[CompletionShell],
+) -> Current {
+    files_of_wsl(variables, options, installed, None)
+}
+
+/// [`files`], with what `/etc/wsl.conf` says of systemd, as its row spells it.
+fn files_of_wsl(
+    variables: &[(&'static str, &'static str)],
+    options: &[(&'static str, Value)],
+    installed: &[CompletionShell],
+    systemd: Option<&'static str>,
 ) -> Current {
     let variables = variables.to_vec();
     let options = options.to_vec();
@@ -25,6 +36,7 @@ fn files(
                 .map(|(_, value)| value.clone())
         }),
         completion: Box::new(move |shell| installed.contains(&shell)),
+        systemd: Box::new(move || systemd.map(str::to_string)),
     }
 }
 
@@ -373,5 +385,72 @@ fn what_is_typed_for_a_setting_comes_back_as_its_file_will_have_it() {
         error.message().contains("a whole number, or off"),
         "{}",
         error.message()
+    );
+}
+
+/// Whether the panel of this machine has the row of WSL: it is there on WSL.
+fn wsl_here() -> bool {
+    let (shell, _) = text_shell();
+    the_panel(&shell, &offered("42", true))
+        .rows()
+        .iter()
+        .any(|row| row.name == "WSL")
+}
+
+#[test]
+fn the_row_of_wsl_is_there_on_wsl_only_and_does_what_its_answers_say() {
+    let on_wsl = wsl_here();
+    assert_eq!(on_wsl, wsl::is_wsl());
+    assert_eq!(on_wsl, Setup::recommended("42", true, &[]).wsl.is_some());
+
+    // What a row stages, as the setup takes it.
+    assert_eq!(Some(Systemd::On), Systemd::named(Some("on")));
+    assert_eq!(Some(Systemd::Off), Systemd::named(Some("off")));
+    assert_eq!(Some(Systemd::Unset), Systemd::named(None));
+    assert_eq!(None, Systemd::named(Some("yes")));
+    if !on_wsl {
+        // The rest needs the row, which is this machine's to have.
+        return;
+    }
+    let (shell, _) = text_shell();
+    let start = offered("42", true);
+    let shells = [CompletionShell::Bash];
+    let mut unset = the_panel(&shell, &start);
+    unset.every(All::Recommended);
+    assert_eq!(
+        Some(Systemd::On),
+        unset.setup().unwrap().wsl,
+        "all recommended turns it on"
+    );
+    let setup = the_panel(&shell, &start)
+        .staged("systemd", Some("off"))
+        .setup()
+        .unwrap();
+    assert_eq!(Some(Systemd::Off), setup.wsl);
+
+    let mut on = Panel::with(
+        &shell,
+        &start,
+        &shells,
+        files_of_wsl(&[], &[], &[], Some("on")),
+    );
+    on.every(All::Defaults);
+    assert_eq!(None, on.setup().unwrap().wsl, "all defaults leaves it");
+    on.every(All::Clear);
+    assert_eq!(
+        Some(Systemd::Unset),
+        on.setup().unwrap().wsl,
+        "all clear takes it out"
+    );
+    // The heading stands over its row, after the completion of the shells.
+    let rows = the_panel(&shell, &start).rows();
+    let at = rows.iter().position(|row| row.name == "WSL").unwrap();
+    assert!(
+        rows[at].heading && rows[at + 1].name == "systemd",
+        "{rows:?}"
+    );
+    assert!(
+        rows[..at].iter().any(|row| row.name == "Shell completion"),
+        "{rows:?}"
     );
 }

@@ -620,6 +620,16 @@ fn plans_the_completion(home: &Path) -> bool {
 /// distribution so that it starts the same way everywhere, and with nobody to
 /// answer.
 fn unanswered(home: &Path, directory: &Path, arguments: &[&str]) -> Output {
+    in_a_session(home, directory, &[], arguments)
+}
+
+/// [`unanswered`], with `variables` in the environment of the run as well.
+fn in_a_session(
+    home: &Path,
+    directory: &Path,
+    variables: &[(&str, &str)],
+    arguments: &[&str],
+) -> Output {
     use std::os::unix::process::CommandExt;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
@@ -642,6 +652,7 @@ fn unanswered(home: &Path, directory: &Path, arguments: &[&str]) -> Output {
         .env_remove("ROS_DOMAIN_ID")
         .env_remove("ROS_DISTRO")
         .env_remove("AMENT_PREFIX_PATH")
+        .envs(variables.iter().copied())
         .current_dir(directory)
         .stdin(std::process::Stdio::null())
         .output()
@@ -1125,4 +1136,244 @@ fn a_panel_longer_than_the_terminal_shows_a_page_at_a_time() {
     );
     assert!(text.contains("pgup/pgdn"), "{text:?}");
     assert_eq!(Some(130), shown.code, "{text:?}");
+}
+
+/// `rbm set wsl` with the home directory of the test as its home, `/etc/wsl.conf`
+/// replaced by a file of the test's, and nobody to answer.
+fn set_wsl(home: &Path, conf: &Path, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
+        .args(arguments)
+        .env("HOME", home)
+        .env("RBM_WSL_CONF", conf)
+        .env_remove("SUDO_ASKPASS")
+        .current_dir(home)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// Whether this machine is WSL, as `rbm set wsl` tells it without a word: the
+/// refusal is not for a machine that is WSL.
+fn is_wsl() -> bool {
+    ["/proc/sys/kernel/osrelease", "/proc/version"]
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .any(|said| {
+            let said = said.to_lowercase();
+            said.contains("microsoft") || said.contains("wsl")
+        })
+        || Path::new("/run/WSL").exists()
+}
+
+#[test]
+fn wsl_is_refused_where_this_is_not_wsl() {
+    if is_wsl() {
+        return;
+    }
+    let home = home();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    let refused = command
+        .args(["set", "wsl"])
+        .env("HOME", home.path())
+        .env_remove("RBM_WSL_CONF")
+        .env_remove("SUDO_ASKPASS")
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    let shown = text(&refused);
+    assert!(
+        shown.contains("error: this machine is not WSL, and /etc/wsl.conf is its file")
+            && shown.contains("help: run it on WSL"),
+        "{shown}"
+    );
+    // The panel and `--recommended` are for every machine: nothing of WSL there.
+    let plain = unanswered(
+        home.path(),
+        home.path(),
+        &["set", "--recommended", "--dry-run"],
+    );
+    assert!(!text(&plain).contains("wsl.conf"), "{}", text(&plain));
+}
+
+#[test]
+fn wsl_writes_systemd_on_into_the_file_in_every_state() {
+    let home = home();
+    let conf = home.path().join("etc/wsl.conf");
+
+    // No file: two lines, and the dry run makes none.
+    let planned = set_wsl(home.path(), &conf, &["set", "wsl", "--dry-run"]);
+    assert!(planned.status.success(), "{}", text(&planned));
+    let shown = text(&planned);
+    assert!(
+        shown.contains(&format!("Planned {}", conf.display()))
+            && shown.contains("add: systemd=true"),
+        "{shown}"
+    );
+    assert!(!conf.exists());
+
+    // `--force` asks nothing; without it, nobody is there to answer, which is yes.
+    let forced = set_wsl(home.path(), &conf, &["set", "wsl", "-f"]);
+    assert!(forced.status.success(), "{}", text(&forced));
+    assert_eq!("[boot]\nsystemd=true\n", read(&conf));
+    let shown = text(&forced);
+    assert!(
+        shown.contains(&format!(
+            "Finished systemd on for WSL in {}",
+            conf.display()
+        )) && shown.contains("note: restart WSL for it: `wsl --shutdown` in PowerShell"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Turn systemd on"), "{shown}");
+
+    // On already: said, with what is left to do, and nothing is written.
+    let again = set_wsl(home.path(), &conf, &["set", "wsl"]);
+    assert!(again.status.success(), "{}", text(&again));
+    let shown = text(&again);
+    assert!(
+        shown.contains("Unchanged systemd is on for WSL already") && shown.contains("restart WSL"),
+        "{shown}"
+    );
+    assert_eq!("[boot]\nsystemd=true\n", read(&conf));
+
+    // The key where the section has it, in any spelling: changed on its line.
+    for (had, kept) in [
+        ("systemd=false\n", "systemd=true\n"),
+        ("systemd = FALSE\r\n", "systemd=true\r\n"),
+    ] {
+        let before = format!(
+            "# by hand\r\n[user]\r\ndefault = ros\r\n\r\n[boot]\r\n{kept}# the rest\r\n[network]\r\n"
+        );
+        std::fs::write(&conf, format!("# by hand\r\n[user]\r\ndefault = ros\r\n\r\n[boot]\r\n{had}# the rest\r\n[network]\r\n")).unwrap();
+        let set = set_wsl(home.path(), &conf, &["set", "wsl", "--force"]);
+        assert!(set.status.success(), "{had:?}: {}", text(&set));
+        assert!(!text(&set).contains("Unchanged"), "{}", text(&set));
+        assert_eq!(before, read(&conf), "{had:?}");
+    }
+
+    // No `[boot]` section: one at the end, and a file without a final newline keeps that.
+    std::fs::write(&conf, "[user]\ndefault = ros").unwrap();
+    let set = set_wsl(home.path(), &conf, &["set", "wsl", "--force"]);
+    assert!(set.status.success(), "{}", text(&set));
+    assert_eq!("[user]\ndefault = ros\n[boot]\nsystemd=true", read(&conf));
+    // `--global` says nothing to it: the file is the machine's. After the name
+    // clap refuses it; before the name it is `rbm set`'s own, and the command does.
+    let refused = set_wsl(home.path(), &conf, &["set", "wsl", "--global"]);
+    assert_eq!(Some(2), refused.status.code(), "{}", text(&refused));
+    let refused = set_wsl(home.path(), &conf, &["set", "--global", "wsl"]);
+    assert_eq!(Some(101), refused.status.code(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("leave `--global` out"),
+        "{}",
+        text(&refused)
+    );
+}
+
+/// The panel of `rbm set` as [`panel_pressing`] runs it, with `/etc/wsl.conf`
+/// replaced by `conf`: WSL by the stand-in of its file.
+fn panel_of_wsl(home: &Path, conf: &Path, presses: &[support::Pressed<'_>]) -> support::Shown {
+    let conf = conf.to_str().expect("a path of text");
+    let mut variables = panel_home(home);
+    variables.push(("RBM_WSL_CONF", conf.to_string()));
+    let variables: Vec<(&str, &str)> = variables
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    support::pressing(home, &variables, &["set"], presses, Some(TALL))
+}
+
+#[test]
+fn wsl_is_a_row_of_the_panel_on_wsl_only() {
+    use support::{ENTER, ESC, Pressed};
+
+    let home = home();
+    let conf = home.path().join("etc/wsl.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+
+    // Where this is not WSL, the panel has no such group.
+    if !is_wsl() {
+        let (shown, _) = panel(home.path(), ESC);
+        assert!(!shown.contains("WSL"), "{shown:?}");
+    }
+
+    // On WSL: the group and its row, saying what the file has.
+    let leave = |keys: &[u8]| {
+        panel_of_wsl(
+            home.path(),
+            &conf,
+            &[Pressed {
+                wait_for: Some("ROS_DOMAIN_ID"),
+                keys,
+            }],
+        )
+    };
+    let shown = leave(ESC);
+    {
+        let text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+        assert!(
+            text.contains("WSL") && text.contains("systemd") && text.contains("unset"),
+            "{text:?}"
+        );
+        assert_eq!(Some(130), shown.code, "{text:?}");
+        assert!(!conf.exists(), "Esc writes nothing: {text:?}");
+    }
+    for (had, said) in [
+        ("[boot]\nsystemd=false\n", "off"),
+        ("[boot]\nsystemd=true\n", "on"),
+    ] {
+        std::fs::write(&conf, had).unwrap();
+        let shown = leave(ESC);
+        let screen = support::plain(&String::from_utf8_lossy(&shown.bytes));
+        // The row says what the file has, whatever the width of the column of names.
+        let row = screen
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("systemd"))
+            .map(|rest| rest.trim().to_string())
+            .filter(|rest| !rest.is_empty());
+        assert_eq!(Some(said.to_string()), row, "{said}: {screen:?}");
+    }
+
+    // `--recommended` turns it on through the code of the subcommand, with no
+    // question: planned by a dry run, then written, and WSL to be restarted.
+    std::fs::write(&conf, "[boot]\nsystemd=false\n").unwrap();
+    let wsl = [("RBM_WSL_CONF", conf.to_str().unwrap())];
+    let planned = in_a_session(
+        home.path(),
+        home.path(),
+        &wsl,
+        &["set", "--recommended", "--dry-run"],
+    );
+    assert!(planned.status.success(), "{}", text(&planned));
+    let shown = text(&planned);
+    assert!(
+        shown.contains(&format!("Planned {}", conf.display()))
+            && shown.contains("set: systemd=true"),
+        "{shown}"
+    );
+    assert_eq!("[boot]\nsystemd=false\n", read(&conf));
+    let written = in_a_session(home.path(), home.path(), &wsl, &["set", "--recommended"]);
+    assert!(written.status.success(), "{}", text(&written));
+    assert_eq!("[boot]\nsystemd=true\n", read(&conf));
+    let shown = text(&written);
+    assert!(
+        shown.contains("Updated ") && shown.contains("note: restart WSL for it"),
+        "{shown}"
+    );
+    assert!(!shown.contains("open a new terminal"), "{shown}");
+    let again = in_a_session(home.path(), home.path(), &wsl, &["set", "--recommended"]);
+    assert!(
+        text(&again).contains("Unchanged everything is as asked for already"),
+        "{}",
+        text(&again)
+    );
+
+    // The panel: `all recommended` turns the row on, and saving writes it.
+    std::fs::write(&conf, "[boot]\nsystemd=false\n").unwrap();
+    let shown = leave(&[b"recommended", ENTER, SAVE].concat());
+    let shown_text = support::plain(&String::from_utf8_lossy(&shown.bytes));
+    assert_eq!(Some(0), shown.code, "{shown_text:?}");
+    assert!(shown_text.contains("on (was off)"), "{shown_text:?}");
+    assert_eq!("[boot]\nsystemd=true\n", read(&conf), "{shown_text:?}");
 }

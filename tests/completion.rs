@@ -340,10 +340,16 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
     // The subcommands come before the options, which keep their blocks.
     assert_eq!(
         concat!(
-            "ros2\ncompletion\nbuild\nhelp\n--recommended\n--force\n--dry-run\n--global\n",
+            "ros2\ncompletion\nbuild\n",
+            "wsl\nhelp\n--recommended\n--force\n--dry-run\n--global\n",
             "--color\n--verbose\n--quiet\n--help"
         ),
         offered("bash", &fixture.root, &["rbm", "set", ""])
+    );
+    // `wsl` writes the file of the machine: its two switches, and no file to act on.
+    assert_eq!(
+        "--force\n--dry-run\n--color\n--verbose\n--quiet\n--help",
+        offered("bash", &fixture.root, &["rbm", "set", "wsl", "--"])
     );
     // A switch of the command that asks nothing stands with the switches,
     // whatever it is called, and the short options take their blocks too.
@@ -834,6 +840,8 @@ fn completion_engine_answers_subcommands_flags_and_values() {
     // A subcommand of a subcommand, by its beginning, then what it takes.
     let nested_command = complete("bash", 2, &["rbm", "set", "co"]);
     assert_eq!("completion", stdout(&nested_command));
+    let wsl = complete("bash", 2, &["rbm", "set", "ws"]);
+    assert_eq!("wsl", stdout(&wsl));
     let nested = complete("bash", 3, &["rbm", "set", "completion", ""]);
     assert!(nested.status.success());
     for expected in ["generate", "install", "uninstall"] {
@@ -889,5 +897,10 @@ fn completion_engine_adds_descriptions_for_zsh_and_fish() {
         stdout(&fish).starts_with("completion\t"),
         "fish candidates were: {}",
         stdout(&fish)
+    );
+    let zsh = complete("zsh", 2, &["rbm", "set", "ws"]);
+    assert_eq!(
+        "wsl\tTurn systemd on in WSL: `systemd=true` under `[boot]` in /etc/wsl.conf\n",
+        stdout(&zsh)
     );
 }

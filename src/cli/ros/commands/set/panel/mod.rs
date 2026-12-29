@@ -25,12 +25,13 @@ use crate::cli::ros::inspect::distro::{Distro, ROS_ROOT};
 use crate::cli::ros::terminal::{Done, Row, Terminal, prompt};
 use crate::cli::shell::Shell;
 
-use super::{build, values};
+use super::{build, values, wsl};
 use build::values::Rule;
 use setting::{
     Answer, COLCON, Part, Setting, Staged, Target, about, answers, cmake_args, cmake_target,
     domain, domains, rmw, workers,
 };
+use wsl::Systemd;
 
 pub(super) use setting::All;
 
@@ -54,6 +55,8 @@ pub(super) struct Setup {
     pub(super) colcon: Vec<(String, Option<Value>)>,
     /// The shells whose completion is put in place, or taken out.
     pub(super) completion: Vec<(CompletionShell, Completion)>,
+    /// What is made of systemd in WSL; `None` where no row changed it.
+    pub(super) wsl: Option<Systemd>,
 }
 
 /// What is done with the completion of a shell.
@@ -68,8 +71,8 @@ pub(super) enum Completion {
 impl Setup {
     /// The values rbm recommends: the domain of the workspace, CycloneDDS
     /// where it is installed, the traffic of ROS on this machine alone, the
-    /// sources of a workspace linked into its install, and the completion in
-    /// place for every shell.
+    /// sources of a workspace linked into its install, the completion in
+    /// place for every shell, and systemd on where this is WSL.
     pub(super) fn recommended(domain: &str, cyclonedds: bool, shells: &[CompletionShell]) -> Self {
         let mut ros = vec![(DOMAIN.to_string(), Some(domain.to_string()))];
         if cyclonedds {
@@ -83,6 +86,7 @@ impl Setup {
                 .iter()
                 .map(|shell| (*shell, Completion::Install))
                 .collect(),
+            wsl: wsl::is_wsl().then_some(Systemd::On),
         }
     }
 }
@@ -99,6 +103,9 @@ pub(super) struct Current {
     pub(super) option: Read<Value>,
     /// Whether the completion of a shell is in place.
     pub(super) completion: Box<dyn Fn(CompletionShell) -> bool>,
+    /// What `/etc/wsl.conf` says of systemd, as its row spells it; `None`
+    /// where it says nothing.
+    pub(super) systemd: Box<dyn Fn() -> Option<String>>,
 }
 
 /// The panel over the settings: what each has in the files now, and what is
@@ -119,6 +126,7 @@ impl<'a> Panel<'a> {
     ) -> CliResult<Self> {
         let files = super::files(options)?;
         let colcon = build::set_now(options)?;
+        let conf = wsl::wsl_conf();
         Ok(Self::with(
             shell,
             start,
@@ -127,6 +135,10 @@ impl<'a> Panel<'a> {
                 variable: Box::new(move |variable| super::current(variable, &files)),
                 option: Box::new(move |option| colcon.get(&key(option)).cloned()),
                 completion: Box::new(completions::in_place),
+                systemd: Box::new(move || {
+                    let text = std::fs::read_to_string(&conf).unwrap_or_default();
+                    Some(wsl::state(&text).name().to_string())
+                }),
             },
         ))
     }
@@ -227,6 +239,25 @@ impl<'a> Panel<'a> {
             ));
         }
 
+        // On WSL, and only there: without systemd there is nothing to run the services.
+        if wsl::is_wsl() {
+            parts.push(Part::Heading("WSL"));
+            parts.push(Part::Setting(
+                Setting::picked(
+                    Target::Wsl,
+                    "systemd",
+                    "on starts systemd with WSL, which runs the services",
+                    (current.systemd)(),
+                    vec![
+                        Answer::set("on", "systemd starts with WSL"),
+                        Answer::set("off", "it does not start"),
+                        Answer::unset(),
+                    ],
+                )
+                .recommending(Some("on")),
+            ));
+        }
+
         parts.push(Part::Heading(""));
         parts.extend(ALL.into_iter().map(Part::All));
         parts.push(Part::Save);
@@ -312,6 +343,9 @@ impl<'a> Panel<'a> {
                         Completion::Remove
                     },
                 )),
+                Target::Wsl => {
+                    setup.wsl = Systemd::named(value.as_deref());
+                }
             }
         }
         Ok(setup)
@@ -397,6 +431,10 @@ pub(in crate::cli) fn run(recommended: bool, options: &Options, shell: &Shell) -
     }
     build::check(options, shell)?;
     super::check(options, shell)?;
+    // The row is there on WSL only, and the file of WSL is root's.
+    if wsl::is_wsl() {
+        wsl::check(options, shell)?;
+    }
 
     let start = Start::of();
     let shells = shells_of(&current_account()?);
@@ -426,8 +464,9 @@ pub(in crate::cli) fn run(recommended: bool, options: &Options, shell: &Shell) -
     apply(&setup, options, shell)
 }
 
-/// Write it all: the variables, the defaults of colcon, the completion. Where
-/// nothing was asked for and nothing changed, that is said.
+/// Write it all: the variables, the defaults of colcon, the completion, and
+/// systemd in WSL. Where nothing was asked for and nothing changed, that is
+/// said.
 fn apply(setup: &Setup, options: &Options, shell: &Shell) -> CliResult<()> {
     let mut changed = false;
     if !setup.ros.is_empty() {
@@ -437,9 +476,24 @@ fn apply(setup: &Setup, options: &Options, shell: &Shell) -> CliResult<()> {
         changed |= build::write(&setup.colcon, options, shell)?;
     }
     changed |= completion(&setup.completion, options, shell)?;
+    // Systemd turned on: WSL has to be started again for it, which opens a new shell too.
+    let mut restart = false;
+    if let Some(wanted) = setup.wsl
+        && wsl::write(wanted, options, shell)?
+    {
+        restart = wanted == Systemd::On;
+        changed = true;
+        if !options.dry_run {
+            shell.status("Updated", wsl::wsl_conf().display());
+        }
+    }
     if changed {
         if !options.dry_run {
-            shell.note("open a new terminal for the change to take effect");
+            shell.note(if restart {
+                wsl::RESTART
+            } else {
+                "open a new terminal for the change to take effect"
+            });
         }
     } else if options.dry_run {
         shell.status("Finished", "nothing would change");

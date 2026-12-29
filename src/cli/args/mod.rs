@@ -801,6 +801,11 @@ pub enum SetCommand {
         #[command(flatten)]
         plan: Plan,
     },
+    /// Turn systemd on in WSL: `systemd=true` under `[boot]` in /etc/wsl.conf
+    Wsl {
+        #[command(flatten)]
+        confirm: Confirmation,
+    },
 }
 
 /// On or off, as the flags of `rbm set build` take them.

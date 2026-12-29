@@ -119,6 +119,8 @@ pub(super) enum Target {
     Colcon(&'static str, Rule),
     /// The completion of a shell.
     Completion(CompletionShell),
+    /// systemd in WSL, by `/etc/wsl.conf`; the row is there on WSL only.
+    Wsl,
 }
 
 /// What a row says is to be written.
@@ -285,8 +287,10 @@ impl Setting {
             // What rbm recommends nothing for is left as it is.
             (All::Recommended, Staged::AsIs) => Staged::AsIs,
             (All::Recommended, Staged::Write(value)) => Staged::Write(value.clone()),
-            // The completion is left as it is.
-            (All::Defaults, _) if matches!(self.target, Target::Completion(_)) => Staged::AsIs,
+            // The completion is left as it is, and so is systemd in WSL: neither is ROS 2's or colcon's.
+            (All::Defaults, _) if matches!(self.target, Target::Completion(_) | Target::Wsl) => {
+                Staged::AsIs
+            }
             (All::Defaults, _) => Staged::Write(self.initial.clone()),
             (All::Clear, _) => Staged::Write(None),
         }

@@ -130,8 +130,9 @@ rbm upgrade --release    # the latest release again, whatever runs
 | Fedora 41, Rocky Linux 9, openSUSE Leap 15  | Yes       | Yes        | Package and installer checked in a container by hand, `scripts/verify-in-docker.sh`                 |
 | Arch Linux, Alpine 3.21                     | Yes       | Yes        | Package and installer checked in a container by hand, `scripts/verify-in-docker.sh`                 |
 | macOS 11 and later                          | Yes       | Yes        | Cross-built on Linux, Mach-O header checked per release; services with a stand-in for `launchctl`   |
+| WSL 2                                       | Yes       | Yes        | The same binary as Linux: systemd turned on by `rbm set wsl`; not run on a real WSL                 |
 
-The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos).
+The Linux binaries are static, so no particular glibc version is required. On macOS the services run under launchd, with the same commands: see [Can the services run on macOS?](#can-the-services-run-on-macos), and [Under WSL?](#under-wsl).
 
 | ROS                   | Status                                                                                                                                                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -162,7 +163,7 @@ sudo apt remove rbm
 rbm [OPTIONS] <COMMAND>
 ```
 
-Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine, and `rbm upgrade` for an install under `/usr/local`. The other commands run as anyone.
+Commands that change what the service manager runs need root, and ask for the password themselves when typed in a terminal: `rbm apply` is enough, `sudo` in front is not needed. From a script, where nobody could answer, such a command stops and says to rerun it with `sudo`, unless `SUDO_ASKPASS` names a program to ask with. A `--dry-run` changes nothing and needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already. `logs` and `status --long` ask the same way on systemd where this user may not read the journal of the machine, `rbm upgrade` for an install under `/usr/local`, and `rbm set wsl` for `/etc/wsl.conf`. The other commands run as anyone.
 
 | Command                                      | Short form  | What it does                                                                                                                     |
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -182,7 +183,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm logs [SERVICE…]`                        | `log`       | Follows the logs of the services                                                                                                 |
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
-| `rbm set ros2 … \| completion … \| build …`  |             | Sets up the shell for ROS 2: the DDS variables, the defaults of colcon and the completion; on a panel, or what rbm recommends    |
+| `rbm set ros2 … \| completion … \| …`        |             | The DDS variables, the defaults of colcon, the completion and systemd on in WSL; on a panel, or what rbm recommends              |
 | `rbm upgrade`                                |             | Replaces rbm with the latest release, where it was installed                                                                     |
 
 A short form is the same command under a shorter spelling: `rbm ls` is `rbm list`. It takes the same options, and it completes on its own.
@@ -203,7 +204,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `-c`, `--user`, `--global`  | Every command but `set` and `upgrade`                                                       | Which `rbm.toml` is worked on                                                          |
 | `-a`, `--all`               | `install`, `apply`, `uninstall`, and `start` with its kind                                  | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
 | `-f`, `--force`             | `init`, `install`, `apply`, `uninstall`, `prune`, `set`, `submodule add` and `remove`       | Take yes for every question, in `rbm set` what rbm recommends                          |
-| `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2` and `build`, and `upgrade`      | List what would be done without changing anything                                      |
+| `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2`, `build`, `wsl`, and `upgrade`  | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                               | As in Cargo: coloring, diagnostic details, no status lines                             |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`, `-l`, `--machine` and `--json` for `status`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
@@ -224,7 +225,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. On a workspace that is not built it offers to run `rbm build` first. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
-- **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own. See [Setting up the shell](#setting-up-the-shell-rbm-set).
+- **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own; `wsl` turns systemd on in WSL. See [Setting up the shell](#setting-up-the-shell-rbm-set).
 - **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
 
 ### Exit codes
@@ -254,7 +255,7 @@ Completion is dynamic. Each installed file is a small registration script that a
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm set build` offers `on` and `off` for each of its flags, and what colcon takes for the others, `off` with them; what the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
-- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion` and `build`, then `--recommended`, `--force`, `--dry-run` and `--global`.
+- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion`, `build` and `wsl`, then `--recommended`, `--force`, `--dry-run` and `--global`.
 - Options come in blocks, what the command sets first: `rbm set ros2 --<Tab>` offers `--domain-id`, `--rmw` and `--localhost-only`, then `--force`, `--dry-run` and `--global`, then what every command takes, and `--help` last.
 
 | Shell | Works after install                |
@@ -398,7 +399,7 @@ The defaults of colcon apply as well: an option written by [`rbm set build`](#de
 
 ## Setting up the shell (`rbm set`)
 
-`rbm set` opens a panel of what a shell needs to work with the services, each setting a row with what the files have now: the DDS variables, the defaults of `colcon build`, and the completion of each shell. The files are this user's; with `--global` they are those of the machine, and the password is asked for before the panel opens.
+`rbm set` opens a panel of what a shell needs to work with the services, each setting a row with what the files have now: the DDS variables, the defaults of `colcon build`, and the completion of each shell; on WSL, systemd as well. The files are this user's; with `--global` they are those of the machine, and the password is asked for before the panel opens.
 
 ```bash
 rbm set                  # the panel
@@ -417,10 +418,11 @@ rbm set --dry-run        # the panel too, where saving only lists what would be 
 | `ROS_LOCALHOST_ONLY`  | `1`, the traffic of ROS stays on this machine                   |
 | `--symlink-install`   | On: the sources are linked into the install                     |
 | Shell completion      | Installed, for the shells that are without it                   |
+| systemd in WSL        | On, on WSL: systemd starts with it and runs the services        |
 
 Where nobody can answer, as with `--recommended`, `--force` or without a terminal, the recommended values are written.
 
-`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. The subcommands do one of the three each, with options in place of the rows: `ros2` below, `completion` and `build`.
+`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. The subcommands do one of the three each, with options in place of the rows: `ros2` below, `completion` and `build`; `wsl` turns systemd on in WSL, below as well.
 
 ## ROS DDS environment (`rbm set ros2`)
 
@@ -493,6 +495,17 @@ rbm set build --global --symlink-install   # for every user of the machine
 - **For the whole machine**, `--global` writes `/etc/colcon/defaults.yaml`, as root, and points the shells of the machine at it with `COLCON_DEFAULTS_FILE` in `/etc/profile` and `/etc/environment`, in the block of rbm's: colcon has no file of its own for a machine. After a new terminal, every `colcon build` reads that file, whichever user runs it; in a shell pointed at it, `rbm set build` without `--global` refuses to write it and says why. A `colcon_defaults.yaml` in a workspace is read by colcon on top of it, for what is true there.
 
 The options of `set build` go after `build`, as `rbm set build --dry-run`.
+
+### WSL (`rbm set wsl`)
+
+WSL runs no systemd by default, so `rbm apply` has nothing to start the services with. `rbm set wsl` turns it on: it writes `systemd=true` into the `[boot]` section of `/etc/wsl.conf`, the file Windows reads when WSL starts, and asks for the password as every file of the machine does. Every other line of the file stays as it is, CRLF line endings included; where the key is there with another value it is changed on its line. On WSL the panel of `rbm set` has it as a row, which `all recommended` turns on, and `rbm set --recommended` writes it without a question. Elsewhere the command is refused, and `--force` writes the file anyway.
+
+```ini
+[boot]
+systemd=true
+```
+
+WSL reads the file when it starts, so the change waits for a restart: `wsl --shutdown` in PowerShell, then open the shell again. `rbm set wsl` says so when it is done.
 
 ## Init
 
@@ -857,6 +870,10 @@ A command that changes system services, or the files of the machine, needs root.
 
 The same is asked for a config file, or a shell startup file, that only root may write, for `logs` and `status --long` where this user may not read the journal of the machine, and for `rbm upgrade` of an install under `/usr/local`; joining the group `systemd-journal` spares the journal. A `--dry-run` changes nothing, so it needs no root, and neither does a command that finds its work done: `prune` with nothing to prune, `install` with every unit file in place already, `apply` with every service as its file wants it, `uninstall` with nothing installed, or `start` with its kind when every service is as asked already.
 
+### Under WSL?
+
+Yes, once systemd is on there, which it is not by default: run `rbm set wsl`, then `wsl --shutdown` in PowerShell and open the shell again. From then on `rbm apply` and the other commands work as on any Linux machine, with the files of the workspace where they are.
+
 ### Can the services run on macOS?
 
 Yes, under launchd. `rbm init` writes the file for it there, with `[launchd]` in place of `[systemd]`, and the commands are the same: `rbm apply` puts a plist per service into `/Library/LaunchDaemons`, brings the services up and enables them on boot. What a service prints goes to `/Library/Logs/rbm/<name>.log`, which `rbm logs` follows, as launchd has no journal. A service takes no `options` there, and one that needs capabilities runs as root.
@@ -911,7 +928,7 @@ src/
         │   ├── lifecycle.rs     # start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
         │   ├── submodule/       # status, add and remove
-        │   └── set/             # the ROS DDS variables, panel/ for the panel of rbm set, build/ for colcon's defaults
+        │   └── set/             # the ROS DDS variables, panel/ for the panel of rbm set, build/ for colcon's defaults, wsl.rs for systemd in WSL
         ├── config/              # rbm.toml: what it says, the nearest one, and editing it in place
         ├── deploy/              # the unit files and the plists, and the service manager brought in line with them
         │   ├── mod.rs           # install, apply, uninstall and prune, step by step

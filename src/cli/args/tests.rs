@@ -120,6 +120,7 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
         vec!["rbm", "-c", "x.toml", "set", "ros2", "--global"],
         vec!["rbm", "--global", "set", "completion", "install"],
         vec!["rbm", "--user", "set", "build"],
+        vec!["rbm", "--user", "set", "wsl"],
         vec!["rbm", "--user", "upgrade"],
     ] {
         let cli = parse_from(arguments.clone()).unwrap();
@@ -459,6 +460,30 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
             .to_string()
             .contains("is an option of `rbm set ros2`")
     );
+}
+
+#[test]
+fn set_wsl_takes_its_switches_after_its_name() {
+    fn wsl(arguments: &[&str]) -> Result<Confirmation, clap::Error> {
+        let mut all = vec!["rbm", "set", "wsl"];
+        all.extend(arguments);
+        let Commands::Set {
+            command: Some(SetCommand::Wsl { confirm }),
+            ..
+        } = parse_from(all)?.command
+        else {
+            panic!("expected `set wsl`")
+        };
+        Ok(confirm)
+    }
+
+    // The file of the machine: `--force` and `--dry-run`, and no scope of its own.
+    let confirm = wsl(&["-f", "-d"]).unwrap();
+    assert!(confirm.force && confirm.dry_run);
+    assert!(wsl(&["--global"]).is_err());
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+    let before = options(&["rbm", "set", "--force", "--dry-run", "wsl"]);
+    assert!(before.force && before.dry_run && !before.global);
 }
 
 #[test]

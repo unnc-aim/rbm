@@ -121,6 +121,12 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                     own.dry_run |= plan.dry_run;
                     set::build::run(settings, &own, shell)
                 }
+                Some(SetCommand::Wsl { confirm }) => {
+                    no_other(*recommended, "wsl")?;
+                    own.force |= confirm.force;
+                    own.dry_run |= confirm.dry_run;
+                    set::wsl::run(&own, shell)
+                }
             }
         }
         Commands::Install { services, .. } => units::install(options, shell, services),

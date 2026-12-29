@@ -10,12 +10,13 @@
 //! offers for it, is in [`values`]. The shell completion is written for a user
 //! by `rbm set completion`, which lives in
 //! [`crate::cli::completions`]; the defaults of colcon by `rbm set build`,
-//! which is [`build`].
+//! which is [`build`]; and systemd in WSL by `rbm set wsl`, which is [`wsl`].
 
 // The completion engine attaches the completers to the flags of the command.
 pub(in crate::cli) mod build;
 pub(in crate::cli) mod panel;
 pub(in crate::cli) mod values;
+pub(in crate::cli) mod wsl;
 
 use std::path::PathBuf;
 
