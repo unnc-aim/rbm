@@ -110,7 +110,7 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
         "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
         "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
         "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
-        "# options.CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# options.AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\"",
+        "# options.CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# options.AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# # Keys of the [Unit] section, as systemd names them.\n# unit.After = \"docker.service\"",
         "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
         "# requires = [\"soem-bringup\"]",
         "# command = \"ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml\"",
@@ -198,6 +198,10 @@ fn what_the_file_offers_reads_once_taken_in() {
     );
     let bridge = own(&["foxglove-bridge"]).unwrap();
     assert_eq!(Policy::Manual, bridge.stop);
+    assert_eq!(
+        vec![("After".to_string(), vec!["docker.service".to_string()])],
+        soem.unit_keys
+    );
     let vision = own(&["sp-vision-autoaim"]).unwrap();
     assert_eq!(
         vec![
@@ -378,6 +382,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "# command = \"ros2 launch robot_bringup robot.launch.py\"",
         "# requires = [\"power\"]",
         "# options.CPUAffinity = \"2 3\"\n# options.Nice = -10",
+        "# unit.After = \"docker.service\"",
         "# user = \"root\"",
         "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]",
         "# restart = \"always\"",

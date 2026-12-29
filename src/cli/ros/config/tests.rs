@@ -450,6 +450,167 @@ fn a_service_sets_the_service_section_through_a_table() {
 }
 
 #[test]
+fn a_service_sets_the_unit_section_through_dotted_keys() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let keys = vec![
+        (
+            "BindsTo".to_string(),
+            vec!["docker.service".to_string(), "docker.socket".to_string()],
+        ),
+        ("After".to_string(), vec!["docker.service".to_string()]),
+        ("OnFailure".to_string(), vec!["report.service".to_string()]),
+    ];
+    // A string or an array of strings, a key on a line, in the order written.
+    write(
+        &path,
+        "[[services]]\nname = \"bridge\"\ncommand = \"a\"\n\
+         unit.BindsTo = [\"docker.service\", \"docker.socket\"]\n\
+         unit.After = \"docker.service\"\n\
+         unit.OnFailure = \"report.service\"\n",
+    );
+    assert_eq!(
+        keys,
+        Workspace::open(&path).unwrap().units().remove(0).unit_keys
+    );
+    // As a table of its own, which TOML reads the same.
+    write(
+        &path,
+        "[[services]]\nname = \"bridge\"\ncommand = \"a\"\n[services.unit]\n\
+         BindsTo = [\"docker.service\", \"docker.socket\"]\nAfter = \"docker.service\"\n\
+         OnFailure = \"report.service\"\n",
+    );
+    assert_eq!(
+        keys,
+        Workspace::open(&path).unwrap().units().remove(0).unit_keys
+    );
+    // A service without them has none.
+    write(&path, "[[services]]\nname = \"bridge\"\ncommand = \"a\"\n");
+    assert!(
+        Workspace::open(&path)
+            .unwrap()
+            .units()
+            .remove(0)
+            .unit_keys
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_key_of_the_unit_section_is_refused_at_its_place_with_what_to_do() {
+    for (text, message, pointed, help) in [
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nunit.after = \"b.service\"\n",
+            "`after` is not the name of a key of the `[Unit]` section",
+            "after",
+            "systemd names its keys with a capital letter first, as `After` and `BindsTo`",
+        ),
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nunit.Description = \"A\"\n",
+            "`unit.Description` is written by rbm itself",
+            "Description",
+            "`description` of the service is written as `Description=`",
+        ),
+        (
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\nunit.Requires = [\"b\"]\n",
+            "`unit.Requires` is written by rbm itself",
+            "Requires",
+            "`requires` of the service is written as `Requires=`, and its names land in `After=`",
+        ),
+    ] {
+        let error =
+            Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).unwrap_err();
+        assert_eq!(message, error.message, "{text}");
+        assert_eq!(text.rfind(pointed), error.offset, "{text}");
+        assert_eq!(pointed.len(), error.length, "{text}");
+        assert_eq!(Some(help.to_string()), error.help, "{text}");
+    }
+
+    // Read through `Workspace::open`, the error points at the key and says
+    // what rbm does with it.
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\nunit.Description = \"A\"\n",
+    );
+    let error = Workspace::open(&path).unwrap_err();
+    assert!(
+        error
+            .message()
+            .ends_with(":4:6: `unit.Description` is written by rbm itself"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        Some("`description` of the service is written as `Description=`"),
+        error.help_text()
+    );
+    // A file refused for anything else says nothing to do, as before.
+    write(
+        &path,
+        "[[services]]\nname = \"a\"\ncommand = \"a\"\noptions = { a-b = 1 }\n",
+    );
+    assert_eq!(None, Workspace::open(&path).unwrap_err().help_text());
+}
+
+#[test]
+fn a_key_of_the_unit_section_takes_strings_that_name_something() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    for (line, expected) in [
+        (
+            "unit.After = 5\n",
+            "invalid type: integer `5`, expected a string or an array of strings",
+        ),
+        (
+            "unit.After = [\"a.service\", 5]\n",
+            "invalid type: integer `5`, expected a string",
+        ),
+        (
+            "unit.After = { BindsTo = \"a.service\" }\n",
+            "invalid type: map, expected a string or an array of strings",
+        ),
+        (
+            "unit.After = \"a\\nb\"\n",
+            "a: the value of `unit.After` must fit on one line",
+        ),
+        ("unit.After = \"\"\n", "a: `unit.After` must not be empty"),
+        ("unit.After = []\n", "a: `unit.After` must not be empty"),
+    ] {
+        write(
+            &path,
+            &format!("[[services]]\nname = \"a\"\ncommand = \"a\"\n{line}"),
+        );
+        let error = Workspace::open(&path).unwrap_err();
+        assert!(
+            error.message().ends_with(&format!(": {expected}")),
+            "{}",
+            error.message()
+        );
+    }
+}
+
+#[test]
+fn under_launchd_a_service_takes_no_keys_of_the_unit_section() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(
+        &path,
+        "[launchd]\nplist_dir = \"/Library/LaunchDaemons\"\n\
+         [[services]]\nname = \"a\"\ncommand = \"a\"\nunit.After = \"b\"\n",
+    );
+    let error = Workspace::open(&path).unwrap_err();
+    assert!(
+        error.message().ends_with(
+            ": a: `unit.After` is a key of systemd's `[Unit]` section; launchd has none"
+        ),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
 fn a_table_reads_over_several_lines_whichever_way_toml_writes_one() {
     let root = TempDir::new().unwrap();
     let path = root.path().join(FILE_NAME);

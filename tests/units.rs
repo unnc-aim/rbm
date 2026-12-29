@@ -362,6 +362,84 @@ fn an_uninstall_with_nothing_in_place_says_so_and_runs_nothing() {
     assert_eq!(shown, calls(&log));
 }
 
+#[test]
+fn the_keys_a_service_gives_the_unit_section_land_in_its_unit_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("ws");
+    let units = temp.path().join("units");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let config = workspace.join("rbm.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[systemd]\nunit_dir = \"{}\"\n\n\
+             [[services]]\nname = \"bridge\"\ncommand = \"b\"\nrequires = [\"docker\"]\n\
+             unit.After = [\"docker.socket\", \"docker.service\"]\n\
+             unit.BindsTo = \"docker.service\"\nunit.PartOf = \"docker.service\"\n\n\
+             [[services]]\nname = \"docker\"\ncommand = \"d\"\n",
+            units.display()
+        ),
+    )
+    .unwrap();
+    let log = temp.path().join("systemctl.log");
+    support::fake_systemctl(temp.path(), &log);
+    let systemctl = temp.path().join("systemctl");
+
+    // The lines of rbm, then the keys of the service in the order of the
+    // file: a key once, so `After` carries the names of rbm first and
+    // `docker.service` once.
+    let applied = run(&workspace, &systemctl, &["apply"]);
+    assert!(applied.status.success(), "{}", text_of(&applied));
+    let unit = std::fs::read_to_string(units.join("bridge.service")).unwrap();
+    assert!(
+        unit.starts_with(concat!(
+            "[Unit]\n",
+            "Description=bridge.service\n",
+            "Requires=docker.service\n",
+            "After=network-online.target docker.service docker.socket\n",
+            "Wants=network-online.target\n",
+            "BindsTo=docker.service\n",
+            "PartOf=docker.service\n",
+            "\n[Service]\n",
+        )),
+        "{unit}"
+    );
+
+    // A key changed: a dry run plans the file and writes nothing; applied,
+    // the file says the new line, and the service is restarted as it runs.
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace(
+            "unit.BindsTo = \"docker.service\"",
+            "unit.BindsTo = \"docker.socket\"",
+        ),
+    )
+    .unwrap();
+    systemd_says(&log, &[("bridge.service", "active", "enabled")]);
+    clear(&log);
+    let planned = run(&workspace, &systemctl, &["apply", "--dry-run"]);
+    assert!(planned.status.success(), "{}", text_of(&planned));
+    assert_eq!(
+        unit,
+        std::fs::read_to_string(units.join("bridge.service")).unwrap()
+    );
+    let written = run(&workspace, &systemctl, &["apply"]);
+    assert!(written.status.success(), "{}", text_of(&written));
+    assert!(
+        std::fs::read_to_string(units.join("bridge.service"))
+            .unwrap()
+            .contains("\nBindsTo=docker.socket\n"),
+        "{}",
+        text_of(&written)
+    );
+    assert!(
+        calls(&log).contains("restart -- bridge.service"),
+        "{}",
+        calls(&log)
+    );
+}
+
 /// What systemd says of `units` from now on, each as `(unit, active,
 /// enabled)`.
 fn systemd_says(log: &Path, units: &[(&str, &str, &str)]) {

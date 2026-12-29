@@ -58,7 +58,8 @@ pub(super) fn with_notes(machine: &Machine) -> String {
 #    first. Example: if A requires B, unit A gets Requires=B and After=B.
 # 3) a service can set `options`, settings of the [Service] section, as systemd
 #    takes them: options = {{ CPUAffinity = "1 2", Nice = -5 }} on one line, or
-#    options.CPUAffinity = "1 2" on a line of its own.
+#    options.CPUAffinity = "1 2" on a line of its own. The keys of the [Unit]
+#    section go under `unit`, as systemd names them: unit.After = "docker.service".
 # 4) a service can set `enable = false` to start it with the others, but
 #    not on boot.
 # 5) a service can set `start = "manual"` to leave it out of apply, start,
@@ -108,6 +109,8 @@ wanted_by = "multi-user.target"
 # # Settings of the [Service] section, as systemd takes them, a line each.
 # options.CapabilityBoundingSet = "CAP_NET_RAW CAP_NET_ADMIN"
 # options.AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN"
+# # Keys of the [Unit] section, as systemd names them.
+# unit.After = "docker.service"
 # # Or `user = "root"`, to run it as root instead.
 #
 # Example of a service that:
@@ -181,6 +184,8 @@ pub(super) fn without_notes(machine: &Machine) -> String {
 # # Settings of the [Service] section, as systemd takes them, a line each.
 # options.CPUAffinity = "2 3"
 # options.Nice = -10
+# # Keys of the [Unit] section, as systemd names them.
+# unit.After = "docker.service"
 # # Run as root, in place of whoever deploys this file.
 # user = "root"
 # # In place of the `source_scripts` of [default]; a relative path starts at

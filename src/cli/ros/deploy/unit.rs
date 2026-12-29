@@ -29,6 +29,9 @@ use crate::cli::ros::config::{Dialect, Unit, dialect_of};
 
 const MANAGED: &str = "# Managed by rbm from ";
 const CHECKSUM: &str = "# rbm checksum: ";
+/// The keys of the `[Unit]` section that rbm writes for every unit, so that
+/// the names a service gives them under `unit` join their line.
+const ADDED_TO: [&str; 2] = ["After", "Wants"];
 
 /// The unit as systemd reads it, without the lines of rbm.
 pub fn body(unit: &Unit) -> String {
@@ -38,12 +41,29 @@ pub fn body(unit: &Unit) -> String {
     if !unit.requires.is_empty() {
         text.push_str(&format!("Requires={}\n", unit.requires.join(" ")));
     }
-    let after = std::iter::once("network-online.target")
-        .chain(unit.requires.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ");
-    text.push_str(&format!("After={after}\n"));
-    text.push_str("Wants=network-online.target\n");
+    // A key is written once: the names a service gives `After` and `Wants`
+    // under `unit` follow those of rbm on their line; its other keys get a
+    // line each after the lines of rbm, in the order of the file.
+    text.push_str(&format!(
+        "After={}\n",
+        joined(
+            unit,
+            "After",
+            std::iter::once("network-online.target")
+                .chain(unit.requires.iter().map(String::as_str))
+        )
+    ));
+    text.push_str(&format!(
+        "Wants={}\n",
+        joined(unit, "Wants", ["network-online.target"])
+    ));
+    for (key, names) in unit
+        .unit_keys
+        .iter()
+        .filter(|(key, _)| !ADDED_TO.contains(&key.as_str()))
+    {
+        text.push_str(&format!("{}={}\n", key, names.join(" ")));
+    }
 
     text.push_str("\n[Service]\n");
     text.push_str("Type=simple\n");
@@ -96,6 +116,22 @@ pub fn render(unit: &Unit) -> String {
         UNIT_FOOTER.join("\n")
     );
     format!("{written}{CHECKSUM}{}\n", checksum(&written))
+}
+
+/// The words of the line of `key` in the `[Unit]` section: those rbm writes
+/// itself, then the names the service gives the key under `unit`, a name once.
+fn joined<'a>(unit: &'a Unit, key: &str, own: impl IntoIterator<Item = &'a str>) -> String {
+    let mut names: Vec<&str> = own.into_iter().collect();
+    for (said, words) in &unit.unit_keys {
+        if said == key {
+            for word in words {
+                if !names.contains(&word.as_str()) {
+                    names.push(word);
+                }
+            }
+        }
+    }
+    names.join(" ")
 }
 
 /// What a unit file on disk says about itself.
@@ -538,6 +574,57 @@ command = "ros2 run power on"
             text.contains("Restart=on-abnormal\nRestartSec=10\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_keys_a_service_gives_the_unit_section_follow_the_lines_of_rbm() {
+        let unit = unit(
+            "[[services]]\nname = \"bridge\"\ncommand = \"a\"\nrequires = [\"docker\"]\n\
+             unit.BindsTo = [\"docker.service\", \"docker.socket\"]\n\
+             unit.After = [\"docker.service\", \"network-online.target\"]\n\
+             unit.OnFailure = \"report.service\"\n\
+             unit.Wants = \"docker.socket\"\n\n\
+             [[services]]\nname = \"docker\"\ncommand = \"b\"\n",
+        );
+        // The lines of rbm first, a key once: the names of `After` and `Wants`
+        // join theirs, a name once; the other keys follow, in the order of the
+        // file.
+        assert!(
+            body(&unit).starts_with(concat!(
+                "[Unit]\n",
+                "Description=bridge.service\n",
+                "Requires=docker.service\n",
+                "After=network-online.target docker.service\n",
+                "Wants=network-online.target docker.socket\n",
+                "BindsTo=docker.service docker.socket\n",
+                "OnFailure=report.service\n",
+                "\n[Service]\n",
+            )),
+            "{}",
+            body(&unit)
+        );
+    }
+
+    #[test]
+    fn a_key_of_the_unit_section_is_part_of_what_the_unit_file_says() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("rbm.toml");
+        let file = root.path().join("a.service");
+        let text = |keys: &str| format!("[[services]]\nname = \"a\"\ncommand = \"a\"\n{keys}");
+        std::fs::write(&path, text("unit.PartOf = \"b.service\"\n")).unwrap();
+        let with = Workspace::open(&path).unwrap().units().remove(0);
+        std::fs::write(&path, text("")).unwrap();
+        let without = Workspace::open(&path).unwrap().units().remove(0);
+
+        // A file written with the key reads the same as the unit that has it,
+        // and not as the unit without it: one written before the key was given
+        // says another unit.
+        std::fs::write(&file, render(&with)).unwrap();
+        assert!(reads_the_same(&file, &with));
+        assert!(!reads_the_same(&file, &without));
+        std::fs::write(&file, render(&without)).unwrap();
+        assert!(reads_the_same(&file, &without));
+        assert!(!reads_the_same(&file, &with));
     }
 
     /// The name of the primary group of `user`.

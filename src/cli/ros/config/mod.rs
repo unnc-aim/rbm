@@ -192,6 +192,10 @@ pub struct Service {
     /// them: a line each, in the order written.
     #[serde(default)]
     pub options: IndexMap<String, Variable>,
+    /// Keys of the `[Unit]` section, as systemd names them: `unit.After =
+    /// "a.service"`, a `Key=` line each, in the order written.
+    #[serde(default)]
+    pub unit: IndexMap<String, Words>,
     #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
@@ -265,6 +269,65 @@ impl<'de> Deserialize<'de> for Variable {
     }
 }
 
+/// The value of a key of the `[Unit]` section as written: a string, or an
+/// array of strings, which are the words of one `Key=` line, a space between
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Words(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for Words {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Words;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a string or an array of strings")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Words, E> {
+                Ok(Words(vec![text.to_string()]))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Words, A::Error> {
+                let mut words = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
+                while let Some(word) = sequence.next_element::<String>()? {
+                    words.push(word);
+                }
+                Ok(Words(words))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// The keys of the `[Unit]` section rbm writes itself, and what becomes of
+/// each: a service cannot say them under `unit`, as no key is written twice.
+const OWN_KEYS: [(&str, &str); 2] = [
+    (
+        "Description",
+        "`description` of the service is written as `Description=`",
+    ),
+    (
+        "Requires",
+        "`requires` of the service is written as `Requires=`, and its names land in `After=`",
+    ),
+];
+
+/// Whether `key` can name a key of the `[Unit]` section, as systemd names
+/// them: letters and digits, starting with a capital letter.
+fn is_unit_key(key: &str) -> bool {
+    let mut characters = key.chars();
+    characters
+        .next()
+        .is_some_and(|character| character.is_ascii_uppercase())
+        && characters.all(|character| character.is_ascii_alphanumeric())
+}
+
 fn yes() -> bool {
     true
 }
@@ -284,6 +347,10 @@ pub struct Unit {
     pub requires: Vec<String>,
     /// The settings of the `[Service]` section, each a `Key=value` line.
     pub options: Vec<(String, String)>,
+    /// The keys of the `[Unit]` section the service names under `unit`, in
+    /// the order written: each a `Key=` line after those of rbm, except that
+    /// the names of `After` and `Wants` join the lines of rbm.
+    pub unit_keys: Vec<(String, Vec<String>)>,
     pub user: String,
     pub group: Option<String>,
     pub home: Option<PathBuf>,
@@ -329,6 +396,8 @@ pub struct ConfigError {
     /// Where in the file, the offset of the first byte concerned.
     pub offset: Option<usize>,
     pub length: usize,
+    /// What to do instead, when the refusal has something to say.
+    pub help: Option<String>,
 }
 
 impl Workspace {
@@ -352,7 +421,8 @@ impl Workspace {
         let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
         Self::parse(&directory, &path, &text).map_err(|error| {
             let shown = path.display().to_string();
-            match error.offset {
+            let help = error.help.clone();
+            let error = match error.offset {
                 Some(offset) => {
                     let (line, column) = line_and_column(&text, offset);
                     CliError::with_details(
@@ -363,6 +433,11 @@ impl Workspace {
                 None => {
                     CliError::with_details(format!("{shown}: {}", error.message), String::new())
                 }
+            };
+            // A refusal that says what to do instead keeps saying it.
+            match help {
+                Some(help) => error.help(help),
+                None => error,
             }
         })
     }
@@ -372,6 +447,9 @@ impl Workspace {
         // points at the one it stops at.
         let document = toml_edit::Document::parse(text.to_owned())
             .map_err(|error: toml_edit::TomlError| refused(error.message(), error.span()))?;
+        // The keys under `unit` are read off the document, which knows where
+        // each of them is written.
+        check_unit_keys(&document)?;
         let file: File = toml_edit::de::from_document::<File>(document)
             .map_err(|error: toml_edit::de::Error| refused(error.message(), error.span()))?;
         let mut workspace = Workspace {
@@ -409,6 +487,7 @@ impl Workspace {
                     ),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             if Path::new(&service.name)
@@ -419,6 +498,7 @@ impl Workspace {
                     message: format!("{} is not a service unit", service.name),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             if service.command.trim().is_empty() {
@@ -426,6 +506,7 @@ impl Workspace {
                     message: format!("{}: command must not be empty", service.name),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             if service
@@ -437,6 +518,7 @@ impl Workspace {
                     message: format!("{}: description must fit on one line", service.name),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             if let Some(key) = service.options.keys().find(|key| !is_setting_name(key)) {
@@ -444,6 +526,7 @@ impl Workspace {
                     message: format!("{key} is not the name of a setting"),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             if let Some((key, _)) = service
@@ -458,7 +541,28 @@ impl Workspace {
                     ),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
+            }
+            for (key, words) in &service.unit {
+                let wrong = if words.0.iter().any(|word| word.contains('\n')) {
+                    Some(format!(
+                        "{}: the value of `unit.{key}` must fit on one line",
+                        service.name
+                    ))
+                } else if words.0.is_empty() || words.0.iter().any(|word| word.trim().is_empty()) {
+                    Some(format!("{}: `unit.{key}` must not be empty", service.name))
+                } else {
+                    None
+                };
+                if let Some(message) = wrong {
+                    return Err(ConfigError {
+                        message,
+                        offset: None,
+                        length: 0,
+                        help: None,
+                    });
+                }
             }
             for script in service.source_scripts.iter().flatten() {
                 if script.trim().is_empty() {
@@ -466,6 +570,7 @@ impl Workspace {
                         message: format!("{}: source scripts must not be empty", service.name),
                         offset: None,
                         length: 0,
+                        help: None,
                     });
                 }
             }
@@ -478,6 +583,7 @@ impl Workspace {
                     message: format!("{key} is not a variable name"),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             let name = unit_file_name(&service.name);
@@ -487,6 +593,7 @@ impl Workspace {
                         message: format!("{name} cannot require itself"),
                         offset: None,
                         length: 0,
+                        help: None,
                     });
                 }
                 if !declared.contains(&unit_file_name(dependency)) {
@@ -494,6 +601,7 @@ impl Workspace {
                         message: format!("{name} requires {dependency}, which is not defined"),
                         offset: None,
                         length: 0,
+                        help: None,
                     });
                 }
                 *dependency = unit_file_name(dependency);
@@ -503,12 +611,54 @@ impl Workspace {
                     message: format!("{name} is defined twice"),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
             seen.push(name);
         }
         Ok(())
     }
+}
+
+/// Every key under `unit` is a key of the `[Unit]` section as systemd names
+/// it, and none that rbm writes itself. The error points at the key and says
+/// what to do instead.
+fn check_unit_keys(document: &toml_edit::Document<String>) -> Result<(), ConfigError> {
+    let services: Vec<&dyn toml_edit::TableLike> = match document.get("services") {
+        Some(toml_edit::Item::ArrayOfTables(services)) => services
+            .iter()
+            .map(|service| service as &dyn toml_edit::TableLike)
+            .collect(),
+        Some(toml_edit::Item::Value(toml_edit::Value::Array(services))) => services
+            .iter()
+            .filter_map(toml_edit::Value::as_inline_table)
+            .map(|service| service as &dyn toml_edit::TableLike)
+            .collect(),
+        _ => Vec::new(),
+    };
+    for service in services {
+        let Some(unit) = service.get("unit").and_then(toml_edit::Item::as_table_like) else {
+            continue;
+        };
+        for (name, _) in unit.iter() {
+            let (message, help) = match OWN_KEYS.iter().find(|(own, _)| *own == name) {
+                Some((_, becomes)) => (
+                    format!("`unit.{name}` is written by rbm itself"),
+                    (*becomes).to_string(),
+                ),
+                None if !is_unit_key(name) => (
+                    format!("`{name}` is not the name of a key of the `[Unit]` section"),
+                    "systemd names its keys with a capital letter first, as `After` and `BindsTo`"
+                        .to_string(),
+                ),
+                None => continue,
+            };
+            let mut error = refused(&message, unit.key(name).and_then(toml_edit::Key::span));
+            error.help = Some(help);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 impl Systemd {
@@ -552,6 +702,7 @@ impl File {
                     message: "source scripts must not be empty".to_string(),
                     offset: None,
                     length: 0,
+                    help: None,
                 });
             }
         }
@@ -565,6 +716,7 @@ impl File {
                 message: format!("{key} is not a variable name"),
                 offset: None,
                 length: 0,
+                help: None,
             });
         }
         // A submodule is named by its path below the file, at any depth: as
@@ -583,6 +735,7 @@ impl File {
                 ),
                 offset: None,
                 length: 0,
+                help: None,
             });
         }
         if self.systemd.given() && self.launchd.given() {
@@ -590,6 +743,7 @@ impl File {
                 message: "the file has a `[systemd]` section and a `[launchd]` one: it is for one manager".to_string(),
                 offset: None,
                 length: 0,
+                help: None,
             });
         }
         // A file for launchd by what it says, or by the machine it is on.
@@ -608,6 +762,7 @@ impl File {
             message,
             offset: None,
             length: 0,
+            help: None,
         };
         if path.display().to_string().contains("--") {
             return Err(refused(format!(
@@ -620,6 +775,11 @@ impl File {
             if let Some(key) = service.options.keys().next() {
                 return Err(of(format!(
                     "`options` are settings of systemd; launchd has none, `{key}` included"
+                )));
+            }
+            if let Some(key) = service.unit.keys().next() {
+                return Err(of(format!(
+                    "`unit.{key}` is a key of systemd's `[Unit]` section; launchd has none"
                 )));
             }
             let restart = filled(service.restart.as_deref(), "on-failure");
@@ -774,6 +934,11 @@ impl Workspace {
                 .options
                 .iter()
                 .map(|(key, value)| (key.clone(), value.0.clone()))
+                .collect(),
+            unit_keys: service
+                .unit
+                .iter()
+                .map(|(key, words)| (key.clone(), words.0.clone()))
                 .collect(),
             group: service
                 .group
@@ -1149,6 +1314,7 @@ fn refused(message: &str, span: Option<std::ops::Range<usize>>) -> ConfigError {
         message: first_line(message),
         offset: span.as_ref().map(|span| span.start),
         length: span.as_ref().map_or(0, |span| span.end - span.start),
+        help: None,
     }
 }
 

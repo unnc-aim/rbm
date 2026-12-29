@@ -525,7 +525,7 @@ An existing `rbm.toml` is only written again with `--force`. `--user` and `--glo
 | `plist_dir`  | `/Library/LaunchDaemons`  | Where the plists go                                 |
 | `log_dir`    | `/Library/Logs/rbm`       | Where each service writes its log, as `<name>.log`  |
 
-Under launchd `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order `rbm apply` starts the services in; and a service takes no `options`, as launchd has no settings to pass on: one that needs capabilities runs as root.
+Under launchd `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order `rbm apply` starts the services in; and a service takes no `options` and no `unit` keys, as launchd has no settings to pass on: one that needs capabilities runs as root.
 
 ### `default` — what every service takes
 
@@ -561,6 +561,7 @@ A service becomes `<name>.service`, a daemon called `<name>` under launchd. Only
 | `description`                              | no      | the unit name   | What systemd shows for the unit                                                                     |
 | `requires`                                 | no      | `[]`            | Services of the same file that must be up first: `Requires=` and `After=`                           |
 | `options`                                  | no      | `{}`            | Settings of the `[Service]` section as `{ Key = "value" }`, a `Key=value` line each                 |
+| `unit`                                     | no      | `{}`            | Keys of the `[Unit]` section as `unit.Key = "value"`, a `Key=` line each after those of rbm         |
 | `user`, `group`, `home`, `source_scripts`  | no      | of `[default]`  | What `[default]` says, for this service alone; `source_scripts` in place of its list                |
 | `environment`                              | no      | of `[default]`  | Variables on top of the `environment` of `[default]`, as `{ KEY = "value" }`                        |
 | `restart`, `restart_sec`                   | no      | of `[default]`  | `Restart=` and `RestartSec=` for this unit alone, in place of `[default]`                           |
@@ -569,6 +570,8 @@ A service becomes `<name>.service`, a daemon called `<name>` under launchd. Only
 | `stop`                                     | no      | `auto`          | `manual`: stopped, disabled or removed only when named, and left running by `apply`                 |
 
 `options` holds each setting once, as a table does: one that systemd takes several times, such as `ExecStartPre`, combines them on one line, through `/bin/sh -c`; variables go in `environment`. As with `environment`, `options = { Key = "value" }` on one line, `options.Key = "value"` on a line each and a `[services.options]` table read the same.
+
+`unit` names the keys of the `[Unit]` section as systemd does, with a capital letter first: `unit.After = "docker.service"`, or an array of names, which make one `Key=` line each after the lines of rbm, in the order written. No key is written twice: the names of `After` and `Wants` join the lines rbm writes, and `Description` and `Requires` are refused, as the `description` and the `requires` of the service say what goes there. As with `options`, `unit.Key = "value"` on a line each and a `[services.unit]` table read the same.
 
 #### On-demand and keep-running services
 
@@ -653,7 +656,7 @@ command = "ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml"
 description = "TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)"
 options.CPUAffinity = "1 2 3"  # Example of setting CPU affinity for a service
 
-# The demo nodes of ROS 2: as simple as a service gets.
+# The demo nodes of ROS 2: talker is as simple as a service gets.
 [[services]]
 name = "talker"
 command = "ros2 run demo_nodes_cpp talker"
@@ -663,9 +666,12 @@ description = "ROS 2 demo: publishes Hello World"
 name = "listener"
 command = "ros2 run demo_nodes_cpp listener"
 description = "ROS 2 demo: hears what the talker says"
+# Optional: keys of the [Unit] section, as systemd names them. The names of
+# `After` join the `After=` line rbm writes: the listener starts after the talker.
+unit.After = "talker.service"
 ```
 
-This demonstrates: where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes with nothing but a `name`, a `command` and a `description`.
+This demonstrates: where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `unit.After` for an order of one's own, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes, which need nothing but a `name`, a `command` and a `description`.
 
 ### Generated unit structure
 
@@ -681,6 +687,7 @@ Description=<description>
 Requires=<requires ...>               # only when requires is set
 After=network-online.target <requires ...>
 Wants=network-online.target
+<unit.Key=value>                      # each key under `unit`, in the order written
 
 [Service]
 Type=simple
@@ -703,7 +710,7 @@ WantedBy=<wanted_by>
 # rbm checksum: <checksum of the rest>
 ```
 
-The last four lines are rbm's own: they say which `rbm.toml` the unit came from and advise to leave the file alone, and the checksum tells a file rbm wrote from one somebody edited by hand. The login shell sources the scripts and hands the last word to a shell of its own, so a command runs as the line that was typed: `ROS_DOMAIN_ID=1 ros2 …`, `cd log && …`, a pipe. One that is a single program takes the place of both shells and becomes the main process of the unit.
+The keys a service names under `unit` land in `[Unit]` after the lines of rbm, a `Key=` line each; the names of `After` and `Wants` join the lines of rbm. The last four lines are rbm's own: they say which `rbm.toml` the unit came from and advise to leave the file alone, and the checksum tells a file rbm wrote from one somebody edited by hand. The login shell sources the scripts and hands the last word to a shell of its own, so a command runs as the line that was typed: `ROS_DOMAIN_ID=1 ros2 …`, `cd log && …`, a pipe. One that is a single program takes the place of both shells and becomes the main process of the unit.
 
 The line is written in the dialect of `shell`: `source` as above for Bash and Zsh, `.` for a POSIX shell such as `sh`. Fish has no parameter to hand the command on with, so its unit carries the command inside the line, in single quotes: `ExecStart=fish -lc "source \"<source script>\" && exec bash -c '<command>'"`.
 
