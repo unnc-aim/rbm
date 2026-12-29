@@ -11,7 +11,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::viewer::{Line, Priority, safe, stem};
@@ -38,7 +39,7 @@ impl Sources {
     /// are the services by name, which an entry of the journal is told by.
     pub(super) fn start(children: Vec<(Child, Option<String>)>, known: &[String]) -> Self {
         let (sent, news) = mpsc::channel();
-        let mut children: Vec<Child> = children
+        let children: Vec<Child> = children
             .into_iter()
             .enumerate()
             .map(|(source, (mut child, unit))| {
@@ -55,7 +56,6 @@ impl Sources {
             .collect();
         // The one kept here goes with the last of the threads.
         drop(sent);
-        children.shrink_to_fit();
         Self { children, news }
     }
 
@@ -94,15 +94,25 @@ impl Drop for Sources {
 }
 
 /// What one source writes, line by line, until it ends or nobody reads: its
-/// lines, and then what it said on its error output.
+/// lines, and then what it said on its error output, which is read apart so
+/// that a source never waits on it.
 fn read(
     source: usize,
-    stdout: impl Read,
-    mut stderr: impl Read,
+    stdout: impl Read + Send,
+    mut stderr: impl Read + Send + 'static,
     service: Option<&str>,
     known: &[String],
     sent: &Sender<News>,
 ) {
+    let errors = Arc::new(Mutex::new(String::new()));
+    let collected = {
+        let errors = Arc::clone(&errors);
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = stderr.read_to_string(&mut said);
+            *errors.lock().unwrap() = said;
+        })
+    };
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
     while reader
@@ -122,12 +132,11 @@ fn read(
         }
         bytes.clear();
     }
-    let mut said = String::new();
-    let _ = stderr.read_to_string(&mut said);
-    let _ = sent.send(News::Ended {
-        source,
-        said: said.trim().to_string(),
-    });
+    let _ = collected.join();
+    let said = errors
+        .lock()
+        .map_or_else(|_| String::new(), |said| said.trim().to_string());
+    let _ = sent.send(News::Ended { source, said });
 }
 
 /// One entry of the journal, as `journalctl --output=json` writes it: when
