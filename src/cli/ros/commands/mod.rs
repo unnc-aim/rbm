@@ -143,8 +143,20 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             machine,
             json,
             watch,
+            check,
             ..
-        } => status::run(options, shell, services, *long, *machine, *json, *watch),
+        } => status::run(
+            options,
+            shell,
+            services,
+            status::How {
+                long: *long,
+                machine: *machine,
+                json: *json,
+                watch: *watch,
+                check: *check,
+            },
+        ),
         Commands::Logs {
             services,
             recent,

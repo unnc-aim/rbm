@@ -617,3 +617,62 @@ fn a_watch_is_drawn_again_until_ctrl_c_ends_it_well() {
     assert!(drawn.matches("\"summary\"").count() >= 2, "{drawn}");
     assert!(!drawn.contains('\x1b'), "{drawn:?}");
 }
+
+/// `status --check`: the table as always, and the exit code says whether
+/// `apply` would change something.
+#[test]
+fn status_check_exits_with_1_where_apply_would_change_something() {
+    let (temp, workspace, _units, log) = workspace();
+    let systemctl = temp.path().join("systemctl");
+    let said = |bridge: &str| {
+        systemd_says(
+            &log,
+            &[
+                ("base.service", "active", "enabled"),
+                ("bridge.service", bridge, "enabled"),
+            ],
+        )
+    };
+    let refused = |output: &Output| {
+        assert_eq!(Some(1), output.status.code(), "{}", text_of(output));
+        assert!(stdout(output).contains("Services: 3"), "{}", stdout(output));
+        assert!(
+            stderr(output).contains(
+                "error: not every service is as its file wants\n\nhelp: run `rbm apply`\n"
+            ),
+            "{}",
+            stderr(output)
+        );
+    };
+
+    // Nothing in place yet: `apply` would have all of it to do.
+    refused(&run(&workspace, &systemctl, &["status", "--check"]));
+
+    // In place and up as the files want: nothing to do.
+    let installed = run(&workspace, &systemctl, &["install"]);
+    assert!(installed.status.success(), "{}", text_of(&installed));
+    said("active");
+    let fine = run(&workspace, &systemctl, &["status", "--check"]);
+    assert!(fine.status.success(), "{}", text_of(&fine));
+    assert!(stdout(&fine).contains("Services: 3"), "{}", stdout(&fine));
+    assert_eq!("", stderr(&fine));
+
+    // One down, as after `rbm stop`: the code a script looks for.
+    said("inactive");
+    refused(&run(&workspace, &systemctl, &["status", "--check"]));
+
+    // With a name, only that service counts.
+    let fine = run(&workspace, &systemctl, &["status", "--check", "base"]);
+    assert!(fine.status.success(), "{}", text_of(&fine));
+    let down = run(&workspace, &systemctl, &["status", "--check", "bridge"]);
+    assert_eq!(Some(1), down.status.code(), "{}", text_of(&down));
+
+    // With `--json` the document comes first, and the code after.
+    let document = run(&workspace, &systemctl, &["status", "--check", "--json"]);
+    assert_eq!(Some(1), document.status.code(), "{}", text_of(&document));
+    assert!(
+        stdout(&document).contains("\"summary\""),
+        "{}",
+        stdout(&document)
+    );
+}

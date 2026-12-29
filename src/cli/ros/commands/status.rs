@@ -6,7 +6,8 @@
 //! last run ended and where its logs are. The columns are as wide as their
 //! widest cell, and in a narrow terminal the right-hand ones are cut short. With
 //! `--json` the same services come as one document for a tool to read. With
-//! `--watch` all of it is drawn again every second until Ctrl+C.
+//! `--watch` all of it is drawn again every second until Ctrl+C, and with
+//! `--check` the exit code says whether `rbm apply` would change something.
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anyhow::anyhow;
 use crossterm::Command;
 use crossterm::cursor::MoveTo;
 use crossterm::terminal::{Clear, ClearType};
@@ -21,10 +23,11 @@ use serde::Serialize;
 
 use crate::cli::args::Options;
 use crate::cli::color::ColorText;
-use crate::cli::error::CliResult;
+use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::commands::submodule;
 use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace, stem};
 use crate::cli::ros::deploy;
+use crate::cli::ros::deploy::Manager;
 use crate::cli::ros::deploy::registry::{Managed, Registry};
 use crate::cli::ros::deploy::{Exit, UnitState};
 use crate::cli::shell::{ResultList, Shell, StatusStyle};
@@ -34,17 +37,44 @@ use super::{locate, machine, manager, pass_on, require_journal};
 /// How still a watch is between two drawings.
 const EVERY_SECOND: Duration = Duration::from_secs(1);
 
+/// What `--check` exits with where `rbm apply` would change something: the
+/// code a script looks for, as `--long` passes on that of the manager.
+const EXIT_NOT_AS_WANTED: i32 = 1;
+
+/// What the options of `status` ask for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct How {
+    /// The full status of the manager, passed on as it is.
+    pub long: bool,
+    /// Every unit rbm manages on the machine, whichever file declares it.
+    pub machine: bool,
+    /// One JSON document, for a tool to read.
+    pub json: bool,
+    /// Again every second, until Ctrl+C.
+    pub watch: bool,
+    /// Exit with 1 where `rbm apply` would change something.
+    pub check: bool,
+}
+
 pub(super) fn run(
     options: &Options,
     shell: &Shell,
     requested: &[String],
-    long: bool,
-    machine: bool,
-    json: bool,
-    watch: bool,
+    how: How,
 ) -> CliResult<()> {
+    let How {
+        long,
+        machine,
+        json,
+        watch,
+        check,
+    } = how;
     if machine {
-        return showing(shell, watch, || machine_status(shell, options, long, json));
+        // `--check` is refused with `--machine`: a unit rbm wrote is not read
+        // from its file here, and so cannot be asked what that wants.
+        return showing(shell, watch, false, || {
+            machine_status(shell, options, long, json).map(|_| true)
+        });
     }
     let family = locate(options, shell)?;
     let flavour = family.flavour()?;
@@ -73,45 +103,84 @@ pub(super) fn run(
         }
         return pass_on(manager.status(&names, 100)?);
     }
-    showing(shell, watch, || {
+    // What `apply` asks before it takes root, for the services shown: a
+    // service named is one to look at whatever its file keeps from a group.
+    let chosen = !requested.is_empty();
+    showing(shell, watch, check, || {
         let states = manager.show(&names)?;
         if json {
             shell.result_json(&document(Some(&family), &units, &states));
         } else {
             render_status(shell, &groups, &states);
         }
-        Ok(())
+        as_wanted(manager.as_ref(), &units, options.all, chosen, check)
     })
 }
 
-/// `draw` once, or with `watch` again every second until Ctrl+C.
-fn showing(shell: &Shell, watch: bool, mut draw: impl FnMut() -> CliResult<()>) -> CliResult<()> {
+/// Whether every service is as its file wants, which is all `--check` adds:
+/// [`deploy::settled`] is what `apply` asks to find its work done. Where it is
+/// not so, the error says what to do, with the code a script looks for.
+fn as_wanted(
+    manager: &dyn Manager,
+    units: &[Unit],
+    all: bool,
+    chosen: bool,
+    check: bool,
+) -> CliResult<bool> {
+    if !check || deploy::settled(manager, units, all, chosen) {
+        return Ok(true);
+    }
+    Err(CliError::new(
+        anyhow!("not every service is as its file wants"),
+        EXIT_NOT_AS_WANTED,
+    )
+    .help("run `rbm apply`"))
+}
+
+/// `draw` once, or with `watch` again every second until Ctrl+C. What `draw`
+/// says is whether every service is as its file wants; where it is not, the
+/// error is for the exit code.
+fn showing(
+    shell: &Shell,
+    watch: bool,
+    check: bool,
+    mut draw: impl FnMut() -> CliResult<bool>,
+) -> CliResult<()> {
     if watch {
-        watching(shell, EVERY_SECOND, draw)
+        watching(shell, EVERY_SECOND, check, draw)
     } else {
-        draw()
+        draw().map(|_| ())
     }
 }
 
 /// The watch: `draw`, and again `every` until Ctrl+C, the screen cleared
-/// first where the output goes to a terminal. It ends well, with exit code
-/// 0, and what was drawn last stays on the screen.
+/// first where the output goes to a terminal. It ends well, and what was drawn
+/// last stays on the screen; with `--check` the exit code is that of the last
+/// drawing.
 fn watching(
     shell: &Shell,
     every: Duration,
-    mut draw: impl FnMut() -> CliResult<()>,
+    check: bool,
+    mut draw: impl FnMut() -> CliResult<bool>,
 ) -> CliResult<()> {
     ENDED.store(false, Ordering::Relaxed);
     catch_ctrl_c();
     let screen = std::io::stdout().is_terminal();
+    let mut as_wanted = true;
     loop {
         if screen {
             shell.result_raw(&cleared());
         }
-        // Ctrl+C reaches the manager's process as well, so that asking it may
-        // fail: that is the end of the watch, not an error.
         match draw() {
-            Ok(()) => {}
+            Ok(drawn) => as_wanted = drawn,
+            // Said under the table, and again a second later: the code is
+            // kept for the end of the watch.
+            Err(error) if error.exit_code() == EXIT_NOT_AS_WANTED => {
+                error.render(shell);
+                as_wanted = false;
+            }
+            // Ctrl+C reaches the manager's process as well, so that asking it
+            // may fail: that is the end of the watch, not an error.
             Err(error) if ended() => break,
             Err(error) => return Err(error),
         }
@@ -120,7 +189,11 @@ fn watching(
             break;
         }
     }
-    Ok(())
+    if check && !as_wanted {
+        Err(CliError::reported(EXIT_NOT_AS_WANTED))
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether Ctrl+C came since the watch began.
@@ -792,14 +865,14 @@ mod tests {
     fn a_watch_draws_again_until_ctrl_c_and_ends_well() {
         let (shell, _human, result) = captured_shell();
         let draws = Cell::new(0);
-        let ended_by = watching(&shell, Duration::ZERO, || {
+        let ended_by = watching(&shell, Duration::ZERO, false, || {
             draws.set(draws.get() + 1);
             shell.result(format!("draw {}", draws.get()));
             // Ctrl+C after the third drawing.
             if draws.get() == 3 {
                 ENDED.store(true, Ordering::Relaxed);
             }
-            Ok(())
+            Ok(true)
         });
         assert!(ended_by.is_ok());
         assert_eq!("draw 1\ndraw 2\ndraw 3\n", result.text());
@@ -807,17 +880,87 @@ mod tests {
         // Ctrl+C while the manager is asked fails that drawing, and ends the
         // watch all the same.
         let (shell, _human, _result) = captured_shell();
-        let ended_by = watching(&shell, Duration::ZERO, || {
+        let ended_by = watching(&shell, Duration::ZERO, false, || {
             ENDED.store(true, Ordering::Relaxed);
             Err(CliError::failure("systemctl was killed"))
         });
         assert!(ended_by.is_ok());
 
         // A failure of its own is an error still.
-        let failed = watching(&shell, Duration::ZERO, || {
+        let failed = watching(&shell, Duration::ZERO, false, || {
             Err(CliError::failure("no manager"))
         });
         assert_eq!(EXIT_FAILURE, failed.unwrap_err().exit_code());
+    }
+
+    #[test]
+    fn a_watch_that_checks_ends_with_the_code_of_its_last_drawing() {
+        let not_as_wanted = || {
+            Err(CliError::new(
+                anyhow!("not every service is as its file wants"),
+                EXIT_NOT_AS_WANTED,
+            )
+            .help("run `rbm apply`"))
+        };
+        // Said under each drawing, and the code is that of the last one.
+        let (shell, human, _result) = captured_shell();
+        let draws = Cell::new(0);
+        let ended_by = watching(&shell, Duration::ZERO, true, || {
+            draws.set(draws.get() + 1);
+            if draws.get() == 3 {
+                ENDED.store(true, Ordering::Relaxed);
+            }
+            if draws.get() < 3 {
+                not_as_wanted()
+            } else {
+                Ok(true)
+            }
+        });
+        assert!(ended_by.is_ok());
+        assert_eq!(2, human.text().matches("not every service").count());
+        assert_eq!(2, human.text().matches("help: run `rbm apply`").count());
+
+        // The last drawing is not as wanted: the code says so, and nothing more.
+        let (shell, _human, _result) = captured_shell();
+        let ended_by = watching(&shell, Duration::ZERO, true, || {
+            ENDED.store(true, Ordering::Relaxed);
+            not_as_wanted()
+        });
+        assert_eq!(EXIT_NOT_AS_WANTED, ended_by.unwrap_err().exit_code());
+        // Without `--check`, the same watch ends well.
+        let ended_by = watching(&shell, Duration::ZERO, false, || {
+            ENDED.store(true, Ordering::Relaxed);
+            not_as_wanted()
+        });
+        assert!(ended_by.is_ok());
+    }
+
+    #[test]
+    fn check_fails_where_apply_would_find_something_to_do() {
+        let fixture = Fixture::new("[[services]]\nname = \"talker\"\ncommand = \"a\"\n");
+        let session = fixture.session(false, false, false);
+        let units = fixture.units();
+
+        // Nothing in place: the code a script looks for, and the advice.
+        let refused = as_wanted(session.manager.as_ref(), &units, false, false, true).unwrap_err();
+        assert_eq!(EXIT_NOT_AS_WANTED, refused.exit_code());
+        assert_eq!("not every service is as its file wants", refused.message());
+        assert_eq!(Some("run `rbm apply`"), refused.help_text());
+        // Not asked, nothing is refused.
+        assert!(as_wanted(session.manager.as_ref(), &units, false, false, false).unwrap());
+
+        // In place and up, as the file wants.
+        deploy::install(&session, &units).unwrap();
+        fixture.systemd_says(&[("talker.service", "active", "enabled")]);
+        assert!(as_wanted(session.manager.as_ref(), &units, false, false, true).unwrap());
+        // Up but down again: not as wanted.
+        fixture.systemd_says(&[("talker.service", "inactive", "enabled")]);
+        assert_eq!(
+            EXIT_NOT_AS_WANTED,
+            as_wanted(session.manager.as_ref(), &units, false, false, true)
+                .unwrap_err()
+                .exit_code()
+        );
     }
 
     #[test]

@@ -182,18 +182,29 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
 }
 
 #[test]
-fn status_watches_apart_from_long() {
-    let watch = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
-        Commands::Status { watch, .. } => watch,
+fn status_watches_and_checks_apart_from_long() {
+    let flags = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
+        Commands::Status { watch, check, .. } => (watch, check),
         _ => panic!("expected status"),
     };
-    assert!(watch(&["rbm", "status", "--watch"]));
-    assert!(watch(&["rbm", "status", "--watch", "--json"]));
-    assert!(!watch(&["rbm", "status"]));
-    // `--long` passes on what the manager prints, which rbm cannot draw again.
+    assert_eq!((true, false), flags(&["rbm", "status", "--watch"]));
+    assert_eq!(
+        (true, false),
+        flags(&["rbm", "status", "--watch", "--json"])
+    );
+    assert_eq!((false, true), flags(&["rbm", "status", "--check"]));
+    assert_eq!(
+        (true, true),
+        flags(&["rbm", "status", "--watch", "--check"])
+    );
+    assert_eq!((false, false), flags(&["rbm", "status"]));
+    // `--long` passes on what the manager prints, which rbm can neither draw
+    // again nor ask about a file; `--machine` shows no file to ask about.
     for arguments in [
         vec!["rbm", "status", "--watch", "--long"],
         vec!["rbm", "status", "--watch", "-l"],
+        vec!["rbm", "status", "--check", "--long"],
+        vec!["rbm", "status", "--check", "--machine"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");

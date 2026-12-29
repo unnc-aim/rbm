@@ -414,6 +414,14 @@ pub enum Commands {
         /// Draw the table again every second until Ctrl+C; with `--json`, one document each time
         #[arg(long, conflicts_with = "long", display_order = OWN + 3)]
         watch: bool,
+        /// Exit with code 1 where `rbm apply` would change something, as a script asks
+        #[arg(
+            long,
+            conflicts_with = "long",
+            conflicts_with = "machine",
+            display_order = OWN + 4
+        )]
+        check: bool,
         #[command(flatten)]
         scope: Scope,
     },
