@@ -557,6 +557,15 @@ pub enum Commands {
         #[command(flatten)]
         plan: Plan,
     },
+
+    /// Check this machine and the workspace, and say what to do about what is wrong
+    Doctor {
+        /// Print the checks as one JSON document, for a tool to read
+        #[arg(long, display_order = OWN)]
+        json: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
 }
 
 impl Commands {
@@ -626,6 +635,8 @@ impl Commands {
             ),
             // No file of a workspace is worked on.
             Commands::Upgrade { plan, .. } => (None, Switches::from(plan)),
+            // It reads the file, and the machine, and changes nothing.
+            Commands::Doctor { scope, .. } => (Some(scope), Switches::default()),
         }
     }
 }
@@ -695,6 +706,7 @@ impl Commands {
             Commands::Submodule { .. } => "submodule",
             Commands::Set { .. } => "set",
             Commands::Upgrade { .. } => "upgrade",
+            Commands::Doctor { .. } => "doctor",
         }
     }
 }

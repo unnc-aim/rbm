@@ -426,6 +426,30 @@ fn upgrade_offers_what_it_takes() {
 }
 
 #[test]
+fn doctor_offers_what_it_takes() {
+    let fixture = fixture();
+    // It checks a file and the machine, so it takes the file options, and
+    // `--json`; it asks nothing and changes nothing, so no switch.
+    assert_eq!(
+        "--json",
+        offered("bash", &fixture.root, &["rbm", "doctor", "--js"])
+    );
+    assert_eq!(
+        "--json\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        offered("bash", &fixture.root, &["rbm", "doctor", "--"])
+    );
+    for refused in ["--dr", "--f", "--a"] {
+        assert_eq!(
+            "",
+            offered("bash", &fixture.root, &["rbm", "doctor", refused]),
+            "{refused}"
+        );
+    }
+    // It is a command of its own, offered by its beginning.
+    assert_eq!("doctor", offered("bash", &fixture.root, &["rbm", "doc"]));
+}
+
+#[test]
 fn the_commands_over_the_units_offer_the_services_too() {
     let fixture = fixture();
 

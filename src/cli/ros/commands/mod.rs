@@ -2,13 +2,15 @@
 //! gets to root.
 //!
 //! One file per command: [`init`], [`add`], [`build`], [`set`], [`status`],
-//! [`logs`] and [`list`]. The ones that are a few lines each sit together:
+//! [`logs`], [`list`] and [`doctor`]. The ones that are a few lines each sit
+//! together:
 //! [`lifecycle`] has `start`, `stop`, `restart`, `enable` and `disable`, and
 //! [`units`] has `install`, `apply`, `uninstall` and `prune`.
 //! [`submodule`] is a command with subcommands of its own, one file each.
 
 pub(in crate::cli) mod add;
 mod build;
+mod doctor;
 mod init;
 mod lifecycle;
 mod list;
@@ -174,6 +176,7 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
             release,
             plan,
         } => upgrade::run(releases.as_deref(), *beta, *release, plan.dry_run, shell),
+        Commands::Doctor { json, .. } => doctor::run(options, shell, *json),
     }
 }
 

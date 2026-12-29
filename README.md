@@ -33,6 +33,7 @@ Boot Manager for ROS projects.
 - [Building (`rbm build`)](#building-rbm-build)
 - [Setting up the shell (`rbm set`)](#setting-up-the-shell-rbm-set)
 - [ROS DDS environment (`rbm set ros2`)](#ros-dds-environment-rbm-set-ros2)
+- [Health check (`rbm doctor`)](#health-check-rbm-doctor)
 - [Init](#init)
 - [TOML reference](#toml-reference)
 - [File tracking and safety](#file-tracking-and-safety)
@@ -182,6 +183,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm status [SERVICE…]`                      | `st`        | Shows what the services are doing and for how long; `--check` exits with 1 where `rbm apply` would change something              |
 | `rbm logs [SERVICE…]`                        | `log`       | Follows the logs of the services                                                                                                 |
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
+| `rbm doctor`                                 |             | Checks the machine and the workspace, and says what to do about what is wrong                                                    |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
 | `rbm set ros2 … \| completion … \| …`        |             | The DDS variables, the defaults of colcon, the completion and systemd on in WSL; on a panel, or what rbm recommends              |
 | `rbm upgrade`                                |             | Replaces rbm with the latest release, where it was installed                                                                     |
@@ -209,7 +211,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`, `-l`, `--machine`, `--json`, `--watch` and `--check` for `status`, `--wait` for `apply`, `-r` and `--lines N` for `logs`, `--machine` for `list`, and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`; a tool stands in for the person at the terminal with `--list`, and with the answers on the command line, `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
 
-**Actions:** `init` · `install` · `apply` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set` · `upgrade`
+**Actions:** `init` · `install` · `apply` · `uninstall` · `start` · `stop` · `restart` · `enable` · `disable` · `status` · `logs` · `list` · `prune` · `add` · `build` · `submodule` · `set` · `upgrade` · `doctor`
 
 ### Action reference
 
@@ -227,6 +229,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, a default of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own; `wsl` turns systemd on in WSL. See [Setting up the shell](#setting-up-the-shell-rbm-set).
 - **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
+- **`doctor`** — Checks the machine and the `rbm.toml` in reach in one go: the service manager, the ROS on the machine, the source scripts, the build, the commands the services run, the unit files and their state, the journal and the DDS variables of the shell. Each line says what is wrong and what to do, and the exit code is `101` with any error. `--json` prints the same as one document, for a tool to read. See [Health check](#health-check-rbm-doctor).
 
 ### Exit codes
 
@@ -238,7 +241,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `101` | rbm could not do it; the error says what, and often what to do   |
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
-`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release.
+`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release. `rbm doctor` exits with `101` when any of its checks is an error, and with `0` when there are warnings only.
 
 `rbm apply` exits with `101` as well where a service it brought up did not stay up: a `warning:` line says how each ended, and the `help:` names `rbm logs` for it.
 
@@ -509,6 +512,39 @@ systemd=true
 ```
 
 WSL reads the file when it starts, so the change waits for a restart: `wsl --shutdown` in PowerShell, then open the shell again. `rbm set wsl` says so when it is done.
+
+## Health check (`rbm doctor`)
+
+`rbm doctor` checks this machine and the `rbm.toml` in reach in one pass, and says of each thing whether it is as it should be: that systemd runs, launchd on macOS; which ROS is installed; that every script of `source_scripts` is there; that every workspace with packages is built; that the command of every service is found after sourcing; that every unit file is in place as its file describes it, and its service as its file wants it; whether this user may read the journal; and whether `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` and `ROS_LOCALHOST_ONLY` mean the same in this shell as for the services. It needs no root, no network and no password, changes nothing, and takes the file options every command takes. With no `rbm.toml` in reach the machine is checked alone, and one warning says so.
+
+```text
+    Checking /home/ros/robot_ws/rbm.toml and this machine
+     [     ok] systemd 255 is running
+     [     ok] ROS 2 Jazzy at /opt/ros/jazzy
+     [     ok] the workspace is built: install/setup.bash
+     [  error] source script /opt/ros/humble/setup.bash does not exist
+               help: point `source_scripts` at a script that is there: the `setup.bash` of a ROS, or of a workspace that is built
+     [     ok] 4 of 4 commands found after sourcing
+     [  error] talker.service is not as its file describes it
+               help: run `rbm apply`
+     [warning] this shell has ROS_DOMAIN_ID=7, the services get 42
+               help: run `rbm set ros2`
+    Finished 7 checks: 4 ok, 1 warning, 2 errors
+```
+
+Each check is one line, `ok`, `warning` or `error`, with a `help:` line where there is something to do; `--verbose` adds what each one looked at. The exit code is `101` with any error and `0` otherwise, warnings or not, so a script can tell. `--json` prints the same checks as one document on stdout, for the VS Code extension and other tools:
+
+```json
+{
+  "summary": { "checks": 7, "ok": 4, "warnings": 1, "errors": 2 },
+  "checks": [
+    { "name": "manager", "status": "ok", "message": "systemd 255 is running", "help": null },
+    { "name": "talker.service", "status": "error", "message": "talker.service is not as its file describes it", "help": "run `rbm apply`" }
+  ]
+}
+```
+
+`status` is `ok`, `warning` or `error`, and `help` is `null` where there is nothing to do.
 
 ## Init
 
@@ -849,17 +885,19 @@ rbm set ros2 --domain-id 42     # the domain the services run with
 ros2 topic list            # run this in a NEW terminal afterwards
 ```
 
+Unsure which of the three differs? Compare them by hand, or run `rbm doctor`.
+
 ### `rbm set ros2` ran, but `ros2 topic list` is still empty
 
-It writes into startup files, which only **new** shells read. Open a fresh terminal, so that the variables are loaded.
+It writes into startup files, which only **new** shells read. Open a fresh terminal, so that the variables are loaded, or run `rbm doctor`.
 
 ### There is no `rbm.toml` here
 
-Run `rbm init` in the workspace to create one, or select one with `--config FILE`, `--user` or `--global`, as the error says.
+Run `rbm init` in the workspace to create one, or select one with `--config FILE`, `--user` or `--global`, as the error says. To see whether the machine is ready for one, run `rbm doctor`: with no file it checks the machine alone and says so.
 
 ### A service is `MISSING` in `rbm status`
 
-Its unit is not installed: it came into `rbm.toml` after the last `rbm apply`, or was never applied. Run it again.
+Its unit is not installed: it came into `rbm.toml` after the last `rbm apply`, or was never applied. Run it again, or run `rbm doctor`.
 
 ### Does `apply` or `uninstall` touch my *other* projects?
 
@@ -940,6 +978,7 @@ src/
         │   ├── units.rs         # install, apply, uninstall, prune
         │   ├── lifecycle.rs     # start, stop, restart, enable, disable
         │   ├── status.rs, logs.rs, list.rs
+        │   ├── doctor/            # the health check: checks.rs is one check per function, on values
         │   ├── submodule/       # status, add and remove
         │   └── set/             # the ROS DDS variables, panel/ for the panel of rbm set, build/ for colcon's defaults, wsl.rs for systemd in WSL
         ├── config/              # rbm.toml: what it says, the nearest one, and editing it in place

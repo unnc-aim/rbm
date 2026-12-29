@@ -153,6 +153,9 @@ fn a_switch_is_refused_by_the_commands_it_does_not_belong_to() {
         vec!["rbm", "upgrade", "--force"],
         vec!["rbm", "upgrade", "--all"],
         vec!["rbm", "init", "--demo", "--minimal"],
+        vec!["rbm", "doctor", "--force"],
+        vec!["rbm", "doctor", "--all"],
+        vec!["rbm", "doctor", "--dry-run"],
     ] {
         let error = parse_from(arguments.clone()).expect_err("refused");
         assert_eq!(2, error.exit_code(), "{arguments:?}");
@@ -589,6 +592,22 @@ fn upgrade_takes_an_index_a_channel_and_a_dry_run() {
     let error = parse_from(["rbm", "upgrade", "--beta", "--release"]).expect_err("one channel");
     assert_eq!(2, error.exit_code());
     assert!(error.to_string().contains("cannot be used with"), "{error}");
+}
+
+#[test]
+fn doctor_takes_the_file_options_and_json() {
+    let Commands::Doctor { json, scope } = parse_from(["rbm", "doctor", "--json", "--user"])
+        .unwrap()
+        .command
+    else {
+        panic!("expected `doctor`")
+    };
+    assert!(json && scope.user);
+
+    // The file options go before or after its name, as by any command.
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+    assert!(options(&["rbm", "--global", "doctor"]).global);
+    assert!(options(&["rbm", "doctor", "-c", "x.toml"]).config.is_some());
 }
 
 #[test]
