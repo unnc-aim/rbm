@@ -152,54 +152,236 @@ fn rospack_names_a_package_by_its_directory() {
 }
 
 #[test]
-fn a_launch_file_is_named_by_itself_only_when_no_other_shares_the_name() {
-    let root = TempDir::new().unwrap();
-    let prefix = root.path().join("install/demo");
-    let share = prefix.join("share/demo");
-    std::fs::create_dir_all(share.join("launch/topics")).unwrap();
-    std::fs::create_dir_all(share.join("config")).unwrap();
-    std::fs::create_dir_all(share.join("ament_index/resource_index/packages")).unwrap();
-    std::fs::write(share.join("launch/topics/talker.launch.xml"), "").unwrap();
-    std::fs::write(share.join("launch/other.launch.py"), "").unwrap();
-    std::fs::write(share.join("launch/notes.txt"), "").unwrap();
-    std::fs::write(share.join("config/params.yaml"), "").unwrap();
-    let package = Package {
+fn a_launch_file_by_path_is_asked_for_without_its_package() {
+    let temp = TempDir::new().unwrap();
+    // A stand-in for `ros2`, put on the path by the source script of the
+    // workspace, which writes down what it was asked.
+    let bin = temp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = temp.path().join("asked.log");
+    std::fs::write(&log, "").unwrap();
+    let ros2 = bin.join("ros2");
+    std::fs::write(
+        &ros2,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf \"Arguments (pass arguments as '<name>:=<value>'):\\n\\n  No arguments.\\n\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ros2, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let setup = temp.path().join("setup.bash");
+    std::fs::write(&setup, format!("export PATH=\"{}:$PATH\"\n", bin.display())).unwrap();
+    let package = ros2_package(temp.path(), &[("launch/topics/talker.launch.xml", "")]);
+    let scripts = vec![setup];
+
+    assert!(
+        launch_arguments(&scripts, &package, "talker.launch.xml")
+            .unwrap()
+            .is_empty()
+    );
+    let path = package.share.join("launch/topics/talker.launch.xml");
+    launch_arguments(&scripts, &package, &path.display().to_string()).unwrap();
+    // A name goes after the package; a path is the launch file itself, the
+    // only way `ros2 launch` takes one.
+    assert_eq!(
+        format!(
+            "launch demo talker.launch.xml --show-args\nlaunch {} --show-args\n",
+            path.display()
+        ),
+        std::fs::read_to_string(&log).unwrap()
+    );
+}
+
+/// A package of ROS 2 as a build leaves it under `install/demo`, with these
+/// files under its share directory.
+fn ros2_package(root: &Path, files: &[(&str, &str)]) -> Package {
+    let share = root.join("install/demo/share/demo");
+    for (path, text) in files {
+        let path = share.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    Package {
         name: "demo".to_string(),
-        share: share.clone(),
+        share,
         generation: Generation::Ros2,
-    };
+    }
+}
+
+/// The files as they are under the share directory of the package.
+fn under(share: &Path, files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|path| path.strip_prefix(share).unwrap().display().to_string())
+        .collect()
+}
+
+#[test]
+fn a_launch_file_is_found_anywhere_under_the_share_directory() {
+    let temp = TempDir::new().unwrap();
+    let package = ros2_package(
+        temp.path(),
+        &[
+            ("package.xml", "<package/>\n"),
+            // Flattened at the top, as the glob of the tutorials installs it.
+            ("talker.launch.py", ""),
+            ("page.launch.xml", ""),
+            ("page.launch.yml", ""),
+            // Two directories deep.
+            ("robot/bringup/robot.launch.py", ""),
+            ("deep/more/tree.launch.yaml", ""),
+            // Below `launch`, as before.
+            ("launch/other.launch.py", ""),
+            ("launch/other.py", ""),
+            ("launch/topics/talker.launch.xml", ""),
+            ("launch/params.yaml", ""),
+            // No launch files: a helper script, a model, a note.
+            ("helper.py", ""),
+            ("scripts/helper.py", ""),
+            ("robot/model.xml", ""),
+            ("launch/notes.txt", ""),
+            ("config/params.yaml", "node:\n"),
+            ("robot/robot.yml", "node:\n"),
+        ],
+    );
 
     let launch = package.launch_files();
     assert_eq!(
+        under(&package.share, &launch),
         [
-            share.join("launch/other.launch.py"),
-            share.join("launch/topics/talker.launch.xml")
+            "deep/more/tree.launch.yaml",
+            "launch/other.launch.py",
+            "launch/other.py",
+            "launch/params.yaml",
+            "launch/topics/talker.launch.xml",
+            "page.launch.xml",
+            "page.launch.yml",
+            "robot/bringup/robot.launch.py",
+            "talker.launch.py",
         ]
-        .map(|path| path.display().to_string())
-        .to_vec(),
+    );
+    // Each by its name: `ros2 launch` finds a name anywhere under the share
+    // directory, and refuses only one that is there twice, as `params.yaml`
+    // is, next to the parameter file of the same name.
+    assert_eq!(
         launch
             .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
+            .map(|file| package.launch_name(file, &launch))
+            .collect::<Vec<_>>(),
+        vec![
+            "tree.launch.yaml".to_string(),
+            "other.launch.py".to_string(),
+            "other.py".to_string(),
+            package
+                .share
+                .join("launch/params.yaml")
+                .display()
+                .to_string(),
+            "talker.launch.xml".to_string(),
+            "page.launch.xml".to_string(),
+            "page.launch.yml".to_string(),
+            "robot.launch.py".to_string(),
+            "talker.launch.py".to_string(),
+        ]
     );
-    assert_eq!("other.launch.py", package.launch_name(&launch[0], &launch));
+    // Every yaml and yml that is no launch file, wherever it is.
     assert_eq!(
-        vec![share.join("config/params.yaml")],
-        package.config_files()
+        under(&package.share, &package.config_files()),
+        ["config/params.yaml", "robot/robot.yml"]
     );
-    assert!(package.is_under(root.path()));
+    assert!(package.is_under(temp.path()));
     assert!(!package.is_under(Path::new("/opt/ros")));
     // A prefix of its own under the workspace, as colcon installs a package.
-    assert_eq!(prefix, package.prefix());
+    assert_eq!(temp.path().join("install/demo"), package.prefix());
+}
 
-    // The same name in two places: the path tells them apart.
-    std::fs::write(share.join("launch/talker.launch.xml"), "").unwrap();
+#[test]
+fn a_launch_file_installed_twice_is_offered_once_from_launch() {
+    let temp = TempDir::new().unwrap();
+    let package = ros2_package(
+        temp.path(),
+        &[
+            ("launch/talker.launch.py", "same\n"),
+            // Flattened at the top, as a second rule of setup.py installs it.
+            ("talker.launch.py", "same\n"),
+            ("robot/talker.launch.py", "same\n"),
+            ("other.launch.py", "other\n"),
+        ],
+    );
+
+    // Once, from `launch`.
     let launch = package.launch_files();
-    let topics = launch
-        .iter()
-        .find(|path| path.ends_with("topics/talker.launch.xml"))
-        .unwrap();
-    assert!(package.launch_name(topics, &launch).contains("/"));
+    assert_eq!(
+        under(&package.share, &launch),
+        ["launch/talker.launch.py", "other.launch.py"]
+    );
+    // The copies are on the disk all the same, so `ros2 launch` finds the
+    // name three times and refuses it: the file goes by its path.
+    assert_eq!(
+        vec![
+            package
+                .share
+                .join("launch/talker.launch.py")
+                .display()
+                .to_string(),
+            "other.launch.py".to_string(),
+        ],
+        launch
+            .iter()
+            .map(|file| package.launch_name(file, &launch))
+            .collect::<Vec<_>>()
+    );
+
+    // Two files when they differ, the twin by its path.
+    std::fs::write(package.share.join("talker.launch.py"), "changed\n").unwrap();
+    let launch = package.launch_files();
+    assert_eq!(
+        under(&package.share, &launch),
+        [
+            "launch/talker.launch.py",
+            "other.launch.py",
+            "talker.launch.py",
+        ]
+    );
+    assert!(
+        launch
+            .iter()
+            .filter(|file| file
+                .file_name()
+                .is_some_and(|name| name == "talker.launch.py"))
+            .all(|file| package.launch_name(file, &launch).starts_with('/'))
+    );
+}
+
+#[test]
+fn a_launch_file_goes_by_its_path_while_another_file_has_its_name() {
+    let temp = TempDir::new().unwrap();
+    let package = ros2_package(
+        temp.path(),
+        &[
+            ("launch/talker.launch.xml", "top\n"),
+            ("launch/topics/talker.launch.xml", "below\n"),
+            // A file that is no launch file, with the name of one.
+            ("other.py", ""),
+            ("launch/other.py", ""),
+        ],
+    );
+
+    let launch = package.launch_files();
+    assert_eq!(
+        under(&package.share, &launch),
+        [
+            "launch/other.py",
+            "launch/talker.launch.xml",
+            "launch/topics/talker.launch.xml",
+        ]
+    );
+    assert!(
+        launch
+            .iter()
+            .all(|file| package.launch_name(file, &launch).starts_with('/'))
+    );
 }
 
 /// A ROS 1 package as `catkin_make` leaves it: built into `devel/`, next
@@ -211,6 +393,9 @@ fn ros1(root: &Path) -> (tempfile::TempDir, Package) {
     for directory in [
         source.join("launch/sub"),
         source.join("scripts"),
+        source.join("config"),
+        source.join("test/data"),
+        source.join(".github/workflows"),
         devel.join("lib/demo"),
     ] {
         std::fs::create_dir_all(&directory).unwrap();
@@ -219,6 +404,12 @@ fn ros1(root: &Path) -> (tempfile::TempDir, Package) {
     std::fs::write(source.join("launch/sub/other.launch"), "<launch/>\n").unwrap();
     std::fs::write(source.join("launch/notes.txt"), "").unwrap();
     std::fs::write(source.join("launch/page.xml"), "").unwrap();
+    // Outside `launch`, in the package itself.
+    std::fs::write(source.join("top.launch"), "<launch/>\n").unwrap();
+    std::fs::write(source.join("test/deep.launch"), "<launch/>\n").unwrap();
+    std::fs::write(source.join("config/params.yaml"), "talker:\n").unwrap();
+    std::fs::write(source.join("test/data/rates.yml"), "rates:\n").unwrap();
+    std::fs::write(source.join(".github/workflows/ci.yml"), "on: [push]\n").unwrap();
     std::fs::write(devel.join("lib/demo/talker"), "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(
         devel.join("lib/demo/talker"),
@@ -258,17 +449,31 @@ fn ros1_takes_launch_files_by_their_extension_and_executables_by_permission() {
     let setup = vec![temp.path().join("setup.bash")];
 
     let files = package.launch_files();
-    let launch: Vec<String> = files
-        .iter()
-        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(vec!["other.launch", "talker.launch"], launch);
+    // Anywhere in the package, as `roslaunch` finds a file by its name.
+    assert_eq!(
+        under(&package.share, &files),
+        [
+            "launch/sub/other.launch",
+            "launch/talker.launch",
+            "test/deep.launch",
+            "top.launch",
+        ]
+    );
     // Only a file at the top of `launch` is known to `roslaunch` by name.
     assert_eq!("talker.launch", package.launch_name(&files[1], &files));
     assert!(
         package
             .launch_name(&files[0], &files)
             .ends_with("/launch/sub/other.launch")
+    );
+    assert_eq!(
+        files[2].display().to_string(),
+        package.launch_name(&files[2], &files)
+    );
+    // Past a directory that starts with a dot, as `roslaunch` looks.
+    assert_eq!(
+        under(&package.share, &package.config_files()),
+        ["config/params.yaml", "test/data/rates.yml"]
     );
     assert!(package.is_under(&temp.path().join("ws")));
     // A package of ROS 1 is its directory, so where it is, is what is above it.

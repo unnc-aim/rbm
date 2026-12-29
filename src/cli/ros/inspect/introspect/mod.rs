@@ -27,8 +27,11 @@ pub struct LookError {
 
 type Result<T> = std::result::Result<T, LookError>;
 
-/// What `ros2 launch` takes as a launch file, without the dot.
+/// What a launch file of ROS 2 ends in, without the dot: after `.launch`, or
+/// anywhere below a `launch` directory.
 const LAUNCH_EXTENSIONS: [&str; 4] = ["py", "xml", "yaml", "yml"];
+/// What a parameter file is written in, without the dot.
+const CONFIG_EXTENSIONS: [&str; 2] = ["yaml", "yml"];
 /// What `roslaunch` takes.
 const ROS1_LAUNCH_EXTENSIONS: [&str; 1] = ["launch"];
 
@@ -53,8 +56,8 @@ const KEPT_MOST: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub name: String,
-    /// The directory of its `launch` and `config`: the package itself for
-    /// ROS 1, `share/<name>` under its prefix for ROS 2.
+    /// Where its launch files and parameter files are, anywhere below it: the
+    /// package itself for ROS 1, `share/<name>` under its prefix for ROS 2.
     pub share: PathBuf,
     pub generation: Generation,
 }
@@ -81,35 +84,65 @@ impl Package {
         }
     }
 
-    /// The launch files of the package, anywhere below its `launch` directory.
+    /// The launch files of the package, by path: anywhere under its share
+    /// directory, as `ros2 launch` finds one, and below a `launch` directory
+    /// as before. A file that is there twice, under `launch` and elsewhere,
+    /// is offered once from `launch` when the two are the same.
     pub fn launch_files(&self) -> Vec<PathBuf> {
-        let extensions: &[&str] = match self.generation {
-            Generation::Ros1 => &ROS1_LAUNCH_EXTENSIONS,
-            Generation::Ros2 => &LAUNCH_EXTENSIONS,
-        };
-        walk(&self.share.join("launch"))
+        let files: Vec<PathBuf> = self
+            .files()
             .into_iter()
+            .filter(|path| self.is_launch_file(path))
+            .collect();
+        let under_launch = self.share.join("launch");
+        files
+            .iter()
             .filter(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extensions.contains(&extension))
+                // Whether another of them is the copy under `launch` of this
+                // one, with the same bytes.
+                !files.iter().any(|other| {
+                    other.as_path() != *path
+                        && other.parent() == Some(under_launch.as_path())
+                        && other.file_name() == path.file_name()
+                        && same_bytes(other, path)
+                })
             })
+            .cloned()
             .collect()
     }
 
-    /// The parameter files of the package, in its `config` directory.
+    /// The parameter files of the package, by path: every `*.yaml` and
+    /// `*.yml` under its share directory, at any depth, that is no launch
+    /// file.
     pub fn config_files(&self) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(self.share.join("config"))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.is_file())
-                    .collect()
-            })
-            .unwrap_or_default();
-        files.sort();
-        files
+        self.files()
+            .into_iter()
+            .filter(|path| !self.is_launch_file(path) && has_one_of(path, &CONFIG_EXTENSIONS))
+            .collect()
+    }
+
+    /// Every file under the share directory of the package, by path. For ROS
+    /// 1, whose is the package itself, past a directory that starts with a
+    /// dot, as `roslaunch` looks.
+    fn files(&self) -> Vec<PathBuf> {
+        below(&self.share, self.generation == Generation::Ros1)
+    }
+
+    /// Whether a file under the share directory is a launch file: one named
+    /// as the tutorials name one, `talker.launch.py` and the like, wherever
+    /// the build installed it; one of the extensions of ROS 2 below a
+    /// directory named `launch`, as before; for ROS 1, a `*.launch` file
+    /// anywhere in the package.
+    fn is_launch_file(&self, path: &Path) -> bool {
+        if self.generation == Generation::Ros1 {
+            return has_one_of(path, &ROS1_LAUNCH_EXTENSIONS);
+        }
+        // The extension before the last one, `launch` in `talker.launch.py`.
+        let before_the_last = Path::new(path.file_stem().unwrap_or_default())
+            .extension()
+            .is_some_and(|extension| extension == "launch");
+        (before_the_last || under_a_launch_directory(&self.share, path))
+            && has_one_of(path, &LAUNCH_EXTENSIONS)
     }
 
     /// The executables of a ROS 2 package, by name, as `ros2 pkg executables`
@@ -123,24 +156,60 @@ impl Package {
         runnable_names(&without_dots(&self.prefix().join("lib").join(&self.name)))
     }
 
-    /// What a launch file is named by: its name when no other of the package
-    /// has the same, its path otherwise. ROS 1 only knows a file at the top
-    /// of `launch` by its name, and takes the path of anything below.
+    /// What a launch file is named by: its name when it is the only file of
+    /// that name under the share directory, which is what `ros2 launch` takes
+    /// and, finding a name twice, refuses; its path otherwise, which `ros2
+    /// launch` takes as the launch file itself. `all` is the launch files of
+    /// the package, as [`launch_files`](Self::launch_files) lists them. ROS 1
+    /// only knows a file at the top of `launch` by its name, and takes the
+    /// path of anything below.
     pub fn launch_name(&self, file: &Path, all: &[PathBuf]) -> String {
         let name = file
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let unique = all
-            .iter()
-            .filter(|other| other.file_name() == Path::new(&name).file_name())
-            .count()
-            == 1;
+        let of_that_name = |other: &Path| other.file_name() == file.file_name();
+        // A copy passed over by `launch_files`, or a file that is no launch
+        // file, is on the disk all the same.
+        let unique = all.iter().filter(|other| of_that_name(other)).count() == 1
+            && self
+                .files()
+                .iter()
+                .filter(|other| of_that_name(other))
+                .count()
+                == 1;
         let at_the_top = file.parent() == Some(self.share.join("launch").as_path());
         if unique && (at_the_top || self.generation == Generation::Ros2) {
             name
         } else {
             file.to_string_lossy().into_owned()
         }
+    }
+}
+
+/// Whether `path` ends in one of these extensions, without the dot.
+fn has_one_of(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extensions.contains(&extension))
+}
+
+/// Whether `path` is below a directory named `launch` under `root`.
+fn under_a_launch_directory(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(Path::parent)
+        .is_some_and(|above| {
+            above
+                .components()
+                .any(|component| component.as_os_str() == "launch")
+        })
+}
+
+/// Whether two files have the same bytes; not so when either cannot be read.
+fn same_bytes(first: &Path, second: &Path) -> bool {
+    match (std::fs::read(first), std::fs::read(second)) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => false,
     }
 }
 
@@ -634,17 +703,20 @@ fn executables_of(sourced: &Sourced, package: &Package) -> Vec<String> {
 
 /// The arguments of a launch file, as the command line of the release lists
 /// them. `file` is what names it: its name, or its path when another has the
-/// same.
+/// same. `ros2 launch` takes a path as the launch file itself, with no
+/// package before it, and a name after its package.
 pub fn launch_arguments(
     scripts: &[PathBuf],
     package: &Package,
     file: &str,
 ) -> Result<Vec<Argument>> {
     if package.generation == Generation::Ros2 {
-        return Ok(parse_show_args(&run(
-            scripts,
-            &["ros2", "launch", &package.name, file, "--show-args"],
-        )?));
+        let command = if file.contains('/') {
+            vec!["ros2", "launch", file, "--show-args"]
+        } else {
+            vec!["ros2", "launch", &package.name, file, "--show-args"]
+        };
+        return Ok(parse_show_args(&run(scripts, &command)?));
     }
     let named = if file.contains('/') {
         vec!["roslaunch", "--ros-args", file]
