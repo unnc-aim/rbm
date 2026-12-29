@@ -67,8 +67,6 @@ rbm add
 
 # 6. deploy, and live happily ever after
 rbm apply
-rbm status
-rbm logs
 rbm build demo-talker # changed a package? build the one a service runs
 ```
 
