@@ -257,6 +257,8 @@ Completion is dynamic. Each installed file is a small registration script that a
 | zsh   | A new zsh session, or `exec zsh`   |
 | fish  | A new fish session, or `exec fish` |
 
+Where bash-completion is missing, `rbm set completion install` names the command that installs it, for the package manager of the machine: `sudo apt install bash-completion` on Debian and Ubuntu, `brew install bash-completion@2` on macOS.
+
 Where a shell does not look by itself, `rbm` adds a small managed block to the startup file of each installed shell and removes it again on uninstall:
 
 | Shell  | Startup file                                                          | The block arranges                                |

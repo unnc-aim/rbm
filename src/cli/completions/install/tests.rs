@@ -479,3 +479,128 @@ fn explicit_scope_flags_win_over_the_effective_user() {
     assert_eq!(InstallScope::System, resolve_scope(true, false));
     assert_eq!(InstallScope::User, resolve_scope(false, true));
 }
+
+/// A stand-in for a program, as a package manager is: a file that may be run.
+fn program(path: &Path, mode: u32) {
+    std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The `PATH` over the directories.
+fn path_of(directories: &[&Path]) -> std::ffi::OsString {
+    std::env::join_paths(directories).unwrap()
+}
+
+#[test]
+fn the_bash_completion_note_names_the_command_of_the_package_manager() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = path_of(&[directory.path()]);
+    for (manager, command) in BASH_COMPLETION_PACKAGES {
+        program(&directory.path().join(manager), 0o755);
+        assert_eq!(
+            format!("bash completion needs the bash-completion package: `{command}`"),
+            bash_completion_note(Some(path.as_os_str())),
+            "{manager}"
+        );
+        std::fs::remove_file(directory.path().join(manager)).unwrap();
+    }
+}
+
+#[test]
+fn the_first_package_manager_on_the_path_is_named() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    program(&first.path().join("yum"), 0o755);
+    program(&first.path().join("dnf"), 0o644);
+    program(&second.path().join("apt-get"), 0o755);
+
+    // A file nobody may run is no package manager, so the other one is.
+    let path = path_of(&[first.path(), second.path()]);
+    assert_eq!(
+        Some("sudo yum install bash-completion"),
+        package_manager_command(Some(path.as_os_str()))
+    );
+    program(&first.path().join("dnf"), 0o755);
+    // Two of them in one directory: the first of the table.
+    assert_eq!(
+        Some("sudo dnf install bash-completion"),
+        package_manager_command(Some(path.as_os_str()))
+    );
+    // The first directory on the PATH, as the shell would find them.
+    let path = path_of(&[second.path(), first.path()]);
+    assert_eq!(
+        Some("sudo apt install bash-completion"),
+        package_manager_command(Some(path.as_os_str()))
+    );
+}
+
+#[test]
+fn without_a_known_package_manager_the_note_names_the_package() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    program(&directory.path().join("brew"), 0o755);
+    let path = path_of(&[directory.path(), Path::new("relative")]);
+    let expected = "bash completion needs the package `bash-completion` of your distribution";
+    assert_eq!(expected, bash_completion_note(Some(path.as_os_str())));
+    assert_eq!(
+        expected,
+        bash_completion_note(Some(std::ffi::OsStr::new("")))
+    );
+    assert_eq!(expected, bash_completion_note(None));
+}
+
+#[test]
+fn on_macos_the_note_names_the_homebrew_formula_whatever_is_on_the_path() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    program(&directory.path().join("apt-get"), 0o755);
+    let path = path_of(&[directory.path()]);
+    let expected = "bash completion needs the bash-completion package (on macOS: `brew install bash-completion@2`)";
+    assert_eq!(expected, bash_completion_note(Some(path.as_os_str())));
+    assert_eq!(expected, bash_completion_note(None));
+}
+
+#[test]
+fn the_bash_completion_note_comes_only_where_the_package_is_missing() {
+    let (shell, human) = text_shell();
+    let installed = InstallTarget::new(
+        InstallScope::User,
+        None,
+        account(PathBuf::from("/home/ros")),
+        Environment {
+            bash_completion: true,
+            ..Environment::default()
+        },
+    );
+    activation_hint(&installed, CompletionShell::Bash, false, &shell);
+    assert!(human.text().is_empty(), "{}", human.text());
+
+    // One line, whichever package manager this machine has.
+    activation_hint(
+        &target(InstallScope::User, None),
+        CompletionShell::Bash,
+        true,
+        &shell,
+    );
+    assert!(
+        human.text().contains("bash completion needs"),
+        "{}",
+        human.text()
+    );
+    assert_eq!(
+        1,
+        human.text().trim_end().lines().count(),
+        "{}",
+        human.text()
+    );
+}

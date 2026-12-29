@@ -5,8 +5,10 @@
 pub(super) mod paths;
 pub(super) mod startup;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -396,10 +398,7 @@ fn activation_hint(
         // bash-completion loads a new file on the next Tab.
         CompletionShell::Bash => {
             if !target.environment.bash_completion {
-                shell.note(
-                    "bash completion needs the bash-completion package \
-                     (on macOS: `brew install bash-completion@2`)",
-                );
+                shell.note(bash_completion_note(std::env::var_os("PATH").as_deref()));
             }
         }
         // zsh and fish read their completion directories at startup.
@@ -439,6 +438,58 @@ fn activation_hint(
             }
         }
     }
+}
+
+/// The package managers the note knows by their program, each with the
+/// command that installs bash-completion through it: among those of one
+/// directory, the first of this list is named.
+const BASH_COMPLETION_PACKAGES: [(&str, &str); 6] = [
+    ("apt-get", "sudo apt install bash-completion"),
+    ("dnf", "sudo dnf install bash-completion"),
+    ("yum", "sudo yum install bash-completion"),
+    ("zypper", "sudo zypper install bash-completion"),
+    ("pacman", "sudo pacman -S bash-completion"),
+    ("apk", "sudo apk add bash-completion"),
+];
+
+/// What a bash without bash-completion is told to install: the command of
+/// the package manager on the `PATH`, the first directory by the first. Where
+/// none of them is there, the package is the distribution's own. Apple's bash
+/// has none behind it: Homebrew's formula is named there, as `brew` is on
+/// the `PATH` of a login shell only.
+fn bash_completion_note(path: Option<&OsStr>) -> String {
+    if cfg!(target_os = "macos") {
+        return "bash completion needs the bash-completion package \
+                (on macOS: `brew install bash-completion@2`)"
+            .to_string();
+    }
+    match package_manager_command(path) {
+        Some(command) => {
+            format!("bash completion needs the bash-completion package: `{command}`")
+        }
+        None => {
+            "bash completion needs the package `bash-completion` of your distribution".to_string()
+        }
+    }
+}
+
+/// The command of the first package manager on the `PATH` that may be run
+/// there: the directories in order, a relative one skipped.
+fn package_manager_command(path: Option<&OsStr>) -> Option<&'static str> {
+    std::env::split_paths(path?)
+        .filter(|directory| directory.is_absolute())
+        .find_map(|directory| {
+            BASH_COMPLETION_PACKAGES
+                .iter()
+                .find(|(program, _)| runnable(&directory.join(program)))
+                .map(|(_, command)| *command)
+        })
+}
+
+/// Whether `path` is a file that may be run; `root` asks the same of `sudo`.
+fn runnable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// Write the startup-file hooks for `shells`, which come from `hook_shells`.
