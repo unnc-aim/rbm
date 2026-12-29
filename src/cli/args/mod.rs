@@ -526,7 +526,7 @@ pub enum Commands {
 
     /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
     Set {
-        /// None for the panel, which asks; `ros2`, `completion` and `build` do one of them each
+        /// None for the panel, which asks; `ros2`, `completion`, `build` and `wsl` do one of them each
         #[command(subcommand)]
         command: Option<SetCommand>,
         /// Take the values rbm recommends for everything, and ask nothing
