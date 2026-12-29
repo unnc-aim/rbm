@@ -6,16 +6,25 @@
 Each image is rbm running in a container that looks like the machine of the
 README: host `robot`, user `ros`, ROS 2 Jazzy, a terminal. systemd is not
 running there, so a stand-in answers for `systemctl`, as it would after
-`rbm apply`. With no NAME every image is drawn again, into docs/screenshots/.
-Needs Docker and Pillow; the binary is target/debug/rbm and the font is
-Ubuntu Sans Mono, the default of the terminal on Ubuntu, unless RBM_BINARY
-and RBM_FONT_DIR say otherwise.
+`rbm apply`, and for `journalctl`. A viewer that takes the whole terminal,
+`rbm logs`, is drawn on a terminal of its own, as its rows stand after the
+services wrote their lines, and is left with `q`. With no NAME every image is
+drawn again, into docs/screenshots/. Needs Docker and Pillow; the binary is
+target/debug/rbm and the font is Ubuntu Sans Mono, the default of the terminal
+on Ubuntu, unless RBM_BINARY and RBM_FONT_DIR say otherwise.
 """
+import fcntl
 import os
+import pty
 import re
+import select
 import shutil
+import signal
+import struct
 import subprocess
 import sys
+import termios
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -141,7 +150,10 @@ MODULES = {
 
 # Answers `show` for the units of robot_ws as systemd would have them some time
 # after `rbm apply`: soem-bringup failed, listener not installed yet, and so
-# `not-found`; anything else is `not-found` too. Does nothing for the rest.
+# `not-found`; anything else is `not-found` too. Each entry is one line: the
+# unit, its description, its states, how long it has been up in seconds, how
+# often systemd started it again, and how its last run ended. Does nothing for
+# the rest.
 SYSTEMCTL = """\
 #!/usr/bin/env bash
 set -euo pipefail
@@ -157,14 +169,14 @@ while (($#)); do
   shift
 done
 [[ "$verb" == show ]] || exit 0
-# Each entry is one line: a line broken in two would be two entries, and the
-# first of them would answer for a unit that is not enabled on boot.
+# The clock systemd times uptime from is that of the machine, in microseconds.
+now=$(awk '{ printf "%d", $1 * 1000000 }' /proc/uptime)
 known=(
-  "foxglove-bridge.service|ROS2 Foxglove Bridge|active|running|enabled"
-  "soem-bringup.service|ROS2 Simple Open EtherCAT Master Bringup|failed|failed|enabled"
-  "infantry-chassis.service|ROS2 Infantry Chassis Controller|inactive|dead|disabled"
-  "sp-vision-autoaim.service|TongjiSuperPower/sp_vision_25 Auto Aim|active|running|enabled"
-  "talker.service|ROS 2 demo: publishes Hello World|active|running|enabled"
+  "foxglove-bridge.service|ROS2 Foxglove Bridge|active|running|enabled|11040|0|success|0|0"
+  "soem-bringup.service|ROS2 Simple Open EtherCAT Master Bringup|failed|failed|enabled|0|2|exit-code|1|1"
+  "infantry-chassis.service|ROS2 Infantry Chassis Controller|inactive|dead|disabled|0|0|success|0|0"
+  "sp-vision-autoaim.service|TongjiSuperPower/sp_vision_25 Auto Aim|active|running|enabled|176400|0|success|0|0"
+  "talker.service|ROS 2 demo: publishes Hello World|active|running|enabled|312|0|success|0|0"
 )
 first=1
 for unit in "${units[@]}"; do
@@ -172,13 +184,18 @@ for unit in "${units[@]}"; do
   first=0
   echo "Id=$unit"
   for entry in "${known[@]}"; do
-    IFS='|' read -r name description active sub file <<<"$entry"
+    IFS='|' read -r name description active sub file up restarts result code status <<<"$entry"
     [[ "$name" == "$unit" ]] || continue
     echo "Description=$description"
     echo "LoadState=loaded"
     echo "ActiveState=$active"
     echo "SubState=$sub"
     echo "UnitFileState=$file"
+    echo "NRestarts=$restarts"
+    echo "ActiveEnterTimestampMonotonic=$((now - up * 1000000))"
+    echo "Result=$result"
+    echo "ExecMainCode=$code"
+    echo "ExecMainStatus=$status"
     continue 2
   done
   echo "Description=$unit"
@@ -186,7 +203,45 @@ for unit in "${units[@]}"; do
   echo "ActiveState=inactive"
   echo "SubState=dead"
   echo "UnitFileState="
+  echo "NRestarts=0"
+  echo "ActiveEnterTimestampMonotonic=0"
+  echo "Result=success"
+  echo "ExecMainCode=0"
+  echo "ExecMainStatus=0"
 done
+"""
+
+# The entries of the journal that `rbm logs` reads, as `journalctl` prints
+# them with --output=json: the last lines of the services of the example,
+# then nothing more until the viewer is left.
+JOURNALCTL = """\
+#!/usr/bin/env bash
+set -u
+base=1798539342000000
+entries=(
+  "foxglove-bridge.service|6|980000|[INFO] [foxglove_bridge]: WebSocket server listening at ws://0.0.0.0:8765"
+  "foxglove-bridge.service|6|981200|[INFO] [rosbridge_tcp]: Rosbridge WebSocket server started at port 9090"
+  "sp-vision-autoaim.service|6|1500000|[INFO] [sp_vision]: camera reader opened: /dev/video0 at 1280x720, 60 fps"
+  "soem-bringup.service|6|2100000|[INFO] [soem_bringup]: ethercat master started on eth0, cycle 1 ms"
+  "soem-bringup.service|4|2600000|[WARN] [soem_bringup]: slave 1 (EL5202) is in PREOP with a working counter of 0, so the state is asked for again at the next cycle until the bus settles"
+  "sp-vision-autoaim.service|6|3300000|[INFO] [armor_detector]: 2 armors tracked, latency 4.1 ms"
+  "soem-bringup.service|3|4100000|[ERROR] [soem_bringup]: slave 2 (EL7031): SAFEOP -> OP failed after 3 attempts, drive stepped down"
+  "foxglove-bridge.service|6|5000000|[INFO] [foxglove_bridge]: client 192.168.1.23 subscribed to 14 topics"
+  "sp-vision-autoaim.service|6|5900000|[INFO] [auto_aim]: aiming at armor 1, yaw 0.42 rad, pitch -0.11 rad"
+  "sp-vision-autoaim.service|6|6700000|[INFO] [armor_detector]: no armor in sight for 12 frames"
+  "soem-bringup.service|6|7500000|[INFO] [soem_bringup]: bus state 8, 2 slaves, 64 bytes of process data"
+  "foxglove-bridge.service|6|8200000|[INFO] [foxglove_bridge]: client 192.168.1.23 sent 4 diagnostics, all kept"
+)
+first=1
+for entry in "${entries[@]}"; do
+  IFS='|' read -r unit priority offset message <<<"$entry"
+  ((first)) || echo
+  first=0
+  printf '{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"%s","_SYSTEMD_UNIT":"%s","MESSAGE":"%s"}\n' \
+    "$((base + offset))" "$priority" "$unit" "$message"
+done
+# Following: what comes next is waited for.
+sleep 1000
 """
 
 
@@ -205,6 +260,9 @@ class Shot:
     # configuration without its demo nodes, those of a workspace with
     # submodules, or none.
     workspace: str = "robot"
+    # A viewer that takes the whole terminal, shown as it stands once the
+    # services wrote their lines, over the prompt that started it.
+    screen: bool = False
 
     @property
     def path(self):
@@ -226,6 +284,7 @@ class Shot:
 SHOTS = [
     Shot("status", UBUNTU, "robot_ws", "status"),
     Shot("apply", JAZZY, "robot_ws", "apply", root=True, workspace="example"),
+    Shot("logs", UBUNTU, "robot_ws", "logs", workspace="example", screen=True),
     Shot("init", JAZZY, "robot_ws", "init", workspace="none"),
     Shot("no-config", UBUNTU, "", "list", workspace="none"),
     Shot("submodule", UBUNTU, "modules_ws", "submodule", workspace="modules"),
@@ -266,6 +325,9 @@ TITLE_HEIGHT, RADIUS, TITLE_SIZE = 36, 10, 13
 DOTS = ("#ff5f57", "#febc2e", "#28c840")
 PLAIN = {"fg": None, "bold": False, "dim": False}
 CSI = re.compile("\x1b\\[[0-9;?]*[A-Za-z]")
+# The terminal a viewer is drawn on, in rows and columns: the status line of
+# `rbm logs` names every service of the example, which takes 120 columns.
+SCREEN = (17, 124)
 
 
 def stage(shot):
@@ -278,8 +340,9 @@ def stage(shot):
     (place / "etc").mkdir(parents=True)
     (place / "etc/passwd").write_text(PASSWD)
     (place / "etc/group").write_text(GROUP)
-    (place / "systemctl").write_text(SYSTEMCTL)
-    (place / "systemctl").chmod(0o755)
+    for name, stand_in in (("systemctl", SYSTEMCTL), ("journalctl", JOURNALCTL)):
+        (place / name).write_text(stand_in)
+        (place / name).chmod(0o755)
     workspace = place / "home/ros" / shot.directory
     workspace.mkdir(parents=True)
     files = {"robot": {"rbm.toml": ROBOT_WS, "install/setup.bash": SETUP},
@@ -292,25 +355,84 @@ def stage(shot):
     return place
 
 
+def command(shot, place):
+    """What `docker run` is given to start rbm in the container."""
+    account = (["-u", "0", "-e", "HOME=/root"] if shot.root else
+               ["-u", "1000:1000", "-e", "HOME=/home/ros"])
+    return ["--rm", "--hostname", "robot",
+            "-v", f"{place}/home/ros:/home/ros",
+            "-v", f"{place}/etc/passwd:/etc/passwd:ro",
+            "-v", f"{place}/etc/group:/etc/group:ro",
+            "-v", f"{place}/systemctl:/fake/systemctl:ro",
+            "-v", f"{place}/journalctl:/fake/journalctl:ro",
+            "-v", f"{BINARY}:/usr/local/bin/rbm:ro",
+            "-w", "/home/ros" + ("/" + shot.directory if shot.directory else ""),
+            "-e", "TERM=xterm-256color", "-e", "RBM_SYSTEMCTL=/fake/systemctl",
+            "-e", "RBM_JOURNALCTL=/fake/journalctl",
+            *account, shot.image, "rbm", *shot.arguments.split()]
+
+
 def capture(shot, place):
     """What the terminal showed from the command on: rbm in the container.
 
     The terminal of the container carries stderr into stdout, in order.
     """
-    account = (["-u", "0", "-e", "HOME=/root"] if shot.root else
-               ["-u", "1000:1000", "-e", "HOME=/home/ros"])
     return subprocess.run(
-        ["docker", "run", "--rm", "-t", "--hostname", "robot",
-         "-v", f"{place}/home/ros:/home/ros",
-         "-v", f"{place}/etc/passwd:/etc/passwd:ro",
-         "-v", f"{place}/etc/group:/etc/group:ro",
-         "-v", f"{place}/systemctl:/fake/systemctl:ro",
-         "-v", f"{BINARY}:/usr/local/bin/rbm:ro",
-         "-w", "/home/ros" + ("/" + shot.directory if shot.directory else ""),
-         "-e", "TERM=xterm-256color", "-e", "RBM_SYSTEMCTL=/fake/systemctl",
-         *account, shot.image, "rbm", *shot.arguments.split()],
+        ["docker", "run", "-t", *command(shot, place)],
         stdout=subprocess.PIPE, check=False,
     ).stdout.decode("utf-8", "replace")
+
+
+def show(shot, place):
+    """What a viewer wrote to the terminal it took, until it was left.
+
+    The terminal is one of SCREEN with a stand-in for the journal that
+    prints its lines at once, so the screen is whole once nothing has come
+    for a while: `q` is written then, and what came up to the viewer leaving
+    the screen is returned.
+    """
+    rows, columns = SCREEN
+    name = "rbm-screenshot-" + shot.name
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+    pid, terminal = pty.fork()
+    if pid == 0:  # the viewer's terminal, where docker then rbm runs
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+            os.execvp("docker", ["docker", "run", "-it", "--name", name,
+                                 *command(shot, place)])
+        except OSError as error:
+            os.write(2, f"docker: {error}\n".encode())
+            os._exit(125)
+    shown = b""
+    came = time.monotonic()
+    deadline, left = came + 120, False
+    while True:
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+            os.waitpid(pid, 0)
+            sys.exit(f"the viewer of {shot.name} did not end; the terminal showed:\n"
+                     + shown.decode("utf-8", "replace"))
+        if select.select([terminal], [], [], 0.1)[0]:
+            try:
+                chunk = os.read(terminal, 1 << 16)
+            except OSError:  # the viewer ended, and the terminal with it
+                break
+            if not chunk:
+                break
+            shown += chunk
+            came = time.monotonic()
+        elif not left and b"q quit" in shown and time.monotonic() - came > 1.5:
+            os.write(terminal, b"q")
+            left = True
+            deadline = min(deadline, time.monotonic() + 10)
+    os.close(terminal)
+    ended = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if ended:
+        sys.exit(f"the viewer of {shot.name} did not end well; the terminal showed:\n"
+                 + shown.decode("utf-8", "replace"))
+    # After the alternate screen is left, what comes is the terminal's own.
+    return shown.split(b"\x1b[?1049l")[0].decode("utf-8", "replace")
 
 
 def parse(text):
@@ -328,6 +450,54 @@ def parse(text):
     while len(rows) > 1 and not rows[-1]:
         rows.pop()
     return rows
+
+
+def screen(text, rows, columns):
+    """The rows of a terminal of so many rows and columns once `text` came to
+    it: each a list of (character, attributes), blank cells at the end left
+    out.
+
+    What a viewer of rbm writes is understood: where the cursor goes, what
+    is cleared, the screen it works on, and the colors `styled` reads.
+    Anything else is an error, as the image would be wrong.
+    """
+    blank = lambda: [(" ", dict(PLAIN)) for _ in range(columns)]
+    grid = [blank() for _ in range(rows)]
+    attrs, (row, column) = dict(PLAIN), (0, 0)
+
+    def move(first, second):
+        nonlocal row, column
+        row = min(max(first, 1), rows) - 1
+        column = min(max(second, 1), columns) - 1
+
+    texts, sequences = CSI.split(text), CSI.findall(text)
+    for index, part in enumerate(texts):
+        for char in part:
+            if char == "\x1b":
+                sys.exit(f"screenshots.py: the viewer wrote {part!r}")
+            if char == "\n":
+                move(row + 2, column + 1)
+            elif char == "\r":
+                column = 0
+            elif char == "\b":
+                column = max(column - 1, 0)
+            elif char >= " ":
+                grid[row][column] = (char, dict(attrs))
+                move(row + 1, column + 2)
+        if index < len(sequences):
+            parameters, final = sequences[index][2:-1], sequences[index][-1]
+            numbers = [int(number or 0) for number in parameters.lstrip("?").split(";")]
+            if final in "Hf":
+                move(numbers[0], numbers[1] if len(numbers) > 1 else 1)
+            elif final == "J" and numbers[0] == 2:
+                grid = [blank() for _ in range(rows)]
+            elif final == "K":
+                grid[row][column:] = [(" ", dict(PLAIN)) for _ in grid[row][column:]]
+            elif final == "m":
+                attrs = styled(parameters, attrs)
+            elif not (final in "hl" and parameters.startswith("?")):
+                sys.exit(f"screenshots.py: the viewer wrote {sequences[index]!r}")
+    return [cells[:len("".join(char for char, _ in cells).rstrip())] for cells in grid]
 
 
 def styled(parameters, attrs):
@@ -394,10 +564,27 @@ def font(bold, size):
     return loaded
 
 
+def fallback(character, bold):
+    """A face of a monospace font that has `character`, for where the font of
+    the terminal has none: a terminal asks fontconfig for one, as here.
+    """
+    style = "Bold" if bold else "Regular"
+    path = subprocess.run(
+        ["fc-match", "-f", "%{file}",
+         f"monospace:style={style}:charset={ord(character):x}"],
+        capture_output=True, text=True, check=True).stdout
+    return ImageFont.truetype(path, scale(SIZE))
+
+
 def draw(rows, title):
     """A terminal window around the rows: a title bar, the text, a shadow."""
     regular, bold = font(False, SIZE), font(True, SIZE)
     ascent, descent = regular.getmetrics()
+    # A character the font has no glyph of comes out as the one it draws for
+    # an unassigned code point; those are drawn by another font.
+    absent = {weight: bytes(face.getmask("\u0378"))
+              for weight, face in ((False, regular), (True, bold))}
+    others = {}
     leading = scale(LINE_HEIGHT) - ascent - descent
 
     columns = max(64, max((len(row) for row in rows), default=0))
@@ -447,10 +634,13 @@ def draw(rows, title):
             color = rgb(THEME[attrs["fg"] or "foreground"])
             if attrs["dim"]:
                 color = mix(color, background, 0.5)
+            weight = attrs["bold"]
+            face = bold if weight else regular
+            if char != " " and bytes(face.getmask(char)) == absent[weight]:
+                face = others.setdefault((char, weight), fallback(char, weight))
             painter.text(
                 (left + column * advance, baseline), char,
-                font=bold if attrs["bold"] else regular,
-                fill=color + (255,), anchor="ls")
+                font=face, fill=color + (255,), anchor="ls")
     image.alpha_composite(window, (margin[0], margin[1]))
     return image
 
@@ -462,7 +652,11 @@ def main():
         if shot.name not in names:
             continue
         place = stage(shot)
-        image = draw(parse(shot.prompt + capture(shot, place)), shot.title)
+        if shot.screen:
+            rows = parse(shot.prompt) + screen(show(shot, place), *SCREEN)
+        else:
+            rows = parse(shot.prompt + capture(shot, place))
+        image = draw(rows, shot.title)
         image.save(OUTPUT / (shot.name + ".png"), optimize=True)
         size = f"{image.width // SCALE}x{image.height // SCALE}"
         print(f"{OUTPUT.relative_to(ROOT)}/{shot.name}.png {size}")

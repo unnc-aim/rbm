@@ -72,7 +72,7 @@ rbm apply
 rbm build demo-talker # changed a package? build the one a service runs
 ```
 
-<img src="docs/screenshots/status.png" width="1083" alt="rbm status lists the six services of the example configuration with their state: three active, one failed, one that starts only when named, and one that is not installed yet">
+<img src="docs/screenshots/status.png" width="1702" alt="rbm status lists the six services of the example configuration: three active, with how long each has been up; one failed, with how its last run ended and where its logs are; one that starts only when named; and one that is not installed yet, with what to run">
 
 That's it. The services now survive reboots and restart themselves on failure.
 
@@ -566,6 +566,8 @@ rbm logs --lines 40       # more of the past to start with
 
 On a terminal `rbm logs` is a viewer over the last `--lines N` lines (100 by default) of the services and what they write next, each line `<time> <service> <message>`: the time dim, the service in a color of its own, and the message red for an error and yellow for a warning where the journal knows the priority. Long lines wrap, and what a service printed for a terminal is shown as a terminal would show it, the text of a hyperlink kept and its escapes not.
 
+<img src="docs/screenshots/logs.png" width="1235" alt="rbm logs shows twelve lines of four services, each the dim time, the service in a color of its own and its message, a warning in yellow and an error in red, and under them a status line with the keys and the services">
+
 - **Scroll back** with the arrows, PgUp, PgDn, Home and End: following pauses, and the status line counts what came since, `following paused, 12 new lines · End to follow again`. End follows again.
 - **Filter** with `/`: type what a line is to contain, Enter applies it, Esc cancels; Esc with nothing typed clears the filter.
 - **Wrap** with `w`: a long line over several rows, or on one, cut with `...`.
@@ -826,7 +828,7 @@ This demonstrates: where the units go, shared `[default]` settings, `requires` o
 
 `rbm apply` writes one unit per service and brings systemd in line with them:
 
-<img src="docs/screenshots/apply.png" width="1121" alt="rbm apply writes the four unit files into /etc/systemd/system, reloads systemd, notes that infantry-chassis is installed but not started, enables the other three for boot and starts them, and finishes: 3 started, 1 installed on demand, 0 kept running">
+<img src="docs/screenshots/apply.png" width="949" alt="rbm apply writes the four unit files into /etc/systemd/system, reloads systemd, notes that infantry-chassis is installed but not started, enables soem-bringup for boot and starts it, restarts two whose unit file changed, confirms for two seconds that they stay up, warns that soem-bringup did not stay up, and ends with an error and where its logs are">
 
 For each service, a unit file is generated roughly like this, in `/etc/systemd/system` unless `unit_dir` says otherwise:
 
