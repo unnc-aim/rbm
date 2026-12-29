@@ -78,18 +78,18 @@ That's it. The services now survive reboots and restart themselves on failure.
 curl -fsSL https://raw.githubusercontent.com/unnc-aim/rbm/main/scripts/install.sh | bash
 ```
 
-The installer asks which scope to use and defaults to a system-wide install under `/usr/local`. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions, and is safe to rerun. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
+The installer shows its plan and asks once: for all users under `/usr/local`, the default where it runs as root or may use sudo, or for the current user under `~/.local`. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions and the startup-file hooks they need, and is safe to rerun: where rbm is installed already, the plan says which version replaces which. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
 
 | Option             | Effect                                                 |
 | ------------------ | ------------------------------------------------------ |
-| `--system`         | Install for all users under `/usr/local` (default)     |
+| `--system`         | Install for all users under `/usr/local`               |
 | `--user`           | Install for the current user under `~/.local`          |
 | `--no-completions` | Skip the shell completion files                        |
-| `--no-modify-rc`   | Never edit shell startup files                         |
+| `--no-rc`          | Leave the shell startup files alone (`--no-modify-rc`) |
 | `--shell SHELL`    | Configure only this shell: `bash`, `zsh`, or `fish`    |
 | `--version TAG`    | Install a specific release, for example `v0.1.0`       |
 | `--root DIR`       | Stage everything under `DIR` instead of the real root  |
-| `--yes`            | Accept the defaults without prompting                  |
+| `--yes`            | Install without asking                                 |
 | `--dry-run`        | Print the planned steps without changing anything      |
 
 `--shell` may be repeated; by default every installed shell is configured. Set `RBM_RELEASES_URL` to install from a GitHub mirror.

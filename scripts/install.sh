@@ -4,7 +4,7 @@
 # Runs on Linux distributions and on macOS with only the stock tools: Apple's
 # bash 3.2 and the BSD userland. Everything shell-specific (completion files,
 # startup-file hooks) is done by `rbm set completion install`, so this script only
-# has to download, verify, place the binary, and ask what the user wants.
+# has to download, verify, place the binary, and ask whether to go on.
 
 # `sh install.sh` cannot read what follows; switch to bash before any of it.
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -23,10 +23,13 @@ RELEASE_BASE="$RELEASES_URL/download"
 SYSTEM_BIN_DIR="/usr/local/bin"
 USER_BIN_DIR=".local/bin"
 SUPPORTED_SHELLS="bash zsh fish"
+DOCUMENTATION="https://github.com/$REPOSITORY#readme"
 
 OS=""
 ARCH=""
 SCOPE=""
+# Set when no flag named the scope.
+SCOPE_DEFAULTED=false
 SHELLS=""
 VERSION=""
 ROOT=""
@@ -39,8 +42,17 @@ FORWARD_ARGS=()
 ANSWER=""
 SOURCE_BIN=""
 PACKAGE_VERSION="rbm (unknown version)"
+# The same in two words, `rbm 0.1.2`.
+PACKAGE_ID="rbm"
 BIN_DIR=""
 BIN_PATH=""
+# What is at the binary's place already, as `installed_version` finds it.
+INSTALLED=""
+# The rbm of the other scope, as `other_scope_version` finds it, where it is,
+# and whom it is installed for.
+OTHER=""
+OTHER_PATH=""
+OTHER_WHERE=""
 # Set when root installs for the user who ran sudo.
 TARGET_USER=""
 TARGET_HOME=""
@@ -56,23 +68,27 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Installs rbm system-wide under /usr/local by default, together with the
-shell completions that make `rbm <Tab>` work. Without a local release
-package next to this script, the latest GitHub release is downloaded and
-verified first. Works on Linux and macOS.
+Installs rbm together with the shell completions that make `rbm <Tab>`
+work: for all users under /usr/local, or without root for the current user
+under ~/.local. The plan is shown and asked about once, before anything is
+written. Without a local release package next to this script, the latest
+GitHub release is downloaded and verified first. Works on Linux and macOS.
 
 Options:
-  --system            Install for all users under /usr/local (default)
+  --system            Install for all users under /usr/local
   --user              Install for the current user under ~/.local
   --no-completions    Do not install shell completion files
-  --no-modify-rc      Never edit shell startup files
+  --no-rc             Leave the shell startup files alone (--no-modify-rc)
   --shell SHELL       Configure only this shell: bash, zsh, or fish.
                       May be repeated; defaults to the installed shells
   --version TAG       Install a specific release tag (default: latest)
   --root DIR          Stage everything under DIR instead of the real root
-  --yes               Accept the defaults without prompting
+  --yes               Install without asking
   --dry-run           Print the planned steps without changing anything
   -h, --help          Show this help
+
+Without --system or --user, the plan is for all users where the script runs
+as root or may use sudo, and for the current user everywhere else.
 
 Environment:
   RBM_RELEASES_URL    Release index to download from (default: GitHub)
@@ -343,16 +359,29 @@ add_shells() {
   done
 }
 
-# The shells among those rbm supports that are installed here.
-installed_shells() {
-  local shell list=""
-  for shell in $SUPPORTED_SHELLS; do
-    if command -v "$shell" >/dev/null 2>&1 ||
-      [[ -x "/bin/$shell" || -x "/opt/homebrew/bin/$shell" ]]; then
-      list="$list $shell"
-    fi
-  done
-  printf '%s\n' "${list# }"
+# Whether this account may use sudo for a system-wide install: the program
+# is there, and `sudo -n true` comes through, which asks for no password. An
+# account in no sudoers file, or one whose right waits for a password, is
+# taken as having none: the plan then goes to the user's own directories.
+may_use_sudo() {
+  ((EUID == 0)) && return 0
+  command -v sudo >/dev/null 2>&1 || return 1
+  sudo -n true 2>/dev/null
+}
+
+# The scope where none was named: for all users where this script runs as
+# root or may use sudo, and for the current user everywhere else, where
+# nothing may be written outside the home directory.
+default_scope() {
+  if [[ -n "$SCOPE" ]]; then
+    return
+  fi
+  SCOPE_DEFAULTED=true
+  if may_use_sudo || [[ -n "$ROOT" ]]; then
+    SCOPE="system"
+  else
+    SCOPE="user"
+  fi
 }
 
 resolve_paths() {
@@ -369,6 +398,50 @@ resolve_paths() {
     BIN_DIR="$TARGET_HOME/$USER_BIN_DIR"
   fi
   BIN_PATH="$ROOT$BIN_DIR/rbm"
+}
+
+# What `rbm --version` says in its first two words, `rbm 0.1.2`; the build
+# stamp that follows is dropped. Nothing where it does not say that.
+short_version() {
+  local version="$1"
+  # shellcheck disable=SC2086 # the words of the version are what is counted
+  set -- $version
+  [[ "${1:-}" == "rbm" && "${2:-}" =~ ^[0-9] ]] || return 0
+  printf '%s %s\n' "$1" "$2"
+}
+
+# What is at the binary's place already: `rbm 0.1.1` as the rbm there says of
+# itself, `a file` where something is there that does not answer as rbm does,
+# and nothing where the place is free.
+installed_version() {
+  INSTALLED=""
+  [[ -e "$BIN_PATH" ]] || return 0
+  INSTALLED="a file"
+  [[ -x "$BIN_PATH" ]] || return 0
+  INSTALLED="$(short_version "$("$BIN_PATH" --version 2>/dev/null || true)")"
+  [[ -n "$INSTALLED" ]] || INSTALLED="a file"
+}
+
+# The rbm of the other scope, where there is one: a system-wide one is on
+# every user's PATH already, and a user's own shadows it, so the plan says so.
+other_scope_version() {
+  OTHER=""
+  OTHER_PATH=""
+  [[ -z "$ROOT" ]] || return 0
+  local user="${SUDO_USER:-}"
+  if [[ "$SCOPE" == "system" ]]; then
+    if [[ -n "$user" && "$user" != "root" ]] && ((EUID == 0)); then
+      OTHER_PATH="$(user_home "$user")/$USER_BIN_DIR/rbm"
+    else
+      OTHER_PATH="$HOME/$USER_BIN_DIR/rbm"
+    fi
+    OTHER_WHERE="for the current user"
+  else
+    OTHER_PATH="$SYSTEM_BIN_DIR/rbm"
+    OTHER_WHERE="for all users"
+  fi
+  [[ -x "$OTHER_PATH" ]] || return 0
+  OTHER="$(short_version "$("$OTHER_PATH" --version 2>/dev/null || true)")"
 }
 
 # Create a directory for the target user. Directories created on the way are
@@ -426,26 +499,47 @@ install_completions() {
   fi
 }
 
+# The plan: what is installed where, so that one answer settles it.
 print_plan() {
+  local completions="$SUPPORTED_SHELLS"
+  [[ -z "$SHELLS" ]] || completions="$SHELLS"
   echo "Plan:"
+  local who="the current user" where
   if [[ "$SCOPE" == "system" ]]; then
-    echo "  Scope:         all users ($SYSTEM_BIN_DIR)"
-  else
-    echo "  Scope:         current user (~/$USER_BIN_DIR)"
+    who="all users"
+  elif [[ -n "$TARGET_USER" ]]; then
+    who="$TARGET_USER"
+  fi
+  where="in $BIN_DIR"
+  if [[ "$SCOPE" == "system" && $EUID != 0 && -z "$ROOT" ]]; then
+    where="$where, through sudo"
+  elif $SCOPE_DEFAULTED && [[ "$SCOPE" == "user" ]]; then
+    where="$where, since this account has no sudo"
+  fi
+  echo "  Install:       $PACKAGE_ID for $who, $where"
+  if [[ -n "$INSTALLED" ]]; then
+    if [[ "$INSTALLED" == "$PACKAGE_ID" ]]; then
+      echo "  In place:      $INSTALLED at $BIN_PATH already; it is written again"
+    elif [[ "$INSTALLED" == "a file" ]]; then
+      echo "  Replaces:      the file at $BIN_PATH"
+    else
+      echo "  Replaces:      $INSTALLED at $BIN_PATH"
+    fi
+  fi
+  if [[ -n "$OTHER" ]]; then
+    echo "  In place too:   $OTHER $OTHER_WHERE, at $OTHER_PATH; it is left as it is"
   fi
   if $INSTALL_COMPLETIONS; then
-    echo "  Completions:   $SUPPORTED_SHELLS"
+    local line="  Completions:   for $completions"
     if $MODIFY_RC && [[ -z "$ROOT" ]]; then
-      if [[ -n "$SHELLS" ]]; then
-        echo "  Startup files: $SHELLS"
-      else
-        echo "  Startup files: the installed shells ($(installed_shells))"
-      fi
+      echo "$line, with their startup-file hooks"
+    elif [[ -n "$ROOT" ]]; then
+      echo "$line; the startup files are left alone (staged)"
     else
-      echo "  Startup files: unchanged"
+      echo "$line; the startup files are left alone (--no-rc)"
     fi
   else
-    echo "  Completions:   skipped"
+    echo "  Completions:   none (--no-completions)"
   fi
   [[ -z "$ROOT" ]] || echo "  Staged under:  $ROOT"
 }
@@ -453,54 +547,32 @@ print_plan() {
 run_wizard() {
   echo "$PACKAGE_VERSION installer for $OS/$ARCH"
   echo
-  if ! can_prompt; then
-    [[ -n "$SCOPE" ]] || SCOPE="system"
-    return
-  fi
-
-  if [[ -z "$SCOPE" ]]; then
-    echo "Install rbm for:"
-    echo "  1) All users    -> $SYSTEM_BIN_DIR (default, uses sudo)"
-    echo "  2) Current user -> ~/$USER_BIN_DIR"
-    ask "Choose [1/2]:" "1"
-    case "$ANSWER" in
-      1 | s | system) SCOPE="system" ;;
-      2 | u | user) SCOPE="user" ;;
-      *) fail "invalid choice '$ANSWER'" ;;
-    esac
-  fi
-  if $INSTALL_COMPLETIONS; then
-    ask_yes_no "Install shell completions for bash, zsh, and fish?"
-    INSTALL_COMPLETIONS=$ANSWER
-  fi
-  if $INSTALL_COMPLETIONS && $MODIFY_RC && [[ -z "$ROOT" ]]; then
-    ask_yes_no "Update the startup files of your shells so that rbm is on PATH and its completion is loaded?"
-    MODIFY_RC=$ANSWER
-  fi
-
-  echo
   print_plan
-  echo
-  ask_yes_no "Proceed?"
-  if ! $ANSWER; then
-    echo "Aborted: nothing was changed."
-    exit 0
+  if can_prompt; then
+    echo
+    ask_yes_no "Proceed?"
+    if ! $ANSWER; then
+      echo "Aborted: nothing was changed."
+      exit 0
+    fi
   fi
 }
 
+# What to do with rbm now that it is there for the first time.
 print_next_steps() {
   echo
-  echo "Binary:      $BIN_PATH"
-  echo "Verify:      rbm --version"
-  if ! $INSTALL_COMPLETIONS; then
-    echo "Completions: skipped (--no-completions)"
-    return
+  echo "Next steps:"
+  echo "  rbm init --demo    in an empty directory: a talker and a listener, to see rbm work; then: rbm apply"
+  echo "  rbm init           in a ROS workspace instead"
+  echo "Documentation: $DOCUMENTATION"
+  # A new shell puts the directory on PATH where the startup files were
+  # changed; left alone, the shell has to be told by the user.
+  if { ! $INSTALL_COMPLETIONS || ! $MODIFY_RC; } && [[ "$SCOPE" == "user" ]]; then
+    case ":$PATH:" in
+      *":$BIN_DIR:"*) ;;
+      *) echo "note: $BIN_DIR is not on PATH; add it to the startup file of your shell" ;;
+    esac
   fi
-  echo "Completions: installed; open a new shell to load them."
-  case ":$PATH:" in
-    *":$BIN_DIR:"*) ;;
-    *) echo "PATH:        open a new shell so $BIN_DIR is on PATH." ;;
-  esac
 }
 
 ORIGINAL_ARGS=("$@")
@@ -515,7 +587,7 @@ while (($# > 0)); do
     --no-completions)
       INSTALL_COMPLETIONS=false
       ;;
-    --no-modify-rc)
+    --no-modify-rc | --no-rc)
       MODIFY_RC=false
       ;;
     --shell)
@@ -587,6 +659,8 @@ fi
 
 SOURCE_BIN="$SCRIPT_DIR/bin/rbm"
 PACKAGE_VERSION="$("$SOURCE_BIN" --version 2>/dev/null || echo "rbm (unknown version)")"
+PACKAGE_ID="$(short_version "$PACKAGE_VERSION")"
+[[ -n "$PACKAGE_ID" ]] || PACKAGE_ID="$PACKAGE_VERSION"
 
 # Two copies on PATH would shadow each other; packages own their own files.
 if command -v rbm >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
@@ -595,9 +669,11 @@ if command -v rbm >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
   fi
 fi
 
+default_scope
 resolve_paths
+installed_version
+other_scope_version
 run_wizard
-resolve_paths
 
 echo
 if $DRY_RUN; then
@@ -613,4 +689,5 @@ fi
 if $DRY_RUN; then
   exit 0
 fi
-print_next_steps
+# Where rbm was installed already, its user knows what to do with it.
+[[ -n "$INSTALLED" ]] || print_next_steps

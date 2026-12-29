@@ -422,22 +422,78 @@ fn the_latest_release_takes_the_place_of_the_rbm_that_runs() {
         "{}",
         shown(&output)
     );
-    // The installer says where it put the release, and leaves the completion
-    // files alone: they ask rbm itself.
+    // The installer's plan says which version takes the place of which and
+    // leaves the completion files alone: they ask rbm itself. rbm was there,
+    // so there is nothing to do next and nothing is said about it.
     assert!(
         stdout(&output).contains(&format!(
-            "Installed {NEW} to {}",
+            "Replaces:      rbm {CURRENT} at {}",
             index.installed().display()
         )),
         "{}",
         shown(&output)
     );
     assert!(
-        stdout(&output).contains("Completions: skipped"),
+        stdout(&output).contains("Completions:   none (--no-completions)"),
+        "{}",
+        shown(&output)
+    );
+    assert!(
+        stdout(&output).contains(&format!("Installed {NEW} to "))
+            && !stdout(&output).contains("Next steps"),
         "{}",
         shown(&output)
     );
     assert_eq!(new(), index.version());
+}
+
+#[test]
+fn a_first_install_by_the_installer_says_what_to_do_next() {
+    if !ready() {
+        return;
+    }
+    let index = Index::new("tag/v9.9.9");
+    let home = tempfile::tempdir().unwrap();
+    // The installer as `rbm upgrade` runs it: from the index, without a
+    // release beside it, into a home that has no rbm.
+    let installer = || {
+        Command::new("bash")
+            .arg("-c")
+            .arg(include_str!("../scripts/install.sh"))
+            .arg("rbm-test")
+            .args(["--yes", "--user", "--no-completions"])
+            .env("HOME", home.path())
+            .env("RBM_RELEASES_URL", &index.releases)
+            .output()
+            .unwrap()
+    };
+    let output = installer();
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    assert!(home.path().join(".local/bin/rbm").is_file());
+    let out = stdout(&output);
+    assert!(out.contains("for the current user"), "{out}");
+    assert!(out.contains("Next steps:\n  rbm init --demo"), "{out}");
+    assert!(
+        out.contains("Documentation: https://github.com/unnc-aim/rbm#readme"),
+        "{out}"
+    );
+    assert!(
+        !shown(&output).contains("[Y/n]"),
+        "nothing is asked with --yes"
+    );
+
+    // Again, with rbm in place: the plan says so, and nothing about what to do next.
+    let output = installer();
+    assert_eq!(Some(0), output.status.code(), "{}", shown(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains(&format!(
+            "In place:      {NEW} at {}",
+            home.path().join(".local/bin/rbm").display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("Next steps"), "{out}");
 }
 
 #[test]
