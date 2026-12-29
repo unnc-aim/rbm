@@ -33,6 +33,7 @@ Boot Manager for ROS projects.
 - [Building (`rbm build`)](#building-rbm-build)
 - [Setting up the shell (`rbm set`)](#setting-up-the-shell-rbm-set)
 - [ROS DDS environment (`rbm set ros2`)](#ros-dds-environment-rbm-set-ros2)
+- [Logs (`rbm logs`)](#logs-rbm-logs)
 - [Health check (`rbm doctor`)](#health-check-rbm-doctor)
 - [Init](#init)
 - [TOML reference](#toml-reference)
@@ -222,7 +223,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm uninstall [SERVICE…]`                   |             | Stops, disables and removes the services named, or of the workspace                                                              |
 | `rbm prune`                                  |             | Removes the units whose `rbm.toml` is gone                                                                                       |
 | `rbm status [SERVICE…]`                      | `st`        | Shows what the services are doing and for how long; `--check` exits with 1 where `rbm apply` would change something              |
-| `rbm logs [SERVICE…]`                        | `log`       | Follows the logs of the services                                                                                                 |
+| `rbm logs [SERVICE…]`                        | `log`       | The logs of the services: a viewer on a terminal, plain lines otherwise                                                          |
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
 | `rbm doctor`                                 |             | Checks the machine and the workspace, and says what to do about what is wrong                                                    |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
@@ -263,7 +264,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them, and with nothing to prune no password is asked for. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. A service that is as asked already, running, stopped, enabled or disabled, is left alone and said; where every one is, no password is asked for. **Require root.**
 - **`status`** — One line per service, as in the [Quick start](#quick-start): its state, `RESTARTING` where the service manager starts a failed one again, what became of its unit file, how long it has been up, and what to do about one that fails, with how its last run ended and how often it was restarted. `--long` shows the full status from the service manager with the last log lines, and asks for root where this user may not read the journal, as `logs` does. `--machine` shows every unit rbm manages on the machine, whichever file declares it, grouped by that file. `--json` prints what is shown as one JSON document on stdout, the family with its workspaces or the machine's units, for a tool to read: a service in a restart loop has the state `restarting`, counted under `failed` as in the text and listed in `restarting`; `rbm submodule status --json` does the same for what is registered. `--watch` draws it all again every second until Ctrl+C, which ends it with exit code 0; on a terminal the screen is cleared first, and with `--json` one document comes each time. `--check` is for a script: it exits with `0` where every service shown is as its `rbm.toml` wants it, as `apply` would find nothing to do, and with `1` after an `error:` line that says to run `rbm apply` otherwise; with `--watch` the code is that of the last drawing. It needs no root, and takes neither `--long` nor `--machine`.
-- **`logs`** — What the services wrote, following until Ctrl+C: the journal under systemd, a file per service under launchd. `--recent` prints the last lines and exits; `--lines N` says how many, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root.
+- **`logs`** — What the services wrote, each line with its time and its service, the journal under systemd and a file per service under launchd: in a viewer on a terminal, following until `q`; as plain lines without one or with `--recent`. `--lines N` says how many lines of the past come first, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root. See [Logs](#logs-rbm-logs).
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. On a workspace that is not built it offers to run `rbm build` first. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
@@ -282,7 +283,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `101` | rbm could not do it; the error says what, and often what to do   |
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
-`rbm status --long` and `rbm logs` run `systemctl`, `journalctl`, `launchctl` and `tail` as they are, and exit with their status; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release. `rbm doctor` exits with `101` when any of its checks is an error, and with `0` when there are warnings only.
+`rbm status --long` runs `systemctl` and `launchctl` as they are, and exits with their status; `rbm logs` ends with the status of a `journalctl` or a `tail` that failed; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release. `rbm doctor` exits with `101` when any of its checks is an error, and with `0` when there are warnings only.
 
 `rbm apply` exits with `101` as well where a service it brought up did not stay up: a `warning:` line says how each ended, and the `help:` names `rbm logs` for it.
 
@@ -553,6 +554,24 @@ systemd=true
 ```
 
 WSL reads the file when it starts, so the change waits for a restart: `wsl --shutdown` in PowerShell, then open the shell again. `rbm set wsl` says so when it is done.
+
+## Logs (`rbm logs`)
+
+```bash
+rbm logs                  # every service, in a viewer on a terminal
+rbm logs talker listener  # the services named
+rbm logs --recent         # the last lines, printed plain
+rbm logs --lines 40       # more of the past to start with
+```
+
+On a terminal `rbm logs` is a viewer over the last `--lines N` lines (100 by default) of the services and what they write next, each line `<time> <service> <message>`: the time dim, the service in a color of its own, and the message red for an error and yellow for a warning where the journal knows the priority. Long lines wrap, and what a service printed for a terminal is shown as a terminal would show it, the text of a hyperlink kept and its escapes not.
+
+- **Scroll back** with the arrows, PgUp, PgDn, Home and End: following pauses, and the status line counts what came since, `following paused, 12 new lines · End to follow again`. End follows again.
+- **Filter** with `/`: type what a line is to contain, Enter applies it, Esc cancels; Esc with nothing typed clears the filter.
+- **Wrap** with `w`: a long line over several rows, or on one, cut with `...`.
+- **Leave** with `q` or Ctrl+C: the screen is as it was.
+
+Without a terminal, or with `--recent`, the same lines are printed plain, one per line, `HH:MM:SS SERVICE MESSAGE`, for a script to read. The time is that of the entry in the journal; under launchd the log is a file that keeps no times, and the time is when the line was read.
 
 ## Health check (`rbm doctor`)
 
@@ -1018,8 +1037,9 @@ src/
         │   ├── build.rs         # colcon build for the packages the services run
         │   ├── units.rs         # install, apply, uninstall, prune
         │   ├── lifecycle.rs     # start, stop, restart, enable, disable
-        │   ├── status.rs, logs.rs, list.rs
-        │   ├── doctor/            # the health check: checks.rs is one check per function, on values
+        │   ├── status.rs, list.rs
+        │   ├── logs/            # rbm logs: a viewer on a terminal, plain lines in a pipe
+        │   ├── doctor/          # the health check: checks.rs is one check per function, on values
         │   ├── submodule/       # status, add and remove
         │   └── set/             # the ROS DDS variables, panel/ for the panel of rbm set, build/ for colcon's defaults, wsl.rs for systemd in WSL
         ├── config/              # rbm.toml: what it says, the nearest one, and editing it in place
