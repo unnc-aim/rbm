@@ -86,7 +86,7 @@ That's it. The services now survive reboots and restart themselves on failure.
 curl -fsSL https://raw.githubusercontent.com/unnc-aim/rbm/main/scripts/install.sh | bash
 ```
 
-The installer shows its plan and asks once: for all users under `/usr/local`, the default where it runs as root or may use sudo, or for the current user under `~/.local`. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions and the startup-file hooks they need, and is safe to rerun: where rbm is installed already, the plan says which version replaces which. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
+The installer shows its plan and asks once. rbm is installed for all users under `/usr/local`, through sudo where the script does not run as root: where sudo needs a password, it is asked for once the plan was agreed to, and where none is given, or a wrong one three times, the installer asks whether to install for the current user under `~/.local` instead. `--user` installs there from the start, without root. It downloads the latest release for the current platform, with a progress bar on a terminal, verifies it against `SHA256SUMS`, installs the binary together with its shell completions and the startup-file hooks they need, and is safe to rerun: where rbm is installed already, the plan says which version replaces which. The same command works on Linux, on macOS with Apple Silicon, and on macOS with Intel.
 
 | Option             | Effect                                                 |
 | ------------------ | ------------------------------------------------------ |
@@ -100,7 +100,7 @@ The installer shows its plan and asks once: for all users under `/usr/local`, th
 | `--yes`            | Install without asking                                 |
 | `--dry-run`        | Print the planned steps without changing anything      |
 
-`--shell` may be repeated; by default every installed shell is configured. `RBM_RELEASES_URL` names the index of releases the installer downloads from, GitHub by default: where GitHub is out of reach, set it to an index that mirrors the releases, as in `RBM_RELEASES_URL=https://mirrors.example.org/rbm`.
+`--shell` may be repeated; by default every installed shell is configured. With `--yes` nothing is asked: where sudo has no password, the installer ends and names `--user`. `RBM_RELEASES_URL` names the index of releases the installer downloads from, GitHub by default: where GitHub is out of reach, set it to an index that mirrors the releases, as in `RBM_RELEASES_URL=https://mirrors.example.org/rbm`.
 
 On macOS the script runs with the bash 3.2 that ships with the system, and it installs for zsh, the default login shell, without any extra setup.
 

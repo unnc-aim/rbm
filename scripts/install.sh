@@ -28,8 +28,9 @@ DOCUMENTATION="https://github.com/$REPOSITORY#readme"
 OS=""
 ARCH=""
 SCOPE=""
-# Set when no flag named the scope.
-SCOPE_DEFAULTED=false
+# Set when the plan was for all users and no password came for sudo, and the
+# current user was agreed to instead.
+SCOPE_FALLBACK=false
 SHELLS=""
 VERSION=""
 ROOT=""
@@ -69,10 +70,12 @@ usage() {
 Usage: install.sh [options]
 
 Installs rbm together with the shell completions that make `rbm <Tab>`
-work: for all users under /usr/local, or without root for the current user
-under ~/.local. The plan is shown and asked about once, before anything is
-written. Without a local release package next to this script, the latest
-GitHub release is downloaded and verified first. Works on Linux and macOS.
+work: for all users under /usr/local, the default, or with --user, without
+root, for the current user under ~/.local. The plan is shown and asked about
+once, before anything is written; for all users, where sudo needs a password,
+it is asked for after that. Without a local release package next to this
+script, the latest GitHub release is downloaded and verified first. Works on
+Linux and macOS.
 
 Options:
   --system            Install for all users under /usr/local
@@ -87,8 +90,10 @@ Options:
   --dry-run           Print the planned steps without changing anything
   -h, --help          Show this help
 
-Without --system or --user, the plan is for all users where the script runs
-as root or may use sudo, and for the current user everywhere else.
+Without --user, rbm is installed for all users: through sudo where the
+script does not run as root. Where no password is given for sudo, or a wrong
+one three times, the installer asks whether to install for the current user
+instead; with --yes it ends and says how to go on.
 
 Environment:
   RBM_RELEASES_URL    Release index to download from (default: GitHub); set it
@@ -372,29 +377,53 @@ add_shells() {
   done
 }
 
-# Whether this account may use sudo for a system-wide install: the program
-# is there, and `sudo -n true` comes through, which asks for no password. An
-# account in no sudoers file, or one whose right waits for a password, is
-# taken as having none: the plan then goes to the user's own directories.
-may_use_sudo() {
+# Whether a system-wide install may write: the script runs as root, or
+# everything goes under a directory (--root), or sudo has the password. Where
+# sudo needs none for what it runs, nothing is asked: `sudo -v` would ask for
+# one anyway where a rule that wants a password stands before the one that
+# does not. Else sudo asks here, three times at most, as sudo does. False
+# where none was given, or sudo is not on this machine.
+has_root() {
   ((EUID == 0)) && return 0
+  [[ -n "$ROOT" ]] && return 0
   command -v sudo >/dev/null 2>&1 || return 1
-  sudo -n true 2>/dev/null
+  sudo -n true 2>/dev/null && return 0
+  sudo -v
 }
 
-# The scope where none was named: for all users where this script runs as
-# root or may use sudo, and for the current user everywhere else, where
-# nothing may be written outside the home directory.
+# The scope where none was named: for all users, which is what an install is.
+# --user alone takes the current user's directories from the start.
 default_scope() {
   if [[ -n "$SCOPE" ]]; then
     return
   fi
-  SCOPE_DEFAULTED=true
-  if may_use_sudo || [[ -n "$ROOT" ]]; then
-    SCOPE="system"
-  else
-    SCOPE="user"
+  SCOPE="system"
+}
+
+# Root for the plan that was agreed to, or the current user instead. Where no
+# password comes for sudo, the installer asks whether to install for the
+# current user; that plan is shown then, and nothing is asked again. With
+# --yes nothing can be asked, so the install ends with how to go on. A dry
+# run needs no root.
+root_or_user() {
+  $DRY_RUN && return 0
+  [[ "$SCOPE" == "system" ]] || return 0
+  has_root && return 0
+  can_prompt ||
+    fail "no password came for sudo, and rbm is installed for all users without --user" "run the installer as root, or with --user to install for the current user"
+  echo
+  ask_yes_no "No password for sudo: install for the current user under ~/$USER_BIN_DIR instead?"
+  if ! $ANSWER; then
+    echo "Aborted: nothing was changed."
+    exit 0
   fi
+  SCOPE="user"
+  SCOPE_FALLBACK=true
+  resolve_paths
+  installed_version
+  other_scope_version
+  echo
+  print_plan
 }
 
 resolve_paths() {
@@ -526,8 +555,8 @@ print_plan() {
   where="in $BIN_DIR"
   if [[ "$SCOPE" == "system" && $EUID != 0 && -z "$ROOT" ]]; then
     where="$where, through sudo"
-  elif $SCOPE_DEFAULTED && [[ "$SCOPE" == "user" ]]; then
-    where="$where, since this account has no sudo"
+  elif $SCOPE_FALLBACK; then
+    where="$where, since no password was given for sudo"
   fi
   echo "  Install:       $PACKAGE_ID for $who, $where"
   if [[ -n "$INSTALLED" ]]; then
@@ -687,6 +716,7 @@ resolve_paths
 installed_version
 other_scope_version
 run_wizard
+root_or_user
 
 echo
 if $DRY_RUN; then
