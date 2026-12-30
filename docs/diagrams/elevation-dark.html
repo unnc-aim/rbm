@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Root, asked for only after the plan</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; color: var(--color-ink); margin-bottom: 1.5rem; }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print { .diagram-container { overflow-x: visible; } svg { min-width: 0; } }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Flowchart · root and the password</p>
+    <h1>Root, asked for only after the plan</h1>
+    <div class="diagram-container">
+<svg viewBox="0 0 960 792" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="elevation-dark-title elevation-dark-desc">
+<title id="elevation-dark-title">Root, asked for only after the plan</title>
+<desc id="elevation-dark-desc">A command that changes the manager needs root. rbm makes the plan and checks who owns the file first, refuses a file that is neither root&#x27;s nor the asker&#x27;s before any password, runs at once where it is root already, and otherwise asks on the terminal or through sudo askpass; where no one can answer, it stops and says to rerun with sudo. Below, a terminal: rbm apply asking for the password once, and a second run that finds its work done and asks for nothing.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+
+<rect width="100%" height="100%" fill="#2d3142"/>
+
+<path d="M 480 110 L 480 148" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="488" y="123" width="54" height="12" rx="2" fill="#2d3142"/>
+<text x="515" y="132" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RBM APPLY</text>
+<path d="M 560 196 L 680 196" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="611" y="176" width="18" height="12" rx="2" fill="#2d3142"/>
+<text x="620" y="185" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO</text>
+<path d="M 480 244 L 480 292" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="488" y="262" width="22" height="12" rx="2" fill="#2d3142"/>
+<text x="499" y="271" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">YES</text>
+<path d="M 480 348 L 480 380" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 580 428 L 680 428" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="621" y="408" width="18" height="12" rx="2" fill="#2d3142"/>
+<text x="630" y="417" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO</text>
+<path d="M 480 476 L 480 516" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="488" y="490" width="22" height="12" rx="2" fill="#2d3142"/>
+<text x="499" y="499" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">YES</text>
+<path d="M 560 556 L 680 556" fill="none" stroke="#f08a59" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="609" y="536" width="22" height="12" rx="2" fill="#2d3142"/>
+<text x="620" y="545" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">YES</text>
+<path d="M 480 596 L 480 636" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="488" y="610" width="18" height="12" rx="2" fill="#2d3142"/>
+<text x="497" y="619" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO</text>
+<path d="M 568 676 L 712 676 Q 720 676 720 668 L 720 580" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="619" y="656" width="50" height="12" rx="2" fill="#2d3142"/>
+<text x="644" y="665" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TERMINAL</text>
+<path d="M 480 716 L 480 748 Q 480 756 488 756 L 792 756 Q 800 756 800 748 L 800 580" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="605" y="764" width="70" height="12" rx="2" fill="#2d3142"/>
+<text x="640" y="773" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SUDO_ASKPASS</text>
+<path d="M 392 676 L 280 676" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="317" y="656" width="38" height="12" rx="2" fill="#2d3142"/>
+<text x="336" y="665" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO ONE</text>
+<circle cx="480" cy="104" r="6" fill="#f5f5f5"/>
+<polygon points="480,148 560,196 480,244 400,196" fill="#2d3142"/>
+<polygon points="480,148 560,196 480,244 400,196" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<text x="480" y="200" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Needs root?</text>
+<rect x="680" y="172" width="160" height="48" rx="20" fill="#2d3142"/>
+<rect x="680" y="172" width="160" height="48" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.3)" stroke-width="1"/>
+<text x="760" y="192" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Runs as anyone</text>
+<text x="760" y="206" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">status · list · doctor</text>
+<rect x="380" y="292" width="200" height="56" rx="6" fill="#2d3142"/>
+<rect x="380" y="292" width="200" height="56" rx="6" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<text x="480" y="318" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">The plan is made,</text>
+<text x="480" y="332" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">the file&#x27;s owner checked</text>
+<polygon points="480,380 580,428 480,476 380,428" fill="#2d3142"/>
+<polygon points="480,380 580,428 480,476 380,428" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<text x="480" y="425" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">File of root, or</text>
+<text x="480" y="439" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">of who asked?</text>
+<rect x="680" y="404" width="160" height="48" rx="20" fill="#2d3142"/>
+<rect x="680" y="404" width="160" height="48" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.3)" stroke-width="1"/>
+<text x="760" y="424" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Refused</text>
+<text x="760" y="438" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">before any password</text>
+<polygon points="480,516 560,556 480,596 400,556" fill="#2d3142"/>
+<polygon points="480,516 560,556 480,596 400,556" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<text x="480" y="560" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Root already?</text>
+<rect x="680" y="532" width="160" height="48" rx="20" fill="#2d3142"/>
+<rect x="680" y="532" width="160" height="48" rx="20" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+<text x="760" y="561" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Runs as root</text>
+<polygon points="480,636 568,676 480,716 392,676" fill="#2d3142"/>
+<polygon points="480,636 568,676 480,716 392,676" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<text x="480" y="680" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Who can answer?</text>
+<rect x="120" y="652" width="160" height="48" rx="20" fill="#2d3142"/>
+<rect x="120" y="652" width="160" height="48" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.3)" stroke-width="1"/>
+<text x="200" y="672" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Stops</text>
+<text x="200" y="686" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">rerun with sudo</text>
+</svg>
+    </div>
+  </div>
+</body>
+</html>

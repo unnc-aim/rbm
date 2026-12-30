@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The DDS variables, for the services and for the shells</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; color: var(--color-ink); margin-bottom: 1.5rem; }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print { .diagram-container { overflow-x: visible; } svg { min-width: 0; } }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · rbm set ros2</p>
+    <h1>The DDS variables, for the services and for the shells</h1>
+    <div class="diagram-container">
+<svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="set-title set-desc">
+<title id="set-title">The DDS variables, for the services and for the shells</title>
+<desc id="set-desc">The three DDS variables go two ways: rbm apply writes them from the default table of rbm.toml into the unit files the services run with, and rbm set ros2 writes them into the startup files every new shell reads. rbm doctor compares this shell&#x27;s values with the services&#x27;. Below, a terminal: the panel of rbm set, the DDS variables with what the files have, colcon&#x27;s defaults, the completion, and the rows that save.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+</defs>
+
+<rect width="100%" height="100%" fill="#f5f5f5"/>
+
+<rect x="40" y="152" width="336" height="320" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.1)" stroke-width="0.8"/>
+<rect x="48" y="156" width="72" height="12" rx="2" fill="#f5f5f5"/>
+<text x="84" y="165" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">THE SERVICES</text>
+<rect x="584" y="152" width="336" height="320" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.1)" stroke-width="0.8"/>
+<rect x="592" y="156" width="67" height="12" rx="2" fill="#f5f5f5"/>
+<text x="625.5" y="165" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">YOUR SHELLS</text>
+<path d="M 400 68 L 216 68 Q 208 68 208 76 L 208 184" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="216" y="120" width="64" height="12" rx="2" fill="#f5f5f5"/>
+<text x="248" y="129" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DECLARED IN</text>
+<path d="M 560 68 L 744 68 Q 752 68 752 76 L 752 184" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="760" y="120" width="60" height="12" rx="2" fill="#f5f5f5"/>
+<text x="790" y="129" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WRITTEN BY</text>
+<path d="M 208 240 L 208 288" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="216" y="258" width="70" height="12" rx="2" fill="#f5f5f5"/>
+<text x="251" y="267" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPLY WRITES</text>
+<path d="M 208 344 L 208 392" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="216" y="362" width="54" height="12" rx="2" fill="#f5f5f5"/>
+<text x="243" y="371" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RUNS WITH</text>
+<path d="M 752 240 L 752 288" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="760" y="258" width="38" height="12" rx="2" fill="#f5f5f5"/>
+<text x="779" y="267" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WRITES</text>
+<path d="M 752 344 L 752 392" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="760" y="362" width="76" height="12" rx="2" fill="#f5f5f5"/>
+<text x="798" y="371" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">READ ON START</text>
+<path d="M 400 212 L 328 212" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+<path d="M 480 240 L 480 308 Q 480 316 488 316 L 632 316" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+<rect x="400" y="40" width="160" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="400" y="40" width="160" height="56" rx="6" fill="rgba(79,93,117,0.1)" stroke="#5a6580" stroke-width="1"/>
+<text x="480" y="64" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">the DDS variables</text>
+<text x="480" y="78" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">domain · rmw · localhost</text>
+<rect x="400" y="184" width="160" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="400" y="184" width="160" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="408" y="191" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
+<text x="422" y="200" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+<text x="480" y="217" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">rbm doctor</text>
+<text x="480" y="231" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">compares the two</text>
+<rect x="88" y="184" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="88" y="184" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="96" y="191" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
+<text x="110" y="200" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">FILE</text>
+<text x="208" y="217" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">rbm.toml</text>
+<text x="208" y="231" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">[default] environment</text>
+<rect x="88" y="288" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="88" y="288" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<text x="208" y="312" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">unit files</text>
+<text x="208" y="326" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Environment=</text>
+<rect x="88" y="392" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="88" y="392" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<text x="208" y="425" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">the services</text>
+<rect x="632" y="184" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="632" y="184" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="640" y="192" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
+<text x="654" y="201" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+<text x="752" y="226" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">rbm set ros2</text>
+<rect x="632" y="288" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="632" y="288" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<text x="752" y="312" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">startup files</text>
+<text x="752" y="326" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">.bashrc · .zshrc · config.fish</text>
+<rect x="632" y="392" width="240" height="56" rx="6" fill="#f5f5f5"/>
+<rect x="632" y="392" width="240" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<text x="752" y="416" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">a new terminal</text>
+<text x="752" y="430" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ros2 topic list</text>
+<line x1="40" y1="492" x2="920" y2="492" stroke="rgba(45,49,66,0.1)" stroke-width="0.8"/>
+<text x="40" y="507" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+<line x1="120" y1="503" x2="148" y2="503" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+<text x="156" y="507" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">what rbm doctor compares: this shell with the file</text>
+</svg>
+    </div>
+  </div>
+</body>
+</html>

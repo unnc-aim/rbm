@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Health, as Docker counts it</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; color: var(--color-ink); margin-bottom: 1.5rem; }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print { .diagram-container { overflow-x: visible; } svg { min-width: 0; } }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">State machine · health checks</p>
+    <h1>Health, as Docker counts it</h1>
+    <div class="diagram-container">
+<svg viewBox="0 0 960 364" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="health-dark-title health-dark-desc">
+<title id="health-dark-title">Health, as Docker counts it</title>
+<desc id="health-dark-desc">A service with health checks is starting until a run of its checks passes, then healthy; retries failed runs in a row, or a line marked log_unhealthy, make it unhealthy, and the next passed run makes it healthy again. A failed run inside start_period is not counted. rbm apply waits for healthy; status and doctor say it. Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+
+<rect width="100%" height="100%" fill="#2d3142"/>
+
+<path d="M 62 160 L 120 160" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="69" y="140" width="44" height="12" rx="2" fill="#2d3142"/>
+<text x="91" y="149" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">STARTED</text>
+<path d="M 179 120 L 179 76 Q 179 68 187 68 L 230 68 Q 238 68 238 76 L 238 120" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="176" y="48" width="64" height="12" rx="2" fill="#2d3142"/>
+<text x="208" y="57" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NOT COUNTED</text>
+<path d="M 296 148 L 392 148" fill="none" stroke="#f08a59" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="304" y="128" width="80" height="12" rx="2" fill="#2d3142"/>
+<text x="344" y="137" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ONE RUN PASSES</text>
+<path d="M 664 172 L 568 172" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="576" y="180" width="80" height="12" rx="2" fill="#2d3142"/>
+<text x="616" y="189" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ONE RUN PASSES</text>
+<path d="M 568 148 L 664 148" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="576" y="128" width="80" height="12" rx="2" fill="#2d3142"/>
+<text x="616" y="137" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RETRIES FAILED</text>
+<path d="M 208 200 L 208 256 Q 208 264 216 264 L 764 264 Q 772 264 772 256 L 772 200" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="455" y="272" width="70" height="12" rx="2" fill="#2d3142"/>
+<text x="490" y="281" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">A FATAL LINE</text>
+<circle cx="56" cy="160" r="6" fill="#f5f5f5"/>
+<rect x="120" y="120" width="176" height="80" rx="8" fill="#2d3142"/>
+<rect x="120" y="120" width="176" height="80" rx="8" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<rect x="128" y="128" width="36" height="12" rx="2" fill="transparent" stroke="rgba(245,245,245,0.4)" stroke-width="0.8"/>
+<text x="146" y="137" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+<text x="208" y="166" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">starting</text>
+<text x="208" y="180" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">inside start_period</text>
+<rect x="392" y="120" width="176" height="80" rx="8" fill="#2d3142"/>
+<rect x="392" y="120" width="176" height="80" rx="8" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+<rect x="400" y="128" width="36" height="12" rx="2" fill="transparent" stroke="rgba(240,138,89,0.5)" stroke-width="0.8"/>
+<text x="418" y="137" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+<text x="480" y="166" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">healthy</text>
+<text x="480" y="180" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">a run passed</text>
+<rect x="664" y="120" width="216" height="80" rx="8" fill="#2d3142"/>
+<rect x="664" y="120" width="216" height="80" rx="8" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+<rect x="672" y="128" width="36" height="12" rx="2" fill="transparent" stroke="rgba(245,245,245,0.4)" stroke-width="0.8"/>
+<text x="690" y="137" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+<text x="772" y="166" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">unhealthy</text>
+<text x="772" y="180" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">retries runs failed in a row</text>
+<line x1="40" y1="316" x2="920" y2="316" stroke="rgba(245,245,245,0.1)" stroke-width="0.8"/>
+<text x="40" y="331" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+<rect x="120" y="322" width="24" height="12" rx="2" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+<text x="152" y="331" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">healthy: what apply waits for</text>
+</svg>
+    </div>
+  </div>
+</body>
+</html>

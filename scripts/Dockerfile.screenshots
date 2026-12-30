@@ -1,0 +1,15 @@
+# The machine of the terminal images where a diagram needs more than bash:
+# sudo, which asks ros for the password of the staged shadow file; zsh and
+# bash-completion, for what Tab offers; curl, python3 and the certificates
+# of the machine, for a release from the index of the screenshots. Built by
+# scripts/screenshots.py, a stage for each of the images of the README.
+FROM ubuntu:24.04 AS shells
+RUN apt-get update -qq \
+  && apt-get install -y -qq --no-install-recommends bash-completion ca-certificates curl python3 sudo zsh \
+  && rm -rf /var/lib/apt/lists/* \
+  && printf '%s\n' 'Defaults lecture=never' > /etc/sudoers.d/screenshots && chmod 0440 /etc/sudoers.d/screenshots
+
+FROM ros:jazzy-ros-base AS jazzy
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends sudo \
+  && rm -rf /var/lib/apt/lists/* \
+  && printf '%s\n' 'Defaults lecture=never' > /etc/sudoers.d/screenshots && chmod 0440 /etc/sudoers.d/screenshots

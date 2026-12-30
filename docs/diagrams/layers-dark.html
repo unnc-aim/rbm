@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>How the modules stack</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; color: var(--color-ink); margin-bottom: 1.5rem; }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print { .diagram-container { overflow-x: visible; } svg { min-width: 0; } }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Layer stack · the modules of rbm</p>
+    <h1>How the modules stack</h1>
+    <div class="diagram-container">
+<svg viewBox="0 0 960 456" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="layers-dark-title layers-dark-desc">
+<title id="layers-dark-title">How the modules stack</title>
+<desc id="layers-dark-desc">Layer stack of rbm: the command line and its completion engine over the service commands, over rbm.toml, the ROS on the machine, the build tool and the terminal, over the deploy layer that writes the unit files and plists, over systemd and launchd; a command calls down the stack. Below, a terminal: rbm install --verbose, what the command says as it goes down the stack to systemctl.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+
+<rect width="100%" height="100%" fill="#2d3142"/>
+
+<line x1="80" y1="80" x2="80" y2="392" stroke="rgba(245,245,245,0.3)" stroke-width="1"/>
+<polygon points="76,392 84,392 80,400" fill="#bfc0c0"/>
+<line x1="120" y1="80" x2="920" y2="80" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<line x1="120" y1="144" x2="920" y2="144" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<line x1="120" y1="208" x2="920" y2="208" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<line x1="120" y1="272" x2="920" y2="272" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<line x1="120" y1="336" x2="920" y2="336" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<line x1="120" y1="400" x2="920" y2="400" stroke="rgba(245,245,245,0.12)" stroke-width="1"/>
+<rect x="120" y="80" width="800" height="64" fill="#2d3142"/>
+<rect x="120" y="144" width="800" height="64" fill="#393e53"/>
+<rect x="120" y="208" width="800" height="64" fill="#2d3142"/>
+<rect x="120" y="272" width="800" height="64" fill="rgba(240,138,89,0.10)"/>
+<rect x="120" y="272" width="800" height="64" fill="none" stroke="#f08a59" stroke-width="1"/>
+<rect x="120" y="336" width="800" height="64" fill="rgba(245,245,245,0.03)"/>
+<rect x="120" y="336" width="800" height="64" fill="none" stroke="rgba(245,245,245,0.3)" stroke-width="1"/>
+<text x="140" y="116" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">L5</text>
+<text x="216" y="118" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">cli::args · cli::completions</text>
+<text x="900" y="118" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.08em">the command line, its help, the completion engine</text>
+<text x="140" y="180" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">L4</text>
+<text x="216" y="182" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">ros::commands</text>
+<text x="900" y="182" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.08em">one file per command, and what they share</text>
+<text x="140" y="244" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">L3</text>
+<text x="216" y="246" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">ros::config · inspect · colcon · terminal</text>
+<text x="900" y="246" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.08em">rbm.toml, the ROS on the machine, the build tool</text>
+<text x="140" y="308" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em" font-weight="600">L2</text>
+<text x="216" y="310" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">ros::deploy</text>
+<text x="900" y="310" fill="#f08a59" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.08em">unit files and plists, the marker lines, the registry</text>
+<text x="140" y="372" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">L1</text>
+<text x="216" y="374" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">systemd · launchd</text>
+<text x="900" y="374" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.08em">systemctl, journalctl, launchctl: the programs of the machine</text>
+<text x="60" y="68" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.18em">A COMMAND</text>
+<text x="60" y="424" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.18em">CALLS DOWN</text>
+</svg>
+    </div>
+  </div>
+</body>
+</html>

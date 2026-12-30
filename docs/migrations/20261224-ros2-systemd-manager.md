@@ -74,7 +74,7 @@ In `rbm` there is no record. A unit file ends with the `rbm.toml` it came from a
 - `rbm status --machine` and `rbm list --machine` show every unit `rbm` manages on the machine, grouped by the file it came from.
 - A unit that was edited by hand since `rbm` wrote it, that another `rbm.toml` still claims, or that `rbm` did not write at all is shown as a diff first, and replaced only on a yes, which `--force` gives.
 
-See [File tracking and safety](../../README.md#file-tracking-and-safety).
+See [File tracking and safety](../../ARCHITECTURE.md#file-tracking-and-safety).
 
 ### Nothing could be previewed, and nothing could be done to one service
 
