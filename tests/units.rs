@@ -741,3 +741,75 @@ fn apply_waits_for_a_started_service_and_fails_where_it_did_not_stay_up() {
     );
     assert!(!stderr(&none).contains("Confirming"), "{}", stderr(&none));
 }
+
+/// [`run`], with what rbm counts of health checks kept under `cache`, as the
+/// one under the home of whoever runs the test is not theirs to write.
+fn run_keeping(directory: &Path, systemctl: &Path, cache: &Path, arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(arguments)
+        .current_dir(directory)
+        .env("RBM_SYSTEMCTL", systemctl)
+        .env("XDG_CACHE_HOME", cache)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn apply_waits_for_a_service_with_health_checks_and_fails_where_it_is_not_healthy() {
+    let (temp, workspace, _units, log) = workspace();
+    let systemctl = temp.path().join("systemctl");
+    let file = workspace.join("rbm.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replacen(
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+            1,
+        ),
+    )
+    .unwrap();
+    // What systemd says of `base` from then on: up.
+    std::fs::write(
+        support::states_file(&log),
+        "Id=base.service\nDescription=base.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nActiveEnterTimestampMonotonic=0\n\n",
+    )
+    .unwrap();
+    let cache = temp.path().join("cache");
+
+    let applied = run_keeping(&workspace, &systemctl, &cache, &["apply", "--force"]);
+    assert_eq!(
+        Some(101),
+        applied.status.code(),
+        "{:?} {}",
+        applied.status,
+        text_of(&applied)
+    );
+    let said = stderr(&applied);
+    for line in [
+        "warning: base.service did not become healthy: 1 of 1 checks fail: command `exit 3` exited with status 3",
+        "error: 1 service did not become healthy\n\nhelp: see what it wrote with `rbm logs base`\n",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+    // Its budget of a second was spent by the confirm wait of two before it:
+    // looked at once, and not waited for.
+    assert!(!said.contains("Waiting"), "{said}");
+    assert!(
+        cache.join("rbm/health/base.service.json").is_file(),
+        "what was counted is kept under the cache"
+    );
+
+    // `--wait 0`: nothing is waited for, and nothing is said of the checks.
+    clear(&log);
+    let none = run_keeping(
+        &workspace,
+        &systemctl,
+        &cache,
+        &["apply", "--force", "--wait", "0"],
+    );
+    assert!(none.status.success(), "{}", text_of(&none));
+    assert!(!stderr(&none).contains("Waiting"), "{}", stderr(&none));
+    assert!(!stderr(&none).contains("healthy"), "{}", stderr(&none));
+}

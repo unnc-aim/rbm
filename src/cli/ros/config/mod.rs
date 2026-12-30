@@ -266,6 +266,246 @@ pub struct Service {
     pub stop: Policy,
     #[serde(default = "yes")]
     pub enable: bool,
+    /// What makes the service healthy: `[services.health]`, with a check at
+    /// the least.
+    #[serde(default)]
+    pub health: Option<Health>,
+}
+
+/// What makes a service healthy, in the way of Docker's HEALTHCHECK: the
+/// checks it runs, how often and for how long, and how many failed runs in a
+/// row make it unhealthy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Health {
+    /// How often the checks run; `None` where the file says nothing.
+    #[serde(default)]
+    pub interval_sec: Option<u32>,
+    /// How long one run may take.
+    #[serde(default)]
+    pub timeout_sec: Option<u32>,
+    /// How many runs failed in a row make the service unhealthy.
+    #[serde(default)]
+    pub retries: Option<u32>,
+    /// Failures this long after a start do not count.
+    #[serde(rename = "start_period_sec", default)]
+    pub start_period_sec: Option<u32>,
+    /// What the service is asked, a table each with one key; every one has to
+    /// pass.
+    pub checks: Vec<Check>,
+}
+
+impl Health {
+    /// How often the checks run, as the file says, or every 10 seconds.
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.interval_sec.unwrap_or(DEFAULT_INTERVAL_SEC)))
+    }
+
+    /// How long one run may take, as the file says, or 5 seconds.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.timeout_sec.unwrap_or(DEFAULT_TIMEOUT_SEC)))
+    }
+
+    /// How many runs failed in a row make the service unhealthy, as the file
+    /// says, or 3.
+    pub fn retries(&self) -> u32 {
+        self.retries.unwrap_or(DEFAULT_RETRIES)
+    }
+
+    /// Failures this long after a start do not count: nothing unless the file
+    /// says so.
+    pub fn start_period(&self) -> Duration {
+        Duration::from_secs(u64::from(
+            self.start_period_sec.unwrap_or(DEFAULT_START_PERIOD_SEC),
+        ))
+    }
+
+    /// How long the service has to become healthy: the start period, and
+    /// `retries` intervals after it.
+    pub fn budget(&self) -> Duration {
+        self.start_period() + self.interval() * self.retries()
+    }
+}
+
+/// Where `[services.health]` stops saying nothing.
+pub const DEFAULT_INTERVAL_SEC: u32 = 10;
+pub const DEFAULT_TIMEOUT_SEC: u32 = 5;
+pub const DEFAULT_RETRIES: u32 = 3;
+pub const DEFAULT_START_PERIOD_SEC: u32 = 0;
+
+/// The keys of `[services.health]` that take seconds, with the least and the
+/// most each takes.
+const SECONDS: [(&str, u32, u32); 3] = [
+    ("interval_sec", 1, 3600),
+    ("timeout_sec", 1, 300),
+    ("start_period_sec", 0, 3600),
+];
+/// The least and the most `retries` takes.
+const RETRIES: (u32, u32) = (1, 100);
+
+/// One check of a service, by the one key its table is written with. A check
+/// of names takes one, or an array of which any one passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// `log`: a line of the service's log since it was started holds one of
+    /// these.
+    Log(Words),
+    /// `log_unhealthy`: a line like this makes the service unhealthy at once.
+    LogUnhealthy(Words),
+    /// `node`: a ROS node that is up.
+    Node(Words),
+    /// `topic`: a topic that is there.
+    Topic(Words),
+    /// `service`: a ROS service that is there.
+    Service(Words),
+    /// `action`: a ROS 2 action that is there.
+    Action(Words),
+    /// `port`: a TCP port that answers.
+    Port(Port),
+    /// `url`: an address a GET answers with 200 to 399.
+    Url(String),
+    /// `command`: a line that exits with 0.
+    Command(String),
+}
+
+impl Check {
+    /// What the check looks at, as a sentence names it: `topic /joint_states`,
+    /// `port 8765`, `log "EtherCAT connected"`. Names come in the order
+    /// written, `or` between them, as any one passes.
+    pub fn said(&self) -> String {
+        let names = |names: &[String], quoted: bool| {
+            names
+                .iter()
+                .map(|name| {
+                    if quoted {
+                        format!("\"{name}\"")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
+        match self {
+            Self::Log(words) => format!("log {}", names(&words.0, true)),
+            Self::LogUnhealthy(words) => format!("log {}", names(&words.0, true)),
+            Self::Node(words) => format!("node {}", names(&words.0, false)),
+            Self::Topic(words) => format!("topic {}", names(&words.0, false)),
+            Self::Service(words) => format!("service {}", names(&words.0, false)),
+            Self::Action(words) => format!("action {}", names(&words.0, false)),
+            Self::Port(Port::Local(port)) => format!("port {port}"),
+            Self::Port(Port::At { host, port }) => format!("port {host}:{port}"),
+            Self::Url(url) => format!("url {url}"),
+            Self::Command(command) => format!("command `{command}`"),
+        }
+    }
+}
+
+/// The keys a check is written with, one of them.
+pub const CHECK_KEYS: [&str; 9] = [
+    "log",
+    "log_unhealthy",
+    "node",
+    "topic",
+    "service",
+    "action",
+    "port",
+    "url",
+    "command",
+];
+
+impl<'de> Deserialize<'de> for Check {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// A check as written, whichever key it has.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Written {
+            log: Option<Words>,
+            log_unhealthy: Option<Words>,
+            node: Option<Words>,
+            topic: Option<Words>,
+            service: Option<Words>,
+            action: Option<Words>,
+            port: Option<Port>,
+            url: Option<String>,
+            command: Option<String>,
+        }
+        let written = Written::deserialize(deserializer)?;
+        // That exactly one key is written is said by the file's check, at the
+        // place of the key; here the first is taken.
+        [
+            written.log.map(Self::Log),
+            written.log_unhealthy.map(Self::LogUnhealthy),
+            written.node.map(Self::Node),
+            written.topic.map(Self::Topic),
+            written.service.map(Self::Service),
+            written.action.map(Self::Action),
+            written.port.map(Self::Port),
+            written.url.map(Self::Url),
+            written.command.map(Self::Command),
+        ]
+        .into_iter()
+        .find_map(|key| key)
+        .ok_or_else(|| serde::de::Error::custom("a check has one key"))
+    }
+}
+
+/// A TCP port: a number, a port of localhost; or `HOST:PORT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Port {
+    Local(u16),
+    At { host: String, port: u16 },
+}
+
+impl<'de> Deserialize<'de> for Port {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Port;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a port number or `HOST:PORT`")
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<Port, E> {
+                self.visit_u64(u64::try_from(number).unwrap_or(u64::MAX))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Port, E> {
+                let port = u16::try_from(number)
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .ok_or_else(|| E::custom("a port is from 1 to 65535"))?;
+                Ok(Port::Local(port))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Port, E> {
+                let port = |port: &str| {
+                    port.parse::<u16>()
+                        .ok()
+                        .filter(|port| *port > 0)
+                        .ok_or_else(|| E::custom(format!("`{text}` is no port")))
+                };
+                // A bare number is a port of localhost; an address in
+                // brackets is IPv6, as `[::1]:8765`.
+                match text.rsplit_once(':') {
+                    None => port(text).map(Port::Local),
+                    Some((host, port_text)) => {
+                        let host = host.trim_start_matches('[').trim_end_matches(']');
+                        if host.is_empty() {
+                            return Err(E::custom(format!("`{text}` names no host: HOST:PORT")));
+                        }
+                        Ok(Port::At {
+                            host: host.to_string(),
+                            port: port(port_text)?,
+                        })
+                    }
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// Whether a service takes part in the commands that take no service names.
@@ -311,9 +551,9 @@ impl<'de> Deserialize<'de> for Variable {
     }
 }
 
-/// The value of a key of the `[Unit]` section as written: a string, or an
-/// array of strings, which are the words of one `Key=` line, a space between
-/// them.
+/// Names as written: a string, or an array of strings. The value of a key of
+/// the `[Unit]` section holds the words of one `Key=` line, a space between
+/// them; a check of a service holds names of which any one passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(pub Vec<String>);
 
@@ -414,6 +654,8 @@ pub struct Unit {
     pub log_dir: PathBuf,
     /// The file that declares the service.
     pub origin: PathBuf,
+    /// What makes the service healthy, where its file says: `[services.health]`.
+    pub health: Option<Health>,
 }
 
 impl Unit {
@@ -492,6 +734,7 @@ impl Workspace {
         // The keys under `unit` are read off the document, which knows where
         // each of them is written.
         check_unit_keys(&document)?;
+        check_health(&document)?;
         let file: File = toml_edit::de::from_document::<File>(document)
             .map_err(|error: toml_edit::de::Error| refused(error.message(), error.span()))?;
         let mut workspace = Workspace {
@@ -666,19 +909,7 @@ impl Workspace {
 /// it, and none that rbm writes itself. The error points at the key and says
 /// what to do instead.
 fn check_unit_keys(document: &toml_edit::Document<String>) -> Result<(), ConfigError> {
-    let services: Vec<&dyn toml_edit::TableLike> = match document.get("services") {
-        Some(toml_edit::Item::ArrayOfTables(services)) => services
-            .iter()
-            .map(|service| service as &dyn toml_edit::TableLike)
-            .collect(),
-        Some(toml_edit::Item::Value(toml_edit::Value::Array(services))) => services
-            .iter()
-            .filter_map(toml_edit::Value::as_inline_table)
-            .map(|service| service as &dyn toml_edit::TableLike)
-            .collect(),
-        _ => Vec::new(),
-    };
-    for service in services {
+    for service in service_tables(document) {
         let Some(unit) = service.get("unit").and_then(toml_edit::Item::as_table_like) else {
             continue;
         };
@@ -701,6 +932,169 @@ fn check_unit_keys(document: &toml_edit::Document<String>) -> Result<(), ConfigE
         }
     }
     Ok(())
+}
+
+/// The services of the document, as tables: written as `[[services]]` or as
+/// inline tables of an array.
+fn service_tables(document: &toml_edit::Document<String>) -> Vec<&dyn toml_edit::TableLike> {
+    match document.get("services") {
+        Some(toml_edit::Item::ArrayOfTables(services)) => services
+            .iter()
+            .map(|service| service as &dyn toml_edit::TableLike)
+            .collect(),
+        Some(toml_edit::Item::Value(toml_edit::Value::Array(services))) => services
+            .iter()
+            .filter_map(toml_edit::Value::as_inline_table)
+            .map(|service| service as &dyn toml_edit::TableLike)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Why an https address is not checked by `url`.
+const HTTPS: &str = "an https address is checked with a `command` check and curl";
+
+/// What `[services.health]` says is read off the document, which knows where
+/// each of its keys is written: a table without a check, a check with none or
+/// two keys, a check that names nothing, an https address and a value out of
+/// its range are refused at their place. What a wrong key or a wrong type is
+/// the reader says, as it does anywhere else.
+fn check_health(document: &toml_edit::Document<String>) -> Result<(), ConfigError> {
+    for service in service_tables(document) {
+        let Some(health) = service
+            .get("health")
+            .and_then(toml_edit::Item::as_table_like)
+        else {
+            continue;
+        };
+        let table = service.key("health").and_then(toml_edit::Key::span);
+        for (key, least, most) in SECONDS {
+            within(health, key, least, most)?;
+        }
+        within(health, "retries", RETRIES.0, RETRIES.1)?;
+        let checks = health.get("checks");
+        let none = match checks {
+            None => true,
+            Some(toml_edit::Item::ArrayOfTables(tables)) => tables.is_empty(),
+            Some(toml_edit::Item::Value(toml_edit::Value::Array(values))) => values.is_empty(),
+            Some(_) => false,
+        };
+        if none {
+            return Err(refused("`[services.health]` names no check", table));
+        }
+        for (check, span) in checks.into_iter().flat_map(check_tables) {
+            let keys: Vec<&str> = check.iter().map(|(key, _)| key).collect();
+            let place = |key: &str| check.key(key).and_then(toml_edit::Key::span);
+            match keys.as_slice() {
+                [] => {
+                    return Err(refused(
+                        &format!(
+                            "a check names none of {}",
+                            CHECK_KEYS
+                                .iter()
+                                .map(|key| format!("`{key}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        span,
+                    ));
+                }
+                [key] => {
+                    let key = *key;
+                    let Some(value) = check.get(key).and_then(toml_edit::Item::as_value) else {
+                        continue;
+                    };
+                    let names = |text: &str| format!("`{key}` {text}");
+                    if key == "url"
+                        && let Some(url) = value.as_str()
+                        && url.starts_with("https://")
+                    {
+                        return Err(refused(HTTPS, value.span()));
+                    }
+                    if key == "url"
+                        && let Some(url) = value.as_str()
+                        && !url.starts_with("http://")
+                    {
+                        return Err(refused(
+                            &names("takes an http address, as `http://localhost:8765/`"),
+                            value.span(),
+                        ));
+                    }
+                    // A string that is nothing, or an array of nothing.
+                    let empty = |text: &str| text.trim().is_empty();
+                    let nothing = match value.as_str() {
+                        Some(text) => empty(text),
+                        None => value.as_array().is_some_and(|values| {
+                            values.is_empty()
+                                || values.iter().all(|value| value.as_str().is_some_and(empty))
+                        }),
+                    };
+                    if nothing {
+                        return Err(refused(&names("names nothing"), value.span()));
+                    }
+                }
+                _ => {
+                    return Err(refused(
+                        &format!(
+                            "`{}` and `{}` name two checks; a check has one key",
+                            keys[0], keys[1]
+                        ),
+                        place(keys[1]),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The checks of a `[services.health]` table, each with the span of its
+/// table: written as `[[services.health.checks]]` or as inline tables.
+fn check_tables(
+    checks: &toml_edit::Item,
+) -> Vec<(&dyn toml_edit::TableLike, Option<std::ops::Range<usize>>)> {
+    match checks {
+        toml_edit::Item::ArrayOfTables(tables) => tables
+            .iter()
+            .map(|table| (table as &dyn toml_edit::TableLike, table.span()))
+            .collect(),
+        toml_edit::Item::Value(toml_edit::Value::Array(values)) => values
+            .iter()
+            .filter_map(|value| {
+                value
+                    .as_inline_table()
+                    .map(|table| (table as &dyn toml_edit::TableLike, table.span()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// That the whole number `key` of `table` is from `least` to `most`, refused
+/// at the value where it is not.
+fn within(
+    table: &dyn toml_edit::TableLike,
+    key: &str,
+    least: u32,
+    most: u32,
+) -> Result<(), ConfigError> {
+    let Some(value) = table.get(key).and_then(toml_edit::Item::as_value) else {
+        return Ok(());
+    };
+    match value.as_integer() {
+        Some(number) if number < i64::from(least) || number > i64::from(most) => {
+            let from = if least > 0 {
+                format!("from {least} to {most}")
+            } else {
+                format!("at most {most}")
+            };
+            Err(refused(
+                &format!("`{key}` is {number}, and {from}"),
+                value.span(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl Systemd {
@@ -1031,6 +1425,7 @@ impl Workspace {
             log_dir: self.log_dir(),
             origin: self.key(),
             user,
+            health: service.health.clone(),
         }
     }
 

@@ -203,6 +203,10 @@ impl Manager for Systemd<'_> {
         let child = self.runner.started(&self.journalctl, &arguments)?;
         Ok(child.map(|child| vec![(child, None)]).unwrap_or_default())
     }
+
+    fn reader(&self) -> Option<PathBuf> {
+        Some(self.journalctl.clone())
+    }
 }
 
 fn as_text(units: &[String]) -> Vec<&str> {

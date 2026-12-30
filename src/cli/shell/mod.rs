@@ -398,11 +398,37 @@ pub struct ResultList {
 struct Entry {
     state: &'static str,
     reference: String,
-    details: Vec<String>,
+    details: Vec<Detail>,
     style: StatusStyle,
     // The row starts a group of rows that come from another file.
     group: bool,
     from: Option<PathBuf>,
+}
+
+/// A cell of a column after the unit, in the color of the text unless it has
+/// a style of its own.
+#[derive(Debug, Clone)]
+pub struct Detail {
+    text: String,
+    style: Option<StatusStyle>,
+}
+
+impl Detail {
+    /// A cell in the color of the text.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            style: None,
+        }
+    }
+
+    /// A cell in the color of `style`.
+    pub fn styled(text: impl Into<String>, style: StatusStyle) -> Self {
+        Self {
+            text: text.into(),
+            style: Some(style),
+        }
+    }
 }
 
 /// A column of a list: how wide its cells are and the spaces before them.
@@ -432,11 +458,30 @@ impl ResultList {
         style: StatusStyle,
         details: &[&str],
     ) {
+        self.entry_styled(
+            state,
+            reference,
+            style,
+            &details
+                .iter()
+                .map(|detail| Detail::plain(*detail))
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    /// The same, with the cells after the unit each in a color of their own.
+    pub fn entry_styled(
+        &mut self,
+        state: &'static str,
+        reference: &str,
+        style: StatusStyle,
+        details: &[Detail],
+    ) {
         let from = self.group.take();
         self.entries.push(Entry {
             state,
             reference: reference.to_string(),
-            details: details.iter().map(|detail| detail.to_string()).collect(),
+            details: details.to_vec(),
             style,
             group: from.is_some(),
             from,
@@ -470,7 +515,7 @@ impl ResultList {
                 width: rows
                     .iter()
                     .filter_map(|row| row.details.get(position))
-                    .map(|detail| detail.width())
+                    .map(|detail| detail.text.width())
                     .max()
                     .unwrap_or(0),
                 gap: if position == 0 { 1 } else { 2 },
@@ -509,9 +554,9 @@ impl Entry {
             },
         ];
         let details = self.details.iter().map(|detail| Cell {
-            text: detail,
+            text: &detail.text,
             brackets: None,
-            style: None,
+            style: detail.style,
         });
         let mut line = String::new();
         for (column, cell) in columns.iter().zip(fixed.into_iter().chain(details)) {

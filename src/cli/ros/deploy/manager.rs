@@ -162,6 +162,20 @@ pub trait Manager {
         lines: usize,
         follow: bool,
     ) -> CliResult<Vec<(Child, Option<String>)>>;
+
+    /// What identifies the run of `unit` where the manager cannot date its
+    /// start: the process launchd started. `None` where the manager dates it,
+    /// as systemd does by how long the unit has been active.
+    fn process(&self, unit: &str) -> CliResult<Option<String>> {
+        let _ = unit;
+        Ok(None)
+    }
+
+    /// The program the log of the services is read through, where there is
+    /// one: `journalctl` under systemd. launchd has the services write files.
+    fn reader(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Running the programs of a manager.

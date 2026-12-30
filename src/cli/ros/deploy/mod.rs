@@ -31,10 +31,11 @@ pub(super) use manager::{Exit, Manager, UnitState};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::cli::error::{CliError, CliResult};
-use crate::cli::ros::config::{Family, Flavour, Policy, Unit, Workspace, stem};
+use crate::cli::ros::config::{Family, Flavour, Health, Policy, Unit, Workspace, stem};
+use crate::cli::ros::health;
 use crate::cli::ros::terminal::diff::unified;
 use crate::cli::ros::terminal::prompt::Prompts;
 use crate::cli::shell::Shell;
@@ -55,6 +56,9 @@ pub struct Session<'a> {
     /// down. A kept-running service is still asked about when its unit
     /// changes.
     pub chosen: bool,
+    /// Where what was counted of the health checks is kept between commands;
+    /// `None` is where every command keeps it, under the cache of the user.
+    pub cache: Option<PathBuf>,
 }
 
 /// What came out of writing the unit files.
@@ -383,13 +387,16 @@ pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
 /// is restarted, so that it runs what the file says now. A service whose unit
 /// file is missing a source script is left as it is, running or not. What
 /// this run brought up is waited for `confirm`, and a service that is not
-/// active then is said, and fails `apply`.
+/// active then is said, and fails `apply`; one with health checks is waited
+/// for until it is healthy, `cap` at most, and one that is not then fails
+/// `apply` too. A service starts once those it requires are up, and healthy.
 pub fn apply(
     session: &Session,
     family: &Family,
     units: &[Unit],
     whole: bool,
     confirm: Duration,
+    cap: Option<Duration>,
 ) -> CliResult<()> {
     if whole {
         let stale = stale(family, units);
@@ -419,75 +426,10 @@ pub fn apply(
     // is left alone; one that runs a file written again is restarted.
     settle(session.manager.as_ref(), &mut installed);
 
-    // Under launchd one service is started after another, by hand as it were:
-    // what a service needs up first goes before it.
-    if session.manager.flavour() == Flavour::Launchd {
-        installed.enable_now = in_order(units, &installed.enable_now);
-        installed.start_only = in_order(units, &installed.start_only);
-        installed.restart = in_order(units, &installed.restart);
-    }
-
-    if !installed.enable_now.is_empty() {
-        if live {
-            session.shell.status(
-                "Enabling",
-                format!(
-                    "{} for boot, and starting {}",
-                    join(&installed.enable_now),
-                    them(&installed.enable_now)
-                ),
-            );
-        }
-        session.manager.enable_now(&installed.enable_now)?;
-    }
-    if !installed.enable_only.is_empty() {
-        if live {
-            session.shell.status(
-                "Enabling",
-                format!(
-                    "{} for boot only: stop = \"manual\" keeps {} running",
-                    join(&installed.enable_only),
-                    them(&installed.enable_only)
-                ),
-            );
-        }
-        session.manager.enable(&installed.enable_only)?;
-    }
-    if !installed.start_only.is_empty() {
-        if live {
-            session.shell.status(
-                "Starting",
-                format!(
-                    "{} without enabling {} on boot",
-                    join(&installed.start_only),
-                    them(&installed.start_only)
-                ),
-            );
-        }
-        session.manager.start_only(&installed.start_only)?;
-    }
-
-    if !installed.restart.is_empty() {
-        if live {
-            session.shell.status(
-                "Restarting",
-                format!(
-                    "{}: {} unit file changed",
-                    join(&installed.restart),
-                    their(&installed.restart)
-                ),
-            );
-        }
-        session.manager.restart(&installed.restart)?;
-    }
-
-    if !live {
-        session
-            .shell
-            .status("Finished", "dry run: nothing was changed");
-        return Ok(());
-    }
-    // One that is restarted counts as restarted, and as nothing else.
+    // What a service needs up first goes before it, in groups: each group is
+    // brought up and waited for before the next starts, so that a service
+    // finds what it requires up, and healthy where it has checks. Under
+    // launchd that is by hand as it were, one service after another.
     let restarted = |unit: &String| installed.restart.contains(unit);
     let started: Vec<String> = installed
         .enable_now
@@ -496,9 +438,105 @@ pub fn apply(
         .filter(|unit| !restarted(unit))
         .cloned()
         .collect();
+    let brought_up: Vec<String> = started.iter().chain(&installed.restart).cloned().collect();
     // What this run brought up is waited for; only those that stayed up are
-    // counted as started or restarted.
-    let stayed = stayed_up(session, &started, &installed.restart, confirm)?;
+    // counted as started or restarted, and only those with checks healthy.
+    let mut stayed = Stayed::default();
+    let mut unhealthy = Vec::new();
+    let mut first = true;
+    for group in groups(units, &brought_up) {
+        let of = |of: &[String]| {
+            group
+                .iter()
+                .filter(|unit| of.contains(unit))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (now, on_demand, again) = (
+            of(&installed.enable_now),
+            of(&installed.start_only),
+            of(&installed.restart),
+        );
+        if !now.is_empty() {
+            if live {
+                session.shell.status(
+                    "Enabling",
+                    format!("{} for boot, and starting {}", join(&now), them(&now)),
+                );
+            }
+            session.manager.enable_now(&now)?;
+        }
+        // Kept running, so never brought up: enabled with the first group,
+        // or with none.
+        if first && !installed.enable_only.is_empty() {
+            if live {
+                session.shell.status(
+                    "Enabling",
+                    format!(
+                        "{} for boot only: stop = \"manual\" keeps {} running",
+                        join(&installed.enable_only),
+                        them(&installed.enable_only)
+                    ),
+                );
+            }
+            session.manager.enable(&installed.enable_only)?;
+        }
+        if !on_demand.is_empty() {
+            if live {
+                session.shell.status(
+                    "Starting",
+                    format!(
+                        "{} without enabling {} on boot",
+                        join(&on_demand),
+                        them(&on_demand)
+                    ),
+                );
+            }
+            session.manager.start_only(&on_demand)?;
+        }
+        if !again.is_empty() {
+            if live {
+                session.shell.status(
+                    "Restarting",
+                    format!("{}: {} unit file changed", join(&again), their(&again)),
+                );
+            }
+            session.manager.restart(&again)?;
+        }
+        first = false;
+        if !live {
+            continue;
+        }
+        let up_at = Instant::now();
+        let group_started: Vec<String> = started
+            .iter()
+            .filter(|unit| group.contains(unit))
+            .cloned()
+            .collect();
+        let group_restarted: Vec<String> = installed
+            .restart
+            .iter()
+            .filter(|unit| group.contains(unit))
+            .cloned()
+            .collect();
+        let group_stayed = stayed_up(session, &group_started, &group_restarted, confirm)?;
+        stayed.started += group_stayed.started;
+        stayed.restarted += group_stayed.restarted;
+        stayed.down.extend(group_stayed.down);
+        // Those with checks are waited for until they are healthy.
+        let with_checks: Vec<&Unit> = units
+            .iter()
+            .filter(|unit| unit.health.is_some() && group.contains(&unit.unit))
+            .filter(|unit| !stayed.down.iter().any(|(down, _)| down == &unit.unit))
+            .collect();
+        unhealthy.extend(waited_healthy(session, &with_checks, cap, up_at)?);
+    }
+    if !live {
+        session
+            .shell
+            .status("Finished", "dry run: nothing was changed");
+        return Ok(());
+    }
     let down =
         (started.len() + installed.restart.len()).saturating_sub(stayed.started + stayed.restarted);
     let on_demand = installed
@@ -519,6 +557,9 @@ pub fn apply(
     if down > 0 {
         count += &format!(", {down} did not stay up");
     }
+    if !unhealthy.is_empty() {
+        count += &format!(", {} did not become healthy", unhealthy.len());
+    }
     count += &format!(", {on_demand} installed on demand, {kept} kept running");
     session.shell.status("Finished", count);
     if !installed.start_only.is_empty() {
@@ -527,10 +568,79 @@ pub fn apply(
             join(&installed.start_only)
         ));
     }
-    match stayed.down {
-        Some(error) => Err(error),
-        None => Ok(()),
+    failed(&stayed.down, &unhealthy)
+}
+
+/// The error of `apply` where some service did not stay up or become healthy,
+/// naming their logs; `Ok` where all did.
+fn failed(down: &[(String, String)], unhealthy: &[(String, String)]) -> CliResult<()> {
+    if down.is_empty() && unhealthy.is_empty() {
+        return Ok(());
     }
+    let mut said = Vec::new();
+    for (what, units) in [
+        ("did not stay up", down),
+        ("did not become healthy", unhealthy),
+    ] {
+        if !units.is_empty() {
+            said.push(format!(
+                "{} service{} {what}",
+                units.len(),
+                if units.len() == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    let logs: Vec<String> = down
+        .iter()
+        .chain(unhealthy)
+        .map(|(unit, _)| format!("`rbm logs {}`", stem(unit)))
+        .collect();
+    Err(CliError::with_help(
+        said.join(", "),
+        format!(
+            "see what {} wrote with {}",
+            if logs.len() == 1 { "it" } else { "they" },
+            logs.join(" and ")
+        ),
+    ))
+}
+
+/// The services `brought_up` in groups, in the order of [`in_order`]: the
+/// group being made ends at a service that requires one of it, so that the
+/// next group, and that service with it, waits for the first to be up. A
+/// service that requires nothing of the group joins it. One empty group where
+/// nothing is brought up, for what is only enabled.
+fn groups(units: &[Unit], brought_up: &[String]) -> Vec<Vec<String>> {
+    let requires = |unit: &str| {
+        units
+            .iter()
+            .find(|candidate| candidate.unit == unit)
+            .map(|unit| &unit.requires)
+            .into_iter()
+            .flatten()
+            // What a unit requires is named as its manager knows it.
+            .filter_map(|name| {
+                units
+                    .iter()
+                    .find(|candidate| candidate.flavour.identity(&candidate.unit) == *name)
+                    .map(|unit| unit.unit.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut groups: Vec<Vec<String>> = vec![Vec::new()];
+    for unit in in_order(units, brought_up) {
+        if requires(&unit)
+            .iter()
+            .any(|need| groups.last().is_some_and(|group| group.contains(need)))
+        {
+            groups.push(Vec::new());
+        }
+        groups
+            .last_mut()
+            .expect("a group is always being made")
+            .push(unit);
+    }
+    groups
 }
 
 /// What came of waiting for the services this run brought up.
@@ -540,16 +650,15 @@ struct Stayed {
     started: usize,
     /// How many of the restarted are up.
     restarted: usize,
-    /// The error of `apply` where some did not stay up, said after the
-    /// `Finished` line.
-    down: Option<CliError>,
+    /// Those that did not stay up, with what became of them.
+    down: Vec<(String, String)>,
 }
 
 /// Wait `confirm` after the services this run brought up were started, and
 /// ask the manager once whether they stayed: a unit that is active, and not
 /// on its way to being started again, did. Any other is said with a warning
-/// and how it ended, and the error counts them and names their logs. Nothing
-/// is asked where nothing was brought up, or where the wait is nothing.
+/// and how it ended, and fails `apply` at the end. Nothing is asked where
+/// nothing was brought up, or where the wait is nothing.
 fn stayed_up(
     session: &Session,
     started: &[String],
@@ -561,7 +670,7 @@ fn stayed_up(
         return Ok(Stayed {
             started: started.len(),
             restarted: restarted.len(),
-            down: None,
+            down: Vec::new(),
         });
     }
     session.shell.status(
@@ -594,11 +703,11 @@ fn stayed_up(
     let stayed = Stayed {
         started: up(started),
         restarted: up(restarted),
-        down: None,
+        down: down
+            .iter()
+            .map(|state| (state.id.clone(), what_became_of(state)))
+            .collect(),
     };
-    if down.is_empty() {
-        return Ok(stayed);
-    }
     for state in &down {
         session.shell.warning(format!(
             "{} did not stay up: {}",
@@ -606,25 +715,89 @@ fn stayed_up(
             what_became_of(state)
         ));
     }
-    let logs: Vec<String> = down
+    Ok(stayed)
+}
+
+/// Wait for the services with checks, brought up at `since`, until they are
+/// healthy: their checks run when due, until each had the time its file gives
+/// it, `cap` at most, counted from `since`: what the confirm wait before took
+/// comes out of it, and where that is all of it they are looked at once and
+/// not waited for. One that is not healthy by then is said with a warning, and
+/// comes back with why. Nothing is run where no time is given at all.
+fn waited_healthy(
+    session: &Session,
+    units: &[&Unit],
+    cap: Option<Duration>,
+    since: Instant,
+) -> CliResult<Vec<(String, String)>> {
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<String> = units.iter().map(|unit| unit.unit.clone()).collect();
+    let at_most = units
         .iter()
-        .map(|state| format!("`rbm logs {}`", stem(&state.id)))
-        .collect();
-    Ok(Stayed {
-        down: Some(CliError::with_help(
+        .filter_map(|unit| unit.health.as_ref().map(Health::budget))
+        .max()
+        .unwrap_or_default();
+    let at_most = cap.map_or(at_most, |cap| at_most.min(cap));
+    if at_most.is_zero() {
+        return Ok(Vec::new());
+    }
+    let until = since + at_most;
+    let left = until.saturating_duration_since(Instant::now());
+    if !left.is_zero() {
+        let seconds = left.as_millis().div_ceil(1000);
+        session.shell.status(
+            "Waiting",
             format!(
-                "{} service{} did not stay up",
-                down.len(),
-                if down.len() == 1 { "" } else { "s" }
+                "for {} to become healthy (at most {seconds}s)",
+                join(&names)
             ),
-            format!(
-                "see what {} wrote with {}",
-                if down.len() == 1 { "it" } else { "they" },
-                logs.join(" and ")
-            ),
-        )),
-        ..stayed
-    })
+        );
+    }
+    let cache = session.cache.clone().or_else(health::cache);
+    let verdicts = loop {
+        let states = session.manager.show(&names)?;
+        let verdicts = health::look(units, &states, session.manager.as_ref(), cache.as_deref());
+        // Still starting, and their next run.
+        let waiting: Vec<Option<Duration>> = units
+            .iter()
+            .filter_map(|unit| verdicts.get(&unit.unit))
+            .filter(|verdict| verdict.state == health::State::Starting)
+            .map(|verdict| {
+                verdict
+                    .next
+                    .and_then(|next| next.duration_since(SystemTime::now()).ok())
+            })
+            .collect();
+        if waiting.is_empty() {
+            break verdicts;
+        }
+        // The time is up: where they stand now is what is said.
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break verdicts;
+        }
+        let nap = waiting
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(Duration::from_secs(1))
+            .min(left);
+        std::thread::sleep(nap);
+    };
+    Ok(units
+        .iter()
+        .filter_map(|unit| verdicts.get(&unit.unit))
+        .filter(|verdict| verdict.state != health::State::Healthy)
+        .map(|verdict| {
+            let why = verdict.said().unwrap_or_default();
+            session
+                .shell
+                .warning(format!("{} did not become healthy: {why}", verdict.unit));
+            (verdict.unit.clone(), why)
+        })
+        .collect())
 }
 
 /// What became of a service that did not stay up, in a few words: `exited

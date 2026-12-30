@@ -363,6 +363,11 @@ impl Manager for Launchd<'_> {
         }
         Ok(started)
     }
+
+    /// launchd dates no start, but says which process runs the service.
+    fn process(&self, unit: &str) -> CliResult<Option<String>> {
+        Ok(self.printed(unit)?.and_then(|report| report.pid))
+    }
 }
 
 /// What a unit is to launchd: `talker`, without the suffix of systemd.
@@ -414,6 +419,8 @@ struct Report {
     failed: bool,
     /// How the last run ended, where the report says.
     exit: Option<Exit>,
+    /// The process of the service, where it runs: `pid = 4242`.
+    pid: Option<String>,
 }
 
 impl Report {
@@ -425,6 +432,11 @@ impl Report {
         };
         let running = value("state = ").is_some_and(|state| state == "running");
         let code = value("last exit code = ").and_then(|code| code.trim().parse().ok());
+        let pid = running
+            .then(|| value("pid = "))
+            .flatten()
+            .map(|pid| pid.trim().to_string())
+            .filter(|pid| !pid.is_empty());
         // One that ended otherwise than well: by a code that is not zero, or by a signal.
         let failed = !running
             && (code.is_some_and(|code| code != 0)
@@ -447,6 +459,7 @@ impl Report {
             running,
             failed,
             exit,
+            pid,
         }
     }
 }

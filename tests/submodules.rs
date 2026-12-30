@@ -258,6 +258,7 @@ fn status_says_what_the_services_do_as_json() {
       "stop": "auto",
       "enable": true,
       "requires": [],
+      "health": null,
       "hint": null
     }},
     {{
@@ -279,6 +280,7 @@ fn status_says_what_the_services_do_as_json() {
       "stop": "auto",
       "enable": true,
       "requires": [],
+      "health": null,
       "hint": "run `rbm apply`"
     }}
   ],
@@ -367,7 +369,7 @@ fn status_says_what_the_services_do_as_json() {
     );
     assert!(machine.status.success(), "{}", stderr(&machine));
     let shown = stdout(&machine);
-    let base = "\"from\": \"/gone/rbm.toml\",\n      \"description\": \"Base unit\",\n      \"command\": null,\n      \"state\": \"active\",\n      \"sub_state\": \"running\",\n      \"active_state\": \"active\",\n      \"load_state\": \"loaded\",\n      \"unit_file_state\": \"enabled\",\n      \"active_for_seconds\": null,\n      \"restarts\": null,\n      \"result\": null,\n      \"exit\": null,\n      \"start\": null,\n      \"stop\": null,\n      \"enable\": null,\n      \"requires\": null,\n      \"hint\": null\n";
+    let base = "\"from\": \"/gone/rbm.toml\",\n      \"description\": \"Base unit\",\n      \"command\": null,\n      \"state\": \"active\",\n      \"sub_state\": \"running\",\n      \"active_state\": \"active\",\n      \"load_state\": \"loaded\",\n      \"unit_file_state\": \"enabled\",\n      \"active_for_seconds\": null,\n      \"restarts\": null,\n      \"result\": null,\n      \"exit\": null,\n      \"start\": null,\n      \"stop\": null,\n      \"enable\": null,\n      \"requires\": null,\n      \"health\": null,\n      \"hint\": null\n";
     assert!(shown.contains(base), "{base}\n{shown}");
     assert!(!shown.contains("\"workspace\":"), "{shown}");
     assert!(!shown.contains("\"workspaces\":"), "{shown}");
@@ -443,5 +445,62 @@ fn submodule_status_says_what_is_registered_as_json() {
 "#
         ),
         stdout(&one)
+    );
+}
+
+/// [`run`], with what rbm counts of health checks kept under `cache`.
+fn run_keeping(directory: &Path, systemctl: &Path, cache: &Path, arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(arguments)
+        .current_dir(directory)
+        .env("RBM_SYSTEMCTL", systemctl)
+        .env("XDG_CACHE_HOME", cache)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn status_says_where_the_checks_of_a_service_stand() {
+    let (temp, workspace, _units, _log) = workspace();
+    let systemctl = answering_systemctl(temp.path());
+    let file = workspace.join("rbm.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replacen(
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let cache = temp.path().join("cache");
+
+    let status = run_keeping(&workspace, &systemctl, &cache, &["status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    // The column is there for every service, and says where the checks stand.
+    let shown = stdout(&status);
+    assert!(
+        shown.contains("UNHEALTHY")
+            && shown.contains(
+                "1 of 1 checks fail: command `exit 3` exited with status 3 · rbm logs base"
+            ),
+        "{shown}"
+    );
+    let driver = shown
+        .lines()
+        .find(|line| line.contains("driver.service"))
+        .unwrap_or_default();
+    assert!(driver.contains(" -  -  "), "no checks, so a dash: {driver}");
+
+    let json = run_keeping(&workspace, &systemctl, &cache, &["status", "--json"]);
+    assert!(json.status.success(), "{}", stderr(&json));
+    let json = stdout(&json);
+    assert!(
+        json.contains(
+            "\"health\": {\n        \"status\": \"unhealthy\",\n        \"failing\": [\n          \"command `exit 3` exited with status 3\"\n        ],\n        \"failures\": 1\n      },"
+        ) && json.contains("\"requires\": [],\n      \"health\": null,"),
+        "{json}"
     );
 }

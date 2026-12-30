@@ -24,7 +24,8 @@ use crate::cli::ros::colcon::sources;
 use crate::cli::ros::commands::{manager, selected};
 use crate::cli::ros::config::{Family, Flavour, Unit, Workspace};
 use crate::cli::ros::deploy::systemd;
-use crate::cli::ros::deploy::{self, unit};
+use crate::cli::ros::deploy::{self, Manager, UnitState, unit};
+use crate::cli::ros::health::{self, Verdict};
 use crate::cli::ros::inspect::distro::{Distro, ROS_ROOT};
 use crate::cli::ros::inspect::introspect::{self, Package};
 use crate::cli::shell::{Shell, StatusStyle};
@@ -147,9 +148,38 @@ fn file(
         &units.iter().map(on_disk).collect::<Vec<_>>(),
         known.as_deref(),
     ));
+    let looked = looked(units, known.as_deref(), manager.as_ref());
+    checks.extend(checks::health(
+        &looked
+            .iter()
+            .map(|(unit, verdict)| (*unit, verdict))
+            .collect::<Vec<_>>(),
+    ));
     if flavour == Flavour::Systemd {
         checks.extend(checks::journal(journal_readable(), account().as_deref()));
     }
+}
+
+/// Where the checks of the services that have any stand, in the order of the
+/// file: run where the manager could be asked, and not on a dry run, where
+/// nothing is run.
+fn looked<'a>(
+    units: &'a [Unit],
+    known: Option<&[UnitState]>,
+    manager: &dyn Manager,
+) -> Vec<(&'a str, Verdict)> {
+    let Some(known) = known else {
+        return Vec::new();
+    };
+    if manager.is_dry_run() || !units.iter().any(|unit| unit.health.is_some()) {
+        return Vec::new();
+    }
+    let shown: Vec<&Unit> = units.iter().collect();
+    let verdicts = health::look(&shown, known, manager, health::cache().as_deref());
+    units
+        .iter()
+        .filter_map(|unit| Some((unit.unit.as_str(), verdicts.get(&unit.unit)?.clone())))
+        .collect()
 }
 
 /// The scripts the file tells a service to source that are not there, once

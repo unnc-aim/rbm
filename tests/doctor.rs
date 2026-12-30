@@ -346,3 +346,43 @@ fn doctor_without_a_file_checks_the_machine_alone() {
         stderr(&named)
     );
 }
+
+#[test]
+fn doctor_names_a_service_whose_checks_fail() {
+    let (temp, workspace, _units, log) = workspace();
+    let systemctl = temp.path().join("systemctl");
+    // One service, up as its file wants it, with a check that fails.
+    let text = std::fs::read_to_string(workspace.join("rbm.toml"))
+        .unwrap()
+        .replace(
+            "[[services]]\nname = \"plain\"\ncommand = \"true\"\n",
+            "[[services]]\nname = \"plain\"\ncommand = \"true\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+        );
+    std::fs::write(workspace.join("rbm.toml"), text).unwrap();
+    std::fs::write(
+        states_file(&log),
+        states_of(&[("plain.service", "active", "enabled")]),
+    )
+    .unwrap();
+    let cache = temp.path().join("cache");
+
+    let doctor = Command::new(env!("CARGO_BIN_EXE_rbm"))
+        .args(["doctor"])
+        .current_dir(&workspace)
+        .env("RBM_SYSTEMCTL", &systemctl)
+        .env("ROS_DOMAIN_ID", "42")
+        .env("XDG_CACHE_HOME", &cache)
+        .env_remove("RMW_IMPLEMENTATION")
+        .env_remove("ROS_LOCALHOST_ONLY")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = format!("{}{}", stdout(&doctor), stderr(&doctor));
+    assert_eq!(Some(101), doctor.status.code(), "{said}");
+    assert!(
+        said.contains(
+            "[  error] plain.service is unhealthy: 1 of 1 checks fail: command `exit 3` exited with status 3\n               help: see what it wrote with `rbm logs plain`"
+        ),
+        "{said}"
+    );
+}

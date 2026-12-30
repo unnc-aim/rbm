@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::cli::ros::config::{Flavour, Policy, Unit};
+use crate::cli::ros::config::{Flavour, Policy, Unit, stem};
 use crate::cli::ros::deploy::UnitState;
+use crate::cli::ros::health::{State, Verdict};
 use crate::cli::ros::inspect::distro::{Distro, Generation};
 
 /// The variables `rbm set ros2` writes, which the shell and the services
@@ -361,6 +362,48 @@ pub(super) fn units(units: &[Unit], on_disk: &[OnDisk], known: Option<&[UnitStat
                     .join(", "),
             ),
         );
+    }
+    checks
+}
+
+/// What the health checks of the services came to, in the order of the file:
+/// a service that is unhealthy is an error that says why, one still starting
+/// after a failed run a warning, and where every one is healthy a line says
+/// so. One that is not running is left to its state: there is no health to
+/// speak of. A service whose checks never ran is not spoken of either.
+pub(super) fn health(looked: &[(&str, &Verdict)]) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let mut healthy = 0;
+    for &(unit, verdict) in looked {
+        let logs = format!("see what it wrote with `rbm logs {}`", stem(unit));
+        match verdict.state {
+            State::Healthy => healthy += 1,
+            State::Unhealthy => {
+                if let Some(why) = verdict.unhealthy() {
+                    checks.push(Check::error(
+                        unit,
+                        format!("{unit} is unhealthy: {why}"),
+                        logs,
+                    ));
+                }
+            }
+            State::Starting => {
+                if let Some(why) = verdict.said() {
+                    checks.push(Check::warning(
+                        unit,
+                        format!("{unit} is starting: {why}"),
+                        logs,
+                    ));
+                }
+            }
+        }
+    }
+    if checks.is_empty() && healthy > 0 {
+        let message = match healthy {
+            1 => "1 service with health checks is healthy".to_string(),
+            many => format!("{many} services with health checks are healthy"),
+        };
+        checks.push(Check::ok("health", message));
     }
     checks
 }

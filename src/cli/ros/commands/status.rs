@@ -3,13 +3,15 @@
 //! rbm's on this machine, grouped by the file it came from. A service that the
 //! manager starts again after a failure is restarting, which counts as a failure;
 //! every line says how long the service has been up, and a failing one how its
-//! last run ended and where its logs are. The columns are as wide as their
-//! widest cell, and in a narrow terminal the right-hand ones are cut short. With
+//! last run ended and where its logs are. A service with health checks has a
+//! `HEALTH` column, which says where its checks stand, and one that is unhealthy
+//! why. The columns are as wide as their widest cell, and in a narrow terminal
+//! the right-hand ones are cut short. With
 //! `--json` the same services come as one document for a tool to read. With
 //! `--watch` all of it is drawn again every second until Ctrl+C, and with
 //! `--check` the exit code says whether `rbm apply` would change something.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +32,8 @@ use crate::cli::ros::deploy;
 use crate::cli::ros::deploy::Manager;
 use crate::cli::ros::deploy::registry::{Managed, Registry};
 use crate::cli::ros::deploy::{Exit, UnitState};
-use crate::cli::shell::{ResultList, Shell, StatusStyle};
+use crate::cli::ros::health::{self, Verdict};
+use crate::cli::shell::{Detail, ResultList, Shell, StatusStyle};
 
 use super::{locate, machine, manager, pass_on, require_journal};
 
@@ -87,7 +90,7 @@ pub(super) fn run(
     if units.is_empty() {
         if json {
             // Nothing runs yet, but the family is there to be told of.
-            shell.result_json(&document(Some(&family), &[], &[]));
+            shell.result_json(&document(Some(&family), &[], &[], &Verdicts::new()));
         } else {
             shell.result("No services found");
         }
@@ -108,13 +111,27 @@ pub(super) fn run(
     let chosen = !requested.is_empty();
     showing(shell, watch, check, || {
         let states = manager.show(&names)?;
+        let verdicts = looked(manager.as_ref(), &units, &states);
         if json {
-            shell.result_json(&document(Some(&family), &units, &states));
+            shell.result_json(&document(Some(&family), &units, &states, &verdicts));
         } else {
-            render_status(shell, &groups, &states);
+            render_status(shell, &groups, &states, &verdicts);
         }
         as_wanted(manager.as_ref(), &units, options.all, chosen, check)
     })
+}
+
+/// Where the services with checks stand, by unit.
+type Verdicts = HashMap<String, Verdict>;
+
+/// Look at the services with checks, for what is drawn of them; nothing is
+/// run on a dry run, and nothing is looked at where no service has checks.
+fn looked(manager: &dyn Manager, units: &[Unit], states: &[UnitState]) -> Verdicts {
+    if manager.is_dry_run() || !units.iter().any(|unit| unit.health.is_some()) {
+        return Verdicts::new();
+    }
+    let shown: Vec<&Unit> = units.iter().collect();
+    health::look(&shown, states, manager, health::cache().as_deref())
 }
 
 /// Whether every service is as its file wants, which is all `--check` adds:
@@ -319,10 +336,16 @@ impl State {
 
 /// What to do about a unit, where there is something: `run \`rbm apply\`` for
 /// one that is not installed, and where its logs are for one that fails.
-fn hint_of(unit: &str, state: State, known: Option<&UnitState>) -> Option<String> {
+fn hint_of(
+    unit: &str,
+    state: State,
+    known: Option<&UnitState>,
+    verdict: Option<&Verdict>,
+) -> Option<String> {
+    let failing = verdict.and_then(|verdict| verdict.unhealthy());
     match state {
         State::Missing => Some("run `rbm apply`".to_string()),
-        _ if state.is_bad() => Some(bad_hint(unit, known)),
+        _ if state.is_bad() || failing.is_some() => Some(bad_hint(unit, known, failing)),
         _ => None,
     }
 }
@@ -352,9 +375,10 @@ fn up_for(state: Option<std::time::Duration>) -> String {
 
 /// What to do about a service that is not running as its file wants, in the
 /// room of the last column: how its last run ended, how often the manager
-/// started it again, and where its logs are.
-fn bad_hint(unit: &str, known: Option<&UnitState>) -> String {
+/// started it again, why its checks fail, and where its logs are.
+fn bad_hint(unit: &str, known: Option<&UnitState>, failing: Option<String>) -> String {
     let mut said = Vec::new();
+    said.extend(failing);
     if let Some(known) = known {
         said.extend(known.exit.as_ref().map(Exit::short));
         match known.restarts {
@@ -378,19 +402,30 @@ struct Row<'a> {
     style: StatusStyle,
     file: &'a str,
     up: String,
+    /// Where its checks stand, and the color that says it; `None` where the
+    /// service has none or is not running.
+    health: Option<(&'static str, StatusStyle)>,
     description: &'a str,
     hint: String,
 }
 
 impl Row<'_> {
-    /// The cells after the unit, in the order of the columns.
-    fn cells(&self) -> [String; 4] {
-        [
-            self.file.to_string(),
-            self.up.clone(),
-            self.description.to_string(),
-            self.hint.clone(),
-        ]
+    /// The cells after the unit, in the order of the columns; with `health`,
+    /// the `HEALTH` column after `Up`, for every row of a table where one
+    /// service has checks.
+    fn cells(&self, health: bool) -> Vec<Detail> {
+        let mut cells = vec![Detail::plain(self.file), Detail::plain(self.up.clone())];
+        if health {
+            cells.push(match self.health {
+                Some((label, style)) => Detail::styled(label, style),
+                None => Detail::plain("-"),
+            });
+        }
+        cells.extend([
+            Detail::plain(self.description),
+            Detail::plain(self.hint.clone()),
+        ]);
+        cells
     }
 }
 
@@ -398,7 +433,12 @@ impl Row<'_> {
 /// has been up, its description or the one its file gives where the manager
 /// has none, as launchd does not, and what to do about it. A unit that is not
 /// installed says that, and what to run.
-fn row_of<'a>(unit: &str, states: &'a [UnitState], description: &'a str) -> Row<'a> {
+fn row_of<'a>(
+    unit: &str,
+    states: &'a [UnitState],
+    description: &'a str,
+    verdict: Option<&Verdict>,
+) -> Row<'a> {
     let state = State::of(unit, states);
     let Some(known) = known(unit, states) else {
         return Row {
@@ -406,6 +446,7 @@ fn row_of<'a>(unit: &str, states: &'a [UnitState], description: &'a str) -> Row<
             style: state.style(),
             file: "not installed",
             up: "-".to_string(),
+            health: None,
             description: "",
             hint: "run `rbm apply`".to_string(),
         };
@@ -427,8 +468,11 @@ fn row_of<'a>(unit: &str, states: &'a [UnitState], description: &'a str) -> Row<
         style: state.style(),
         file,
         up: up_for(known.active_for),
+        health: verdict
+            .filter(|verdict| verdict.running())
+            .map(|verdict| (verdict.state.label(), verdict.state.style())),
         description: said,
-        hint: hint_of(unit, state, Some(known)).unwrap_or_default(),
+        hint: hint_of(unit, state, Some(known), verdict).unwrap_or_default(),
     }
 }
 
@@ -534,16 +578,40 @@ struct Service {
     enable: Option<bool>,
     /// The units that must be up first.
     requires: Option<Vec<String>>,
+    /// Where its checks stand; `None` where the service has none.
+    health: Option<Health>,
     /// What to do about the unit, where there is something.
     hint: Option<String>,
 }
 
+/// What the checks of a service came to, as `--json` writes it.
+#[derive(Debug, Serialize)]
+struct Health {
+    /// `starting`, `healthy` or `unhealthy`.
+    status: health::State,
+    /// Why the checks of the last run failed.
+    failing: Vec<String>,
+    /// How many runs failed in a row.
+    failures: u32,
+}
+
+impl Health {
+    fn of(verdict: &Verdict) -> Self {
+        Self {
+            status: verdict.state,
+            failing: verdict.failing.clone(),
+            failures: verdict.failures,
+        }
+    }
+}
+
 impl Service {
     /// A service with everything its file says, and what the manager says of
-    /// its unit.
-    fn of(unit: &Unit, states: &[UnitState]) -> Self {
+    /// its unit and its checks.
+    fn of(unit: &Unit, states: &[UnitState], verdicts: &Verdicts) -> Self {
         let state = State::of(&unit.unit, states);
         let known = known(&unit.unit, states);
+        let verdict = verdicts.get(&unit.unit);
         Self {
             name: unit.name.clone(),
             unit: unit.unit.clone(),
@@ -567,7 +635,8 @@ impl Service {
             stop: Some(unit.stop),
             enable: Some(unit.enable),
             requires: Some(unit.requires.clone()),
-            hint: hint_of(&unit.unit, state, known),
+            health: verdict.map(Health::of),
+            hint: hint_of(&unit.unit, state, known, verdict),
         }
     }
 
@@ -601,7 +670,8 @@ impl Service {
             stop: None,
             enable: None,
             requires: None,
-            hint: hint_of(&managed.unit, state, known),
+            health: None,
+            hint: hint_of(&managed.unit, state, known, None),
         }
     }
 }
@@ -638,7 +708,12 @@ impl Block {
 /// The services with what the manager says of them, and every workspace of
 /// the family that declares one of them; all of them when none is declared,
 /// as nothing runs yet.
-fn document(family: Option<&Family>, units: &[Unit], states: &[UnitState]) -> Status {
+fn document(
+    family: Option<&Family>,
+    units: &[Unit],
+    states: &[UnitState],
+    verdicts: &Verdicts,
+) -> Status {
     let declared: HashSet<PathBuf> = units.iter().map(|unit| unit.origin.clone()).collect();
     let workspaces = family
         .into_iter()
@@ -649,7 +724,10 @@ fn document(family: Option<&Family>, units: &[Unit], states: &[UnitState]) -> St
     Status {
         summary: Summary::of(units.iter().map(|unit| State::of(&unit.unit, states))),
         workspace: family.map(|family| family.own.directory.clone()),
-        services: units.iter().map(|unit| Service::of(unit, states)).collect(),
+        services: units
+            .iter()
+            .map(|unit| Service::of(unit, states, verdicts))
+            .collect(),
         workspaces: family.map(|_| workspaces),
     }
 }
@@ -708,14 +786,9 @@ fn machine_status(shell: &Shell, options: &Options, long: bool, json: bool) -> C
             list.group(managed.origin.clone());
             origin = Some(managed.origin.as_path());
         }
-        let row = row_of(&managed.unit, &states, "");
-        let cells = row.cells();
-        list.entry(
-            row.state,
-            &managed.unit,
-            row.style,
-            &cells.iter().map(String::as_str).collect::<Vec<_>>(),
-        );
+        let row = row_of(&managed.unit, &states, "", None);
+        let cells = row.cells(false);
+        list.entry_styled(row.state, &managed.unit, row.style, &cells);
     }
     shell.result_list(&list);
     Ok(())
@@ -733,7 +806,12 @@ fn summary_line(summary: &Summary, color: &ColorText) -> String {
 }
 
 /// The services with their state: this workspace's group first, then the rest of the family after a divider.
-fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states: &[UnitState]) {
+fn render_status(
+    shell: &Shell,
+    groups: &[(Vec<Unit>, Option<PathBuf>)],
+    states: &[UnitState],
+    verdicts: &Verdicts,
+) {
     let summary = Summary::of(
         groups
             .iter()
@@ -749,15 +827,11 @@ fn render_status(shell: &Shell, groups: &[(Vec<Unit>, Option<PathBuf>)], states:
         if let Some(from) = from {
             list.group(from.clone());
         }
+        // The `HEALTH` column is there where one service shown has checks.
+        let health = !verdicts.is_empty();
         for unit in units {
-            let row = row_of(&unit.unit, states, unit.summary());
-            let cells = row.cells();
-            list.entry(
-                row.state,
-                &unit.unit,
-                row.style,
-                &cells.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
+            let row = row_of(&unit.unit, states, unit.summary(), verdicts.get(&unit.unit));
+            list.entry_styled(row.state, &unit.unit, row.style, &row.cells(health));
         }
     }
     shell.result_list(&list);
@@ -832,7 +906,7 @@ mod tests {
             unit("vision.service", "loaded", "failed", "disabled", "Vision"),
         ];
 
-        render_status(&shell, &groups, &states);
+        render_status(&shell, &groups, &states, &Verdicts::new());
 
         assert_eq!(
             format!(
@@ -856,7 +930,7 @@ mod tests {
             crasher(),
         ];
 
-        render_status(&shell, &[(units.clone(), None)], &states);
+        render_status(&shell, &[(units.clone(), None)], &states, &Verdicts::new());
 
         assert_eq!(
             concat!(
@@ -870,7 +944,7 @@ mod tests {
 
         // The same as a tool reads it.
         let (shell, _human, result) = captured_shell();
-        shell.result_json(&document(Some(&family), &units, &states));
+        shell.result_json(&document(Some(&family), &units, &states, &Verdicts::new()));
         let json = result.text();
         assert!(
             json.contains("\"failed\": 1,\n    \"restarting\": 1,\n"),
@@ -895,8 +969,13 @@ mod tests {
         assert_eq!("-", up_for(None));
     }
 
+    /// A watch notes Ctrl+C in one place for every watch: two at once would
+    /// end each other.
+    static ONE_WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_watch_draws_again_until_ctrl_c_and_ends_well() {
+        let _one_at_a_time = ONE_WATCH.lock().unwrap();
         let (shell, _human, result) = captured_shell();
         let draws = Cell::new(0);
         let ended_by = watching(&shell, Duration::ZERO, false, || {
@@ -929,6 +1008,7 @@ mod tests {
 
     #[test]
     fn a_watch_that_checks_ends_with_the_code_of_its_last_drawing() {
+        let _one_at_a_time = ONE_WATCH.lock().unwrap();
         let not_as_wanted = || {
             Err(CliError::new(
                 anyhow!("not every service is as its file wants"),
@@ -1030,7 +1110,7 @@ mod tests {
             ),
         ];
 
-        render_status(&shell, &groups, &states);
+        render_status(&shell, &groups, &states, &Verdicts::new());
 
         assert_eq!(
             concat!(
@@ -1083,7 +1163,7 @@ mod tests {
         chassis.result = Some("exit-code".to_string());
         chassis.exit = Some(Exit::Status(1));
         let states = vec![chassis];
-        shell.result_json(&document(Some(&family), &units, &states));
+        shell.result_json(&document(Some(&family), &units, &states, &Verdicts::new()));
 
         let directory = family.own.directory.display().to_string();
         assert_eq!(
@@ -1122,6 +1202,7 @@ mod tests {
       "requires": [
         "power.service"
       ],
+      "health": null,
       "hint": null
     }},
     {{
@@ -1143,6 +1224,7 @@ mod tests {
       "stop": "manual",
       "enable": false,
       "requires": [],
+      "health": null,
       "hint": "run `rbm apply`"
     }}
   ],
@@ -1236,6 +1318,7 @@ mod tests {
       "stop": null,
       "enable": null,
       "requires": null,
+      "health": null,
       "hint": null
     },
     {
@@ -1257,12 +1340,141 @@ mod tests {
       "stop": null,
       "enable": null,
       "requires": null,
+      "health": null,
       "hint": "run `rbm apply`"
     }
   ]
 }
 "#,
             result.text()
+        );
+    }
+
+    /// Where the checks of a service stand, as `status` was told.
+    fn verdict(state: health::State, failing: &[&str]) -> Verdict {
+        Verdict {
+            unit: String::new(),
+            state,
+            failing: failing.iter().map(|why| why.to_string()).collect(),
+            failures: usize::from(state == health::State::Unhealthy) as u32 * 3,
+            total: failing.len().max(1),
+            last: None,
+            next: None,
+        }
+    }
+
+    #[test]
+    fn a_service_with_checks_has_a_health_column_and_an_unhealthy_one_says_why() {
+        let fixture = Fixture::new(concat!(
+            "[[services]]\nname = \"talker\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"listener\"\ncommand = \"b\"\n",
+            "[services.health]\n[[services.health.checks]]\nport = 8765\n",
+        ));
+        let (shell, _human, result) = captured_shell();
+        let family = fixture.family();
+        let units = deploy::units(&family.tree);
+        let states = vec![
+            unit("talker.service", "loaded", "active", "enabled", "Talker"),
+            unit(
+                "listener.service",
+                "loaded",
+                "active",
+                "enabled",
+                "Listener",
+            ),
+        ];
+        let verdicts = Verdicts::from([(
+            "listener.service".to_string(),
+            verdict(health::State::Unhealthy, &["port 8765 is closed"]),
+        )]);
+
+        render_status(&shell, &[(units, None)], &states, &verdicts);
+
+        assert_eq!(
+            concat!(
+                "Services: 2, Active: 2, Inactive: 0, Failed: 0\n",
+                "========================================================\n",
+                "  [00] [ACTIVE] <talker.service>   installed, enabled  -  -          Talker\n",
+                "  [01] [ACTIVE] <listener.service> installed, enabled  -  UNHEALTHY  Listener  1 of 1 checks fail: port 8765 is closed · rbm logs listener\n",
+            ),
+            result.text()
+        );
+    }
+
+    #[test]
+    fn a_healthy_service_says_so_and_one_that_is_not_running_says_nothing_of_it() {
+        let fixture = Fixture::new(concat!(
+            "[[services]]\nname = \"talker\"\ncommand = \"a\"\n\n",
+            "[[services]]\nname = \"crasher\"\ncommand = \"b\"\n[services.health]\n[[services.health.checks]]\nport = 1\n",
+        ));
+        let (shell, _human, result) = captured_shell();
+        let family = fixture.family();
+        let units = deploy::units(&family.tree);
+        let states = vec![
+            unit("talker.service", "loaded", "active", "enabled", "Talker"),
+            unit("crasher.service", "loaded", "failed", "enabled", "Crasher"),
+        ];
+        let verdicts = Verdicts::from([
+            (
+                "talker.service".to_string(),
+                verdict(health::State::Healthy, &[]),
+            ),
+            (
+                "crasher.service".to_string(),
+                verdict(health::State::Unhealthy, &[health::NOT_RUNNING]),
+            ),
+        ]);
+
+        render_status(&shell, &[(units, None)], &states, &verdicts);
+
+        assert_eq!(
+            concat!(
+                "Services: 2, Active: 1, Inactive: 0, Failed: 1\n",
+                "========================================================\n",
+                "  [00] [ACTIVE] <talker.service>  installed, enabled  -  HEALTHY  Talker\n",
+                "  [01] [FAILED] <crasher.service> installed, enabled  -  -        Crasher  rbm logs crasher\n",
+            ),
+            result.text()
+        );
+    }
+
+    #[test]
+    fn json_says_where_the_checks_of_a_service_stand_and_nothing_where_it_has_none() {
+        let fixture = Fixture::new(concat!(
+            "[[services]]\nname = \"talker\"\ncommand = \"a\"\n",
+            "[[services]]\nname = \"listener\"\ncommand = \"b\"\n",
+            "[services.health]\n[[services.health.checks]]\nport = 8765\n",
+        ));
+        let (shell, _human, result) = captured_shell();
+        let family = fixture.family();
+        let units = deploy::units(&family.tree);
+        let states = vec![
+            unit("talker.service", "loaded", "active", "enabled", "Talker"),
+            unit(
+                "listener.service",
+                "loaded",
+                "active",
+                "enabled",
+                "Listener",
+            ),
+        ];
+        let verdicts = Verdicts::from([(
+            "listener.service".to_string(),
+            verdict(health::State::Starting, &["port 8765 is closed"]),
+        )]);
+
+        shell.result_json(&document(Some(&family), &units, &states, &verdicts));
+
+        let json = result.text();
+        assert!(
+            json.contains("\"health\": null,\n      \"hint\": null\n"),
+            "{json}"
+        );
+        assert!(
+            json.contains(
+                "\"health\": {\n        \"status\": \"starting\",\n        \"failing\": [\n          \"port 8765 is closed\"\n        ],\n        \"failures\": 0\n      },\n      \"hint\": null\n"
+            ),
+            "{json}"
         );
     }
 }

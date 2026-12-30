@@ -267,6 +267,7 @@ fn session<'a>(shell: &'a Shell, options: &Options, manager: Box<dyn Manager + '
         prompts: Prompts::new(shell, options.force, options.dry_run),
         include_manual: options.all,
         chosen: false,
+        cache: None,
     }
 }
 

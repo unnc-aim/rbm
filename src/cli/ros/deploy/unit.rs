@@ -246,7 +246,7 @@ fn between(word: &str, dollar: bool) -> String {
 
 /// What the shell of a unit runs, in its dialect: the line, and the command
 /// when the shell takes it as the word after the line.
-pub(super) fn words(
+pub(in crate::cli::ros) fn words(
     scripts: &[PathBuf],
     command: &str,
     dialect: Dialect,

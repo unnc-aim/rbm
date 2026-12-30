@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use super::*;
 
-use crate::cli::ros::config::{ConfigError, Flavour, Policy};
+use crate::cli::ros::config::{Check, ConfigError, Flavour, Policy, Port};
 
 /// The file for systemd, as `rbm init` writes it on Linux.
 fn for_systemd(distro: Option<&Distro>, domain: Option<&str>, minimal: bool) -> String {
@@ -109,6 +111,7 @@ fn a_new_file_reads_back_with_what_the_machine_has() {
     for example in [
         "# command = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"",
         "# source_scripts = [\"/opt/ros/jazzy/setup.bash\"]\n# # Stopped, disabled or removed only when named.\n# stop = \"manual\"",
+        "# [services.health]\n# start_period_sec = 10\n# [[services.health.checks]]\n# port = 8765",
         "# command = \"ros2 launch soem_bringup bringup.launch.py\"",
         "# options.CapabilityBoundingSet = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# options.AmbientCapabilities = \"CAP_NET_RAW CAP_NET_ADMIN\"\n# # Keys of the [Unit] section, as systemd names them.\n# unit.After = \"docker.service\"",
         "# command = \"ros2 launch infantry_controller infantry_chassis.launch.py\"",
@@ -198,6 +201,12 @@ fn what_the_file_offers_reads_once_taken_in() {
     );
     let bridge = own(&["foxglove-bridge"]).unwrap();
     assert_eq!(Policy::Manual, bridge.stop);
+    // What makes it healthy reads back too.
+    let health = bridge
+        .health
+        .expect("the example says what makes it healthy");
+    assert_eq!(Duration::from_secs(10), health.start_period());
+    assert_eq!(vec![Check::Port(Port::Local(8765))], health.checks);
     assert_eq!(
         vec![("After".to_string(), vec!["docker.service".to_string()])],
         soem.unit_keys
@@ -391,6 +400,7 @@ fn a_minimal_file_says_what_there_is_to_edit_and_nothing_more() {
         "# stop = \"manual\"",
         "# enable = true",
         "# environment.KEY = \"value\"",
+        "# [services.health]\n# start_period_sec = 10\n# [[services.health.checks]]\n# port = 8765",
     ] {
         assert!(content.contains(key), "{key}\n{content}");
     }

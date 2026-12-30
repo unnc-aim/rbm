@@ -211,6 +211,8 @@ impl Fixture {
             prompts: Prompts::new(&self.shell, force, dry_run),
             include_manual,
             chosen: false,
+            // Kept under the fixture, never under the home of whoever runs the tests.
+            cache: Some(self.root.path().join("health")),
         }
     }
 }
@@ -405,6 +407,7 @@ fn apply_enables_starts_and_leaves_the_ones_on_demand() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -439,6 +442,7 @@ fn all_includes_the_services_that_are_kept_out_of_the_group() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -462,6 +466,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -474,6 +479,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert!(
@@ -503,6 +509,7 @@ fn a_kept_service_is_left_alone_until_its_file_changes() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!("restart -- d.service", fixture.calls().last().unwrap());
@@ -527,6 +534,7 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -554,6 +562,7 @@ fn a_kept_service_is_not_stopped_for_a_change_in_the_lines_of_rbm_alone() {
             &fixture.units(),
             true,
             Duration::ZERO,
+            None,
         )
         .unwrap();
 
@@ -600,6 +609,7 @@ fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_l
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -680,6 +690,7 @@ fn a_unit_file_of_rbm_0_1_2_is_written_again_without_a_word_and_a_kept_service_l
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -712,6 +723,7 @@ fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -727,6 +739,7 @@ fn a_unit_edited_by_hand_is_shown_before_it_is_replaced() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -759,6 +772,7 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -772,6 +786,7 @@ fn a_unit_that_is_not_rbm_s_is_left_to_a_yes() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert!(
@@ -795,6 +810,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     fixture.systemd_says(&[
@@ -820,6 +836,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     // `a` runs a unit file written again, so it is restarted; `c` is brought
@@ -864,6 +881,7 @@ fn apply_restarts_what_it_wrote_again_and_removes_what_the_file_no_longer_define
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -893,6 +911,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     fixture.systemd_says(&[
@@ -914,6 +933,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &named(&fixture.units(), &["a.service"]),
         false,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -936,6 +956,7 @@ fn apply_of_the_services_named_restarts_them_and_takes_nothing_down() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -967,6 +988,7 @@ fn a_service_running_a_unit_file_written_again_is_restarted() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1013,6 +1035,7 @@ fn a_service_running_a_unit_file_written_again_is_restarted() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1048,6 +1071,7 @@ fn a_named_service_is_started_and_taken_down_whatever_its_settings_say() {
         &named(&units, &["b.service", "d.service"]),
         false,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1074,6 +1098,7 @@ fn uninstall_keeps_a_kept_service_unless_all_is_given() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -1100,6 +1125,7 @@ fn prune_takes_down_what_no_file_declares_any_more() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     let directories = vec![fixture.root.path().join("units")];
@@ -1205,6 +1231,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(vec![all.as_str()], fixture.calls()[1..]);
@@ -1228,6 +1255,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1257,6 +1285,7 @@ fn an_apply_again_leaves_what_is_running_already() {
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1285,6 +1314,7 @@ fn an_uninstall_again_finds_nothing_to_take_down() {
         &named(&units, &["a.service"]),
         false,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     let before = fixture.calls().len();
@@ -1357,6 +1387,7 @@ fn a_unit_whose_file_is_gone_by_hand_is_taken_down_while_systemd_knows_it() {
         &named(&units, &["a.service", "b.service"]),
         false,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -1475,6 +1506,7 @@ fn apply_waits_for_what_it_brought_up_and_fails_where_a_service_did_not_stay_up(
         &fixture.units(),
         true,
         Duration::from_secs(1),
+        None,
     )
     .unwrap_err();
 
@@ -1515,6 +1547,7 @@ fn apply_says_how_a_service_that_did_not_stay_up_ended() {
         &fixture.units(),
         true,
         Duration::from_millis(20),
+        None,
     )
     .unwrap_err();
 
@@ -1539,6 +1572,7 @@ fn a_dry_run_waits_for_nothing() {
         &fixture.units(),
         true,
         Duration::from_secs(1),
+        None,
     )
     .unwrap();
 
@@ -1577,7 +1611,7 @@ fn only_what_stayed_up_is_counted_and_the_rest_is_named() {
         fixture.calls()
     );
     assert_eq!((1, 0), (stayed.started, stayed.restarted));
-    let error = stayed.down.unwrap();
+    let error = failed(&stayed.down, &[]).unwrap_err();
     assert_eq!("2 services did not stay up", error.message());
     assert_eq!(
         Some("see what they wrote with `rbm logs b` and `rbm logs c`"),
@@ -1601,7 +1635,7 @@ fn only_what_stayed_up_is_counted_and_the_rest_is_named() {
     )
     .unwrap();
     assert_eq!((2, 0), (stayed.started, stayed.restarted));
-    assert!(stayed.down.is_none());
+    assert!(stayed.down.is_empty());
     assert_eq!(1, fixture.calls().len());
     assert!(
         !fixture.human.text().contains("Confirming"),
@@ -1655,6 +1689,7 @@ fn a_dry_run_changes_nothing_and_says_what_would_happen() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert!(!fixture.unit_file("a.service").exists());
@@ -1726,6 +1761,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -1761,6 +1797,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(vec!["disable system/b"], fixture.changes_from(before));
@@ -1781,6 +1818,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1810,6 +1848,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1831,6 +1870,7 @@ fn under_launchd_apply_bootstraps_what_the_file_wants_up_and_keeps_the_rest_from
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1855,6 +1895,7 @@ fn under_launchd_uninstall_takes_the_services_out_of_the_domain_and_clears_what_
         &units,
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -1942,7 +1983,7 @@ fn under_launchd_what_did_not_stay_up_is_named_with_how_it_ended() {
         fixture.calls()
     );
     assert_eq!(0, stayed.started);
-    let error = stayed.down.unwrap();
+    let error = failed(&stayed.down, &[]).unwrap_err();
     assert_eq!("1 service did not stay up", error.message());
     assert_eq!(
         Some("see what it wrote with `rbm logs crasher`"),
@@ -1964,6 +2005,7 @@ fn under_launchd_a_dry_run_plans_the_calls_and_changes_nothing() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
 
@@ -2014,6 +2056,7 @@ fn under_launchd_what_a_service_requires_is_started_before_it() {
         &fixture.units(),
         true,
         Duration::ZERO,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -2027,5 +2070,128 @@ fn under_launchd_what_a_service_requires_is_started_before_it() {
             .into_iter()
             .filter(|call| call.starts_with("bootstrap"))
             .collect::<Vec<_>>()
+    );
+}
+
+/// A check that passes at once, counted as unhealthy from one failed run.
+const CHECK_PASSES: &str = "[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 0\"\n";
+/// The same, failing.
+const CHECK_FAILS: &str = "[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n";
+
+#[test]
+fn apply_waits_for_a_service_with_checks_until_it_is_healthy() {
+    let fixture = Fixture::new(&service("a", "ros2 run demo talker", CHECK_PASSES));
+    // Up, but not enabled for boot: brought up, so that its checks are run.
+    fixture.systemd_says(&[("a.service", "active", "disabled")]);
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    let output = fixture.human.text();
+    assert!(
+        output.contains("Waiting for a.service to become healthy (at most 1s)")
+            && output
+                .contains("Finished 0 started, 1 restarted, 0 installed on demand, 0 kept running"),
+        "{output}"
+    );
+    assert!(!output.contains("warning"), "{output}");
+    // What was counted is kept for the commands that follow, where the session says.
+    assert!(
+        fixture.root.path().join("health/a.service.json").is_file(),
+        "{}",
+        fixture.root.path().display()
+    );
+}
+
+#[test]
+fn a_service_that_does_not_become_healthy_fails_apply_unless_nothing_is_waited_for() {
+    let fixture = Fixture::new(&service("a", "ros2 run demo talker", CHECK_FAILS));
+    fixture.systemd_says(&[("a.service", "active", "disabled")]);
+    let error = apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::ZERO,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!("1 service did not become healthy", error.message());
+    assert_eq!(
+        Some("see what it wrote with `rbm logs a`"),
+        error.help_text()
+    );
+    let output = fixture.human.text();
+    for line in [
+        "Waiting for a.service to become healthy (at most 1s)",
+        "warning: a.service did not become healthy: 1 of 1 checks fail: command `exit 3` exited with status 3",
+        "Finished 0 started, 1 restarted, 1 did not become healthy, 0 installed on demand, 0 kept running",
+    ] {
+        assert!(output.contains(line), "{line}\n{output}");
+    }
+
+    // `--wait 0`: waited for like a service without checks, which is not at all.
+    fixture.human.clear();
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::ZERO,
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert!(
+        !fixture.human.text().contains("Waiting"),
+        "{}",
+        fixture.human.text()
+    );
+}
+
+#[test]
+fn a_service_is_started_once_what_it_requires_is_up_and_healthy() {
+    let fixture = Fixture::new(&format!(
+        "{}{}",
+        service("a", "ros2 run demo talker", "requires = [\"c\"]\n"),
+        service("c", "ros2 run demo once", CHECK_PASSES),
+    ));
+    fixture.systemd_says(&[
+        ("a.service", "active", "disabled"),
+        ("c.service", "active", "disabled"),
+    ]);
+    apply(
+        &fixture.session(true, false, false),
+        &fixture.family(),
+        &fixture.units(),
+        true,
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    // `c` is brought up, waited for, and `a` after it: not in one call.
+    let enabled: Vec<String> = fixture
+        .changes_from(0)
+        .into_iter()
+        .filter(|call| call.starts_with("enable"))
+        .collect();
+    assert_eq!(
+        vec!["enable --now -- c.service", "enable --now -- a.service"],
+        enabled
+    );
+    let output = fixture.human.text();
+    assert!(
+        output.contains("Waiting for c.service to become healthy (at most 1s)")
+            && output
+                .contains("Finished 0 started, 2 restarted, 0 installed on demand, 0 kept running"),
+        "{output}"
+    );
+    assert!(
+        fixture.root.path().join("health/c.service.json").is_file(),
+        "the checks of c ran"
     );
 }

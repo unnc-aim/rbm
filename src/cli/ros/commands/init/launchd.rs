@@ -102,6 +102,12 @@ log_dir = "/Library/Logs/rbm"
 # source_scripts = [{ros_setup}]
 # # Stopped, disabled or removed only when named.
 # stop = "manual"
+# # What makes it healthy, as Docker's HEALTHCHECK has it: `rbm status` shows
+# # where its checks stand, and `rbm apply` waits for it to become healthy.
+# [services.health]
+# start_period_sec = 10
+# [[services.health.checks]]
+# port = 8765
 #
 # Example of a service that needs root for the sockets of its fieldbus, as an
 # EtherCAT master does: launchd has no capabilities to hand out, so it runs

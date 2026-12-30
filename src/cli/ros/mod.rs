@@ -22,6 +22,8 @@
 //!   are rbm's; [`deploy::systemd`] spells out the calls to systemctl.
 //! - [`inspect`] finds the ROS installations of the machine and looks into the
 //!   packages of a workspace.
+//! - [`health`] runs the checks a service names in `[services.health]`, and
+//!   counts what came of them between commands.
 //! - [`colcon`] is the build tool of a workspace: the options of its `build`,
 //!   the packages in the sources, the package a service's command runs, and
 //!   the defaults it reads.
@@ -31,6 +33,7 @@ pub(super) mod colcon;
 pub(super) mod commands;
 pub(super) mod config;
 mod deploy;
+mod health;
 mod inspect;
 mod terminal;
 

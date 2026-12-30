@@ -116,11 +116,14 @@ pub(super) fn apply_waiting(
             !stale.is_empty() || !deploy::settled(manager, units, options.all, !whole)
         },
         |session, family, (units, _)| {
-            let confirm = match wait {
-                Some(seconds) => Duration::from_secs(u64::from(seconds)),
-                None => family.own.file.apply.confirm(),
+            let (confirm, cap) = match wait {
+                Some(seconds) => {
+                    let wait = Duration::from_secs(u64::from(seconds));
+                    (wait, Some(wait))
+                }
+                None => (family.own.file.apply.confirm(), None),
             };
-            deploy::apply(session, family, &units, whole, confirm)
+            deploy::apply(session, family, &units, whole, confirm, cap)
         },
     )
 }

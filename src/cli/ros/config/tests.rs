@@ -972,3 +972,302 @@ fn apply_waits_as_long_as_its_table_says_and_no_longer_than_ten_minutes() {
         assert_eq!(value.len(), error.length, "{text}");
     }
 }
+
+/// A service with every kind of check, as `rbm.toml` writes one.
+const HEALTH: &str = "[[services]]\nname = \"driver\"\ncommand = \"a\"\n\
+     [services.health]\ninterval_sec = 5\nretries = 2\n\
+     [[services.health.checks]]\nlog = \"EtherCAT connected\"\n\n\
+     [[services.health.checks]]\nlog_unhealthy = [\"FATAL\", \"Segmentation\"]\n\n\
+     [[services.health.checks]]\nnode = \"/driver_node\"\n\n\
+     [[services.health.checks]]\ntopic = \"/joint_states\"\n\n\
+     [[services.health.checks]]\nservice = \"/reset\"\n\n\
+     [[services.health.checks]]\naction = \"/navigate\"\n\n\
+     [[services.health.checks]]\nport = 8765\n\n\
+     [[services.health.checks]]\nurl = \"http://localhost:8765/\"\n\n\
+     [[services.health.checks]]\ncommand = \"ros2 topic echo -n1 /joint_states\"\n";
+
+#[test]
+fn a_service_says_what_makes_it_healthy_with_the_defaults_where_it_does_not() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join(FILE_NAME);
+    write(&path, HEALTH);
+    let units = Workspace::open(&path).unwrap().units();
+    let health = units[0].health.as_ref().expect("the service has checks");
+    assert_eq!(Duration::from_secs(5), health.interval());
+    assert_eq!(Duration::from_secs(5), health.timeout(), "the default");
+    assert_eq!(2, health.retries());
+    assert_eq!(Duration::ZERO, health.start_period(), "the default");
+    assert_eq!(
+        vec![
+            Check::Log(Words(vec!["EtherCAT connected".to_string()])),
+            Check::LogUnhealthy(Words(vec!["FATAL".to_string(), "Segmentation".to_string()])),
+            Check::Node(Words(vec!["/driver_node".to_string()])),
+            Check::Topic(Words(vec!["/joint_states".to_string()])),
+            Check::Service(Words(vec!["/reset".to_string()])),
+            Check::Action(Words(vec!["/navigate".to_string()])),
+            Check::Port(Port::Local(8765)),
+            Check::Url("http://localhost:8765/".to_string()),
+            Check::Command("ros2 topic echo -n1 /joint_states".to_string()),
+        ],
+        health.checks
+    );
+
+    // What each check looks at, as a sentence names it.
+    assert_eq!(
+        vec![
+            "log \"EtherCAT connected\"",
+            "log \"FATAL\" or \"Segmentation\"",
+            "node /driver_node",
+            "topic /joint_states",
+            "service /reset",
+            "action /navigate",
+            "port 8765",
+            "url http://localhost:8765/",
+            "command `ros2 topic echo -n1 /joint_states`",
+        ],
+        health.checks.iter().map(Check::said).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        "port chassis.local:8765",
+        Check::Port(Port::At {
+            host: "chassis.local".to_string(),
+            port: 8765
+        })
+        .said()
+    );
+
+    // A service without `[services.health]` has none, and the defaults are
+    // Docker's: every 10 seconds, 5 to answer, 3 runs failed in a row.
+    write(&path, "[[services]]\nname = \"a\"\ncommand = \"a\"\n");
+    assert_eq!(None, Workspace::open(&path).unwrap().units()[0].health);
+    let defaults = Health {
+        interval_sec: None,
+        timeout_sec: None,
+        retries: None,
+        start_period_sec: None,
+        checks: Vec::new(),
+    };
+    assert_eq!(Duration::from_secs(10), defaults.interval());
+    assert_eq!(Duration::from_secs(5), defaults.timeout());
+    assert_eq!(3, defaults.retries());
+    assert_eq!(Duration::ZERO, defaults.start_period());
+
+    // A port is a number, or an address; a name comes alone or in a list.
+    let text = "[[services]]\nname = \"a\"\ncommand = \"a\"\nhealth = { checks = [{ port = \"192.168.1.9:8765\" }, { topic = [\"/a\", \"b\"] }] }\n";
+    let units = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text)
+        .unwrap()
+        .units();
+    assert_eq!(
+        vec![
+            Check::Port(Port::At {
+                host: "192.168.1.9".to_string(),
+                port: 8765
+            }),
+            Check::Topic(Words(vec!["/a".to_string(), "b".to_string()])),
+        ],
+        units[0].health.as_ref().unwrap().checks
+    );
+    let checks = &units[0].health.as_ref().unwrap().checks;
+    assert_eq!(
+        "port 192.168.1.9:8765, topic /a or b",
+        checks
+            .iter()
+            .map(Check::said)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+#[test]
+fn a_port_is_from_one_to_65535_and_an_address_names_its_host() {
+    let parsed = |text: &str| {
+        Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), text).map(|workspace| {
+            workspace.units()[0]
+                .health
+                .as_ref()
+                .expect("checks")
+                .checks
+                .clone()
+        })
+    };
+    let with = |port: &str| {
+        format!(
+            "[[services]]\nname = \"a\"\ncommand = \"a\"\n[services.health]\n[[services.health.checks]]\nport = {port}\n"
+        )
+    };
+    assert_eq!(
+        vec![Check::Port(Port::Local(65535))],
+        parsed(&with("65535")).unwrap()
+    );
+    assert_eq!(
+        vec![Check::Port(Port::Local(8765))],
+        parsed(&with("\"8765\"")).unwrap()
+    );
+    assert_eq!(
+        vec![Check::Port(Port::At {
+            host: "::1".to_string(),
+            port: 8765
+        })],
+        parsed(&with("\"[::1]:8765\"")).unwrap()
+    );
+    for (port, message) in [
+        ("0", "a port is from 1 to 65535"),
+        ("65536", "a port is from 1 to 65535"),
+        ("\"\"", "`port` names nothing"),
+        ("\"robot\"", "`robot` is no port"),
+        ("\"robot:\"", "`robot:` is no port"),
+        ("\":8765\"", "`:8765` names no host: HOST:PORT"),
+        ("-1", "a port is from 1 to 65535"),
+    ] {
+        let error = parsed(&with(port)).expect_err("refused");
+        assert_eq!(message, error.message, "{port}");
+        assert!(error.offset.is_some(), "{port}: at its place");
+    }
+}
+
+#[test]
+fn health_is_refused_at_its_place_for_what_would_not_work() {
+    const SERVICE: &str = "[[services]]\nname = \"a\"\ncommand = \"a\"\n";
+    for (rest, message, place) in [
+        // The table says nothing to check.
+        (
+            "\n[services.health]\n",
+            "`[services.health]` names no check",
+            "health",
+        ),
+        (
+            "\n[services.health]\ninterval_sec = 5\n",
+            "`[services.health]` names no check",
+            "health",
+        ),
+        (
+            "\n[services.health]\nchecks = []\n",
+            "`[services.health]` names no check",
+            "health",
+        ),
+        (
+            "\n[services.health]\n[[services.health.checks]]\n",
+            "a check names none of `log`, `log_unhealthy`, `node`, `topic`, `service`, `action`, `port`, `url`, `command`",
+            "[[services.health.checks]]",
+        ),
+        (
+            "\n[services.health]\nchecks = [{}]\n",
+            "a check names none of `log`, `log_unhealthy`, `node`, `topic`, `service`, `action`, `port`, `url`, `command`",
+            "{}",
+        ),
+        // Two keys in one table.
+        (
+            "\n[services.health]\n[[services.health.checks]]\nnode = \"/a\"\ntopic = \"/b\"\n",
+            "`node` and `topic` name two checks; a check has one key",
+            "topic",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1, url = \"http://a/\" }]\n",
+            "`port` and `url` name two checks; a check has one key",
+            "url",
+        ),
+        // An address rbm does not fetch.
+        (
+            "\n[services.health]\nchecks = [{ url = \"https://localhost/\" }]\n",
+            "an https address is checked with a `command` check and curl",
+            "\"https://localhost/\"",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ url = \"localhost:8765\" }]\n",
+            "`url` takes an http address, as `http://localhost:8765/`",
+            "\"localhost:8765\"",
+        ),
+        // A check that names nothing.
+        (
+            "\n[services.health]\nchecks = [{ topic = [] }]\n",
+            "`topic` names nothing",
+            "[]",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ node = \" \" }]\n",
+            "`node` names nothing",
+            "\" \"",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ command = \"\" }]\n",
+            "`command` names nothing",
+            "\"\"",
+        ),
+        // Out of range.
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\ninterval_sec = 0\n",
+            "`interval_sec` is 0, and from 1 to 3600",
+            "0",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\ninterval_sec = 3601\n",
+            "`interval_sec` is 3601, and from 1 to 3600",
+            "3601",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\ntimeout_sec = 301\n",
+            "`timeout_sec` is 301, and from 1 to 300",
+            "301",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\nretries = 0\n",
+            "`retries` is 0, and from 1 to 100",
+            "0",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\nretries = 101\n",
+            "`retries` is 101, and from 1 to 100",
+            "101",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\nstart_period_sec = 3601\n",
+            "`start_period_sec` is 3601, and at most 3600",
+            "3601",
+        ),
+        // What the reader says, as anywhere else.
+        (
+            "\n[services.health]\nchecks = [{ ports = 1 }]\n",
+            "unknown field `ports`, expected one of `log`, `log_unhealthy`, `node`, `topic`, `service`, `action`, `port`, `url`, `command`",
+            "ports",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\nwait = 1\n",
+            "unknown field `wait`, expected one of `interval_sec`, `timeout_sec`, `retries`, `start_period_sec`, `checks`",
+            "wait",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\ninterval_sec = \"5\"\n",
+            "invalid type: string \"5\", expected u32",
+            "\"5\"",
+        ),
+        (
+            "\n[services.health]\nchecks = [{ port = 1 }]\ninterval_sec = 1.5\n",
+            "invalid type: floating point `1.5`, expected u32",
+            "1.5",
+        ),
+    ] {
+        let text = format!("{SERVICE}{rest}");
+        let error = Workspace::parse(Path::new("/ws"), Path::new("/ws/rbm.toml"), &text)
+            .expect_err("refused");
+        assert_eq!(message, error.message, "{text}");
+        assert_eq!(text.rfind(place), error.offset, "{text}: {message}");
+        assert_eq!(place.len(), error.length, "{text}: {message}");
+    }
+
+    // Both edges of the ranges are taken.
+    let edges = "\n[services.health]\ninterval_sec = 1\ntimeout_sec = 300\nretries = 100\nstart_period_sec = 3600\n[[services.health.checks]]\nport = 1\n";
+    let health = Workspace::parse(
+        Path::new("/ws"),
+        Path::new("/ws/rbm.toml"),
+        &format!("{SERVICE}{edges}"),
+    )
+    .unwrap()
+    .units()
+    .remove(0)
+    .health
+    .expect("checks");
+    assert_eq!(Duration::from_secs(1), health.interval());
+    assert_eq!(Duration::from_secs(300), health.timeout());
+    assert_eq!(100, health.retries());
+    assert_eq!(Duration::from_secs(3600), health.start_period());
+}
