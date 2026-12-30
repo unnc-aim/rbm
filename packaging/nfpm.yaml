@@ -12,8 +12,6 @@ priority: optional
 maintainer: Robert He <hnrobert@qq.com>
 description: |-
   Boot Manager for ROS projects.
-  A single binary that ships its own dynamic shell completion for bash, zsh
-  and fish, replacing per-workspace Makefile wrappers.
 homepage: https://github.com/unnc-aim/rbm
 license: Apache-2.0
 
