@@ -20,6 +20,8 @@ on:
       - ".editorconfig"
       - ".markdownlint.json"
       - ".markdownlint-rules/**"
+      - "docs/diagrams/**"
+      - "scripts/diagrams/**"
   workflow_dispatch:
 
 permissions:

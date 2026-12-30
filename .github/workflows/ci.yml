@@ -12,6 +12,7 @@ on:
       - ".editorconfig"
       - ".markdownlint.json"
       - ".markdownlint-rules/**"
+      - "docs/diagrams/**"
   pull_request:
     paths-ignore:
       - "**.md"
@@ -20,6 +21,7 @@ on:
       - ".editorconfig"
       - ".markdownlint.json"
       - ".markdownlint-rules/**"
+      - "docs/diagrams/**"
   workflow_dispatch:
 
 permissions:
@@ -82,7 +84,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Shellcheck
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh scripts/diagrams/*.sh
 
       - name: Bash syntax
-        run: for script in scripts/*.sh; do bash -n "$script"; done
+        run: for script in scripts/*.sh scripts/diagrams/*.sh; do bash -n "$script"; done
