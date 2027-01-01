@@ -2,7 +2,7 @@
 
 `rbm` is the second generation of [ROS2 Systemd Manager](https://github.com/hnrobert/ros2-systemd-manager). The first one got the main thing right, and `rbm` keeps it: one declarative file per workspace that becomes ordinary systemd units, which `systemctl status` explains on their own, and the `init`, `add` and `set` commands to write that file.
 
-This guide is about ROS2 Systemd Manager 0.3.0 and the `rbm` of December 2026. It starts with where that design ran out of road, each point with what `rbm` does instead, and goes on to how a workspace moves over, key by key. `rbm` reads no `ros2_services.yaml` and converts none: moving over is done by hand, in the time the old file has services.
+This guide is about ROS2 Systemd Manager 0.3.0 and the `rbm` of December 2026. It starts with where that design ran out of road, each point with what `rbm` does instead, and goes on to how a workspace moves over, key by key. `rbm` reads no `ros2_services.yaml` and converts none: moving over is done by hand, service by service of the old file.
 
 ## Table of contents
 
@@ -43,7 +43,7 @@ This guide is about ROS2 Systemd Manager 0.3.0 and the `rbm` of December 2026. I
 3. Deploy it with `rbm apply`.
 4. Remove what the old tool left behind.
 
-The commands are in [Migrating, step by step](#migrating-step-by-step). What was wrong, and what is different, comes first, for whoever wants to know what they are moving to. How `rbm` is installed is in the [README](../../README.md#installation).
+The commands are in [Migrating, step by step](#migrating-step-by-step). What was wrong with the old tool, and what is different, comes first, for whoever wants to know what they are moving to. How `rbm` is installed is in the [README](../../README.md#installation).
 
 ## Why there is `rbm`
 
@@ -51,13 +51,13 @@ Each point takes the old tool first, then what `rbm` does about it.
 
 ### The record of what was installed lived outside the unit files
 
-ROS2 Systemd Manager kept a copy of every unit it wrote, with an MD5 sum and a note of the file it came from, under `~/.config/ros2-systemd-manager/previous-update/`; as it ran as root, that was usually under `/root`. That record, not the unit file, was what `update` and `--global` went by, and what a unit on disk was compared with. Whatever broke the link between the two was lost on the tool:
+ROS2 Systemd Manager kept a copy of every unit it wrote, with an MD5 sum and a note of the file it came from, under `~/.config/ros2-systemd-manager/previous-update/`; as it ran as root, that was usually under `/root`. That record, not the unit file, was what `update` and `--global` went by, and what a unit on disk was compared with. Whatever broke the link between the two went unnoticed:
 
-- A unit the record knew nothing about was left alone. Units from before the record existed were never removed as stale, as the old README warned.
-- A workspace that was moved or deleted left its units running: `--global` went only through the config files still there, so nothing in the tool stopped or removed them again. `systemctl` by hand could.
+- A unit the record knew nothing about was left alone: units from before the record existed were never removed as stale, as the old README warned.
+- A workspace that was moved or deleted left its units running: `--global` went only through the config files still there, so nothing in the tool stopped or removed them again; only `systemctl` by hand could.
 - Two projects that gave a service the same `unit_name` overwrote each other's unit file without a word, since nothing compared one config with another.
 
-In `rbm` there is no record. A unit file ends with the `rbm.toml` it came from and carries a checksum of all the lines before in its last, so the unit directory is all the bookkeeping there is:
+In `rbm` there is no record. A unit file ends with the `rbm.toml` it came from, and its last line carries a checksum of all the lines before, so the unit directory is all the bookkeeping there is:
 
 ```ini
 [Unit]
@@ -122,7 +122,7 @@ In `rbm` every workspace has an `rbm.toml` of its own at its root, and every com
 submodules = ["perception", "src/driver_ws"]
 ```
 
-From there a command covers its own services and those of every registered workspace, recursively. From inside one of them it covers that workspace and what it registers. A service of any of them can be named from both places, and `rbm status` shows the whole family. `rbm submodule` lists what is registered, registers and removes. See [Submodules](../../README.md#submodules).
+From there a command covers its own services and those of every registered workspace, recursively. From inside one of them, it covers that workspace and what it registers. A service of any of them can be named from both places, and `rbm status` shows the whole family. `rbm submodule` lists what is registered, registers and removes. See [Submodules](../../README.md#submodules).
 
 ### A generated Makefile that went stale
 
@@ -163,7 +163,7 @@ In `rbm`, `environment` holds the variables of every service in `[default]`, and
 environment = { ROS_DOMAIN_ID = 42, RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS_LOCALHOST_ONLY = 1 }
 ```
 
-A long one is written a key on a line, `environment.ROS_DOMAIN_ID = 42`, which reads the same: the way `rbm init` writes it, and one that an editor checking TOML 1.0 takes without a word.
+A long one is written a key on a line, `environment.ROS_DOMAIN_ID = 42`, which reads the same: that is how `rbm init` writes it, and an editor checking TOML 1.0 takes it without a word.
 
 `options` is a table, a `Key = value` line each, each setting once. Three keys say one thing each: `start = "manual"` is started only when named, and not on boot; `stop = "manual"` is left running by `apply` and `uninstall`; `enable = false` starts on demand only. `--all` means the one thing to every command that takes it, and `add` has `--all-packages` of its own.
 
@@ -209,7 +209,7 @@ ROS2 Systemd Manager is a Python package: Python 3.9 or later, pip, PyYAML, `que
 
 ### 1. Take the old services down
 
-This comes before `rbm apply`. `rbm` knows a unit by the lines it writes at the end of the file, so an old unit under another name keeps running beside the new one, with every node twice on the domain. Under the same name `rbm` shows the unit as a diff and asks `Replace it?`, since it was not written by `rbm`.
+This comes before `rbm apply`. `rbm` knows a unit by the lines it writes at the end of the file, so an old unit under another name keeps running beside the new one, with every node twice on the domain. Under the same name, `rbm` shows the unit as a diff and asks `Replace it?`, since it was not written by `rbm`.
 
 With the old tool still installed, in the directory of every `ros2_services.yaml`:
 

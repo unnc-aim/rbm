@@ -2,7 +2,7 @@
 
 The reference of the file: what a workspace declares, and what rbm makes of it. What the commands do is in [the README](../README.md); the keys are here.
 
-**Sections:** `submodules`, `[systemd]` or `[launchd]`, `[apply]`, `[default]`, `[[services]]`. A file has one manager, named by its section; with neither, it is for the one of the machine it is on, systemd on Linux and launchd on macOS.
+**Sections:** `submodules`, `[systemd]` or `[launchd]`, `[apply]`, `[default]`, `[[services]]`. A file has one manager, named by its section; with neither section, it is for the manager of the machine it is on: systemd on Linux and launchd on macOS.
 
 ## `systemd` — where the units go
 
@@ -18,11 +18,11 @@ The reference of the file: what a workspace declares, and what rbm makes of it. 
 | `plist_dir`  | `/Library/LaunchDaemons`  | Where the plists go                                 |
 | `log_dir`    | `/Library/Logs/rbm`       | Where each service writes its log, as `<name>.log`  |
 
-Under launchd `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order `rbm apply` starts the services in; and a service takes no `options` and no `unit` keys, as launchd has no settings to pass on: one that needs capabilities runs as root.
+Under launchd, `restart` and `restart_sec` are written as `KeepAlive` and `ThrottleInterval`, with `always`, `on-failure` and `never` the policies; `requires` sets the order in which `rbm apply` starts the services; and a service takes no `options` and no `unit` keys, as launchd has no settings to pass on: one that needs capabilities runs as root.
 
 ## `apply` — what apply waits for
 
-How `rbm apply` makes sure that what it started is still up. After the last service is started, or restarted with a unit file written again, rbm waits and then asks the service manager once: a service that is active then stayed up, and one that is not is said with how it ended, as `exited with status 3, restarting`. `rbm apply` exits with 101 where any did not.
+How `rbm apply` makes sure that what it started is still up. After the last service is started, or restarted with a unit file written again, rbm waits and then asks the service manager once: a service that is active then stayed up, and one that is not is reported with how it ended, as `exited with status 3, restarting`. `rbm apply` exits with 101 where any did not.
 
 | Key           | Default | What it says                                                                           |
 | ------------- | ------- | -------------------------------------------------------------------------------------- |
@@ -84,7 +84,7 @@ A service becomes `<name>.service`, a daemon called `<name>` under launchd. Only
 
 ## `healthcheck` — what makes a service healthy
 
-A service is up when the service manager says so, and healthy when what its `healthcheck` says is there: `rbm apply` waits for it, and `rbm status` and `rbm doctor` say whether it is. It is written inside the `[[services]]` table, as dotted keys or as one inline table; a `[services.healthcheck]` table of its own reads the same. Without it nothing is said of the health of a service.
+A service is up when the service manager says so, and healthy when what its `healthcheck` says is there: `rbm apply` waits for it, and `rbm status` and `rbm doctor` say whether it is. The `healthcheck` is written inside the `[[services]]` table, as dotted keys or as one inline table; a `[services.healthcheck]` table of its own reads the same. Without it, nothing is said of the health of a service.
 
 | Key            | Default | What it says                                              |
 | -------------- | ------- | --------------------------------------------------------- |
@@ -98,7 +98,7 @@ A duration is whole seconds in `h`, `m` and `s`, as `30s`, `5m` or `1m30s`, at m
 
 ### The commands
 
-The first word of `test` names the command, in capitals, and the rest are its arguments, as `["ROS2-TOPIC", "/joint_states"]`: a command of ROS is the ROS, a hyphen, and what it asks.
+The first word of `test` names the command, in capitals, and the rest are its arguments, as `["ROS2-TOPIC", "/joint_states"]`: a command of ROS is the ROS, a hyphen and what it asks.
 
 | Command                                | Passes when                                                                                                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -218,4 +218,4 @@ description = "ROS 2 demo: hears what the talker says"
 unit.After = "talker.service"
 ```
 
-This demonstrates: where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `unit.After` for an order of one's own, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `healthcheck`, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes, which need nothing but a `name`, a `command` and a `description`.
+The example shows where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `unit.After` for an order of one's own, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `healthcheck`, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes, which need nothing but a `name`, a `command` and a `description`.
