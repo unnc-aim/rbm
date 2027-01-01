@@ -325,7 +325,7 @@ Once the release is published, the **Homebrew** workflow brings `Formula/rbm.rb`
 
 A release stops before publishing if any check fails, and rerunning a failed release resumes it.
 
-Every push to `develop` that changes more than documentation runs the **Beta** workflow, which builds and packages that commit for Linux as above and publishes the result as a pre-release under `v0.1.0-beta.<run number>`, with the version of `Cargo.toml`: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade --beta` brings the latest.
+Every push to `develop` that changes more than documentation runs the **Beta** workflow, which builds and packages that commit for Linux as above and publishes the result as a pre-release under `v0.1.0-beta.<n>`, with the version of `Cargo.toml` and n one more than the greatest beta that version has, so that a new version starts again at beta.1: `install.sh --version v0.1.0-beta.12` installs one, and `rbm upgrade --beta` brings the latest.
 
 The packages and the installer are checked in a container by hand:
 

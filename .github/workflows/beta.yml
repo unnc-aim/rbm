@@ -3,9 +3,11 @@ name: Beta
 # Publishes what develop has as a pre-release on every push that changes more
 # than documentation: the Linux x64 and arm64 tarballs and packages, built as
 # the Release workflow builds them, on x86_64 machines. The tag is
-# v<version>-beta.<run number>, with the version of Cargo.toml, and install.sh
-# takes it with `--version v0.1.0-beta.12`. The packages go out as built: the
-# Release workflow is the one that installs them in every distribution.
+# v<version>-beta.<n>, with the version of Cargo.toml and n one more than the
+# greatest beta that version has, so that a new version starts again at
+# beta.1; install.sh takes it with `--version v0.1.0-beta.12`. The packages go
+# out as built: the Release workflow is the one that installs them in every
+# distribution.
 #
 # - Push to develop: builds and publishes.
 # - Manual run from any branch: the same.
@@ -50,7 +52,13 @@ jobs:
         run: |
           set -euo pipefail
           current="$(sed -n '/^\[package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p')"
-          echo "version=$current-beta.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          # The greatest beta this version has on the remote; a version with
+          # none starts at 1.
+          last="$(
+            git ls-remote --tags --refs origin "refs/tags/v$current-beta.*" |
+              awk -F. '{ print $NF }' | sort -n | tail -1
+          )"
+          echo "version=$current-beta.$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.asset }}
