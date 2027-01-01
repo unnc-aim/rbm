@@ -1,4 +1,4 @@
-//! The flags of `rbm set build`: what Tab offers for each, and what goes into
+//! The flags of `rbm set colcon`: what Tab offers for each, and what goes into
 //! the file of colcon for it.
 //!
 //! A completer offers every value there is, whatever was typed. What fits is
@@ -9,7 +9,7 @@ use clap::builder::StyledStr;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 
 use super::super::values::offered;
-use crate::cli::args::{BuildSettings, Executor, Switch};
+use crate::cli::args::{ColconSettings, Executor, Switch};
 use crate::cli::completions::current_account;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::ros::colcon::defaults::{self, Value, key};
@@ -120,7 +120,7 @@ fn text(value: &Value) -> String {
 
 /// What the flags ask of the file: each option with the value to set it to,
 /// or with `None` to take it out. Only what was given is in it.
-pub(super) fn entries(settings: &BuildSettings) -> CliResult<Vec<(String, Option<Value>)>> {
+pub(super) fn entries(settings: &ColconSettings) -> CliResult<Vec<(String, Option<Value>)>> {
     let mut wanted = Vec::new();
     for (given, name) in [
         (settings.symlink_install, "--symlink-install"),
@@ -260,10 +260,10 @@ fn word(value: &str, told: &str, now: bool) -> CompletionCandidate {
 mod tests {
     use super::*;
 
-    fn flag(value: Option<Switch>) -> BuildSettings {
-        BuildSettings {
+    fn flag(value: Option<Switch>) -> ColconSettings {
+        ColconSettings {
             symlink_install: value,
-            ..BuildSettings::default()
+            ..ColconSettings::default()
         }
     }
 
@@ -282,7 +282,7 @@ mod tests {
             entries(&flag(Some(Switch::Off))).unwrap()
         );
         // What was not given is not asked for.
-        assert!(entries(&BuildSettings::default()).unwrap().is_empty());
+        assert!(entries(&ColconSettings::default()).unwrap().is_empty());
     }
 
     #[test]

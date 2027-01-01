@@ -8,7 +8,7 @@ use crate::cli::ros::terminal::prompt::Typed;
 use crate::cli::ros::terminal::{Row, Terminal};
 use crate::cli::shell::Shell;
 
-use super::super::{build::values::Rule, values};
+use super::super::{colcon::values::Rule, values};
 use super::{DOMAIN, Start};
 
 /// What a row says where the files have nothing of its setting.
@@ -440,7 +440,7 @@ pub(super) fn cmake_target(text: &str) -> CliResult<Option<String>> {
     of_colcon(Rule::Word, text)
 }
 
-/// What is typed for an option of `colcon build`, checked as `rbm set build`
+/// What is typed for an option of `colcon build`, checked as `rbm set colcon`
 /// checks it, and as the file will have it.
 fn of_colcon(rule: Rule, text: &str) -> CliResult<Option<String>> {
     let value = rule.taken(text)?;

@@ -199,7 +199,7 @@ impl From<&Selection> for Switches {
     }
 }
 
-/// The switch of `build`, and of `set build`: the first runs colcon as it is,
+/// The switch of `build`, and of `set colcon`: the first runs colcon as it is,
 /// the second writes a file, and neither asks anything.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Plan {
@@ -526,7 +526,7 @@ pub enum Commands {
 
     /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
     Set {
-        /// None for the panel, which asks; `ros2`, `completion`, `build` and `wsl` do one of them each
+        /// None for the panel, which asks; `ros2`, `completion`, `colcon` and `wsl` do one of them each
         #[command(subcommand)]
         command: Option<SetCommand>,
         /// Take the values rbm recommends for everything, and ask nothing
@@ -818,9 +818,9 @@ pub enum SetCommand {
         command: CompletionCommand,
     },
     /// Set defaults for `colcon build`: ~/.colcon/defaults.yaml, or the whole machine
-    Build {
+    Colcon {
         #[command(flatten)]
-        settings: BuildSettings,
+        settings: ColconSettings,
         /// Write /etc/colcon/defaults.yaml, and point every shell of the machine at it
         #[arg(long, display_order = SCOPE)]
         global: bool,
@@ -834,7 +834,7 @@ pub enum SetCommand {
     },
 }
 
-/// On or off, as the flags of `rbm set build` take them.
+/// On or off, as the flags of `rbm set colcon` take them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Switch {
     /// Write the option into the defaults
@@ -856,18 +856,18 @@ pub enum Executor {
     Off,
 }
 
-/// The options of `colcon build` that `rbm set build` writes as defaults. A
+/// The options of `colcon build` that `rbm set colcon` writes as defaults. A
 /// flag given without a value is on; each of them takes `off` to be taken out
 /// of the file again.
 #[derive(Debug, Clone, Default, Args)]
-pub struct BuildSettings {
+pub struct ColconSettings {
     /// `--symlink-install` of colcon build: link the sources instead of copying them
     #[arg(
         long,
         value_name = "ON|OFF",
         num_args = 0..=1,
         default_missing_value = "on",
-        add = super::ros::commands::set::build::values::switch_completer("symlink-install"),
+        add = super::ros::commands::set::colcon::values::switch_completer("symlink-install"),
         display_order = OWN
     )]
     pub symlink_install: Option<Switch>,
@@ -878,7 +878,7 @@ pub struct BuildSettings {
         value_name = "ON|OFF",
         num_args = 0..=1,
         default_missing_value = "on",
-        add = super::ros::commands::set::build::values::switch_completer("merge-install"),
+        add = super::ros::commands::set::colcon::values::switch_completer("merge-install"),
         display_order = OWN + 1
     )]
     pub merge_install: Option<Switch>,
@@ -889,7 +889,7 @@ pub struct BuildSettings {
         value_name = "ON|OFF",
         num_args = 0..=1,
         default_missing_value = "on",
-        add = super::ros::commands::set::build::values::switch_completer("continue-on-error"),
+        add = super::ros::commands::set::colcon::values::switch_completer("continue-on-error"),
         display_order = OWN + 2
     )]
     pub continue_on_error: Option<Switch>,
@@ -899,7 +899,7 @@ pub struct BuildSettings {
         long,
         value_name = "EXECUTOR|OFF",
         value_enum,
-        add = super::ros::commands::set::build::values::executor_completer(),
+        add = super::ros::commands::set::colcon::values::executor_completer(),
         display_order = OWN + 3
     )]
     pub executor: Option<Executor>,
@@ -908,7 +908,7 @@ pub struct BuildSettings {
     #[arg(
         long,
         value_name = "N|OFF",
-        add = super::ros::commands::set::build::values::parallel_workers_completer(),
+        add = super::ros::commands::set::colcon::values::parallel_workers_completer(),
         display_order = OWN + 4
     )]
     pub parallel_workers: Option<String>,
@@ -918,7 +918,7 @@ pub struct BuildSettings {
         long,
         value_name = "ARGS|OFF",
         allow_hyphen_values = true,
-        add = super::ros::commands::set::build::values::off_completer(),
+        add = super::ros::commands::set::colcon::values::off_completer(),
         display_order = OWN + 5
     )]
     pub cmake_args: Option<String>,
@@ -927,7 +927,7 @@ pub struct BuildSettings {
     #[arg(
         long,
         value_name = "TARGET|OFF",
-        add = super::ros::commands::set::build::values::off_completer(),
+        add = super::ros::commands::set::colcon::values::off_completer(),
         display_order = OWN + 6
     )]
     pub cmake_target: Option<String>,

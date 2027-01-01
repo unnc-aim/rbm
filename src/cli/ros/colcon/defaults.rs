@@ -1,20 +1,20 @@
 //! The defaults of colcon: one YAML file, read at every run, with a block per
 //! verb whose keys are the options of the verb without their dashes, as
-//! `symlink-install: true`. `rbm set build` writes into the `build` block of
+//! `symlink-install: true`. `rbm set colcon` writes into the `build` block of
 //! it and leaves the rest of the file as it is.
 //!
 //! colcon reads exactly one file: the one `COLCON_DEFAULTS_FILE` names, else
 //! `defaults.yaml` in `$COLCON_HOME`, which is `~/.colcon` unless said
 //! otherwise. It has no file for the whole machine; the nearest thing is a
 //! file under `/etc` that the shells of the machine are pointed at through
-//! the variable, which is what `rbm set build --global` arranges.
+//! the variable, which is what `rbm set colcon --global` arranges.
 
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-/// The defaults file of the machine: what `rbm set build --global` writes.
+/// The defaults file of the machine: what `rbm set colcon --global` writes.
 pub const MACHINE: &str = "/etc/colcon/defaults.yaml";
 
 /// The variable that points colcon at a file: the one way to a defaults file

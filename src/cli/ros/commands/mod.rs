@@ -113,15 +113,15 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                     }
                     completions::run(&command, shell)
                 }
-                Some(SetCommand::Build {
+                Some(SetCommand::Colcon {
                     settings,
                     global: own_global,
                     plan,
                 }) => {
-                    no_other(*recommended, "build")?;
+                    no_other(*recommended, "colcon")?;
                     own.global |= *own_global;
                     own.dry_run |= plan.dry_run;
-                    set::build::run(settings, &own, shell)
+                    set::colcon::run(settings, &own, shell)
                 }
                 Some(SetCommand::Wsl { confirm }) => {
                     no_other(*recommended, "wsl")?;

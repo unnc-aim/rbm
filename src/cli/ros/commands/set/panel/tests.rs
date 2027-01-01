@@ -168,7 +168,7 @@ fn a_changed_row_is_written_on_save_and_only_it() {
         .unwrap();
     assert_eq!(Setup::default(), setup);
 
-    // An option of colcon, as `rbm set build` writes it.
+    // An option of colcon, as `rbm set colcon` writes it.
     let setup = the_panel(&shell, &start)
         .staged("--parallel-workers", Some("8"))
         .staged("--cmake-args", Some("-DC=1 -DD=2"))
@@ -355,7 +355,7 @@ fn the_rows_that_set_every_setting_at_once_do_what_they_say() {
 
 #[test]
 fn what_is_typed_for_a_setting_comes_back_as_its_file_will_have_it() {
-    // Checked as `rbm set ros2` and `rbm set build` check it.
+    // Checked as `rbm set ros2` and `rbm set colcon` check it.
     assert_eq!(Some("42".to_string()), domain("42").unwrap());
     assert_eq!(Some(CYCLONEDDS.to_string()), rmw("cyclonedds").unwrap());
     assert_eq!(Some("8".to_string()), workers("8").unwrap());

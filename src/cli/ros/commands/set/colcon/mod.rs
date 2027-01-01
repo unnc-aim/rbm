@@ -1,4 +1,4 @@
-//! `rbm set build`: the options of `colcon build` written as the defaults of
+//! `rbm set colcon`: the options of `colcon build` written as the defaults of
 //! this user, or of the whole machine.
 //!
 //! colcon reads one file of defaults: the one `COLCON_DEFAULTS_FILE` names,
@@ -13,7 +13,7 @@ pub(in crate::cli) mod values;
 use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::{BuildSettings, Options};
+use crate::cli::args::{ColconSettings, Options};
 use crate::cli::completions::{Account, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
@@ -22,7 +22,7 @@ use crate::cli::shell::Shell;
 
 use super::{Syntax, rewrite, updated};
 
-pub fn run(settings: &BuildSettings, options: &Options, shell: &Shell) -> CliResult<()> {
+pub fn run(settings: &ColconSettings, options: &Options, shell: &Shell) -> CliResult<()> {
     let wanted = values::entries(settings)?;
     // Without a flag, what is set is shown.
     if wanted.is_empty() {
@@ -44,7 +44,7 @@ pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
             root::require(
                 shell,
                 CliError::with_help(
-                    "`rbm set build --global` writes into /etc, which needs root",
+                    "`rbm set colcon --global` writes into /etc, which needs root",
                     "rerun it with sudo",
                 ),
             )?;
@@ -59,7 +59,7 @@ pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
                 "this shell reads the defaults of the machine from {}",
                 path.display()
             ),
-            format!("run `rbm set build --global`, or point {VARIABLE} at a file of your own"),
+            format!("run `rbm set colcon --global`, or point {VARIABLE} at a file of your own"),
         ));
     }
     super::super::require_writable(options, shell, &path)

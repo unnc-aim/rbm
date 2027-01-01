@@ -119,7 +119,7 @@ fn a_file_option_is_refused_where_there_is_no_file_to_act_on() {
         vec!["rbm", "--user", "set", "ros2"],
         vec!["rbm", "-c", "x.toml", "set", "ros2", "--global"],
         vec!["rbm", "--global", "set", "completion", "install"],
-        vec!["rbm", "--user", "set", "build"],
+        vec!["rbm", "--user", "set", "colcon"],
         vec!["rbm", "--user", "set", "wsl"],
         vec!["rbm", "--user", "upgrade"],
     ] {
@@ -334,13 +334,13 @@ fn the_completion_is_a_subcommand_of_set() {
 }
 
 #[test]
-fn set_build_takes_the_options_of_colcon_build() {
-    fn build(arguments: &[&str]) -> Result<(BuildSettings, bool, bool), clap::Error> {
-        let mut all = vec!["rbm", "set", "build"];
+fn set_colcon_takes_the_options_of_colcon_build() {
+    fn colcon(arguments: &[&str]) -> Result<(ColconSettings, bool, bool), clap::Error> {
+        let mut all = vec!["rbm", "set", "colcon"];
         all.extend(arguments);
         let Commands::Set {
             command:
-                Some(SetCommand::Build {
+                Some(SetCommand::Colcon {
                     settings,
                     global,
                     plan,
@@ -348,14 +348,14 @@ fn set_build_takes_the_options_of_colcon_build() {
             ..
         } = parse_from(all)?.command
         else {
-            panic!("expected `set build`")
+            panic!("expected `set colcon`")
         };
         Ok((settings, global, plan.dry_run))
     }
 
     // A flag stands alone for on, and takes off; its `--global` and `-d` are
     // its own.
-    let (settings, global, dry_run) = build(&[
+    let (settings, global, dry_run) = colcon(&[
         "--symlink-install",
         "--merge-install",
         "off",
@@ -370,7 +370,7 @@ fn set_build_takes_the_options_of_colcon_build() {
     assert!(global && dry_run);
 
     // What takes a word takes off too, and what starts with a dash.
-    let (settings, global, _) = build(&[
+    let (settings, global, _) = colcon(&[
         "--executor",
         "sequential",
         "--parallel-workers",
@@ -389,7 +389,7 @@ fn set_build_takes_the_options_of_colcon_build() {
     assert_eq!(None, settings.cmake_target);
     assert!(!global);
     // An executor colcon does not have is refused.
-    assert!(build(&["--executor", "bogus"]).is_err());
+    assert!(colcon(&["--executor", "bogus"]).is_err());
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
         ),
         (
             vec!["rbm", "set", "--symlink-install"],
-            "`--symlink-install` is an option of `rbm set build`, and goes after the name of the subcommand",
+            "`--symlink-install` is an option of `rbm set colcon`, and goes after the name of the subcommand",
         ),
         (
             vec!["rbm", "submodule", "--force"],

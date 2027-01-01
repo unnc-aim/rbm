@@ -11,7 +11,7 @@
 //! process nobody can answer, as with `--force` or without a terminal.
 //!
 //! The files are this user's, or with `--global` those of the machine. What is
-//! written where is [`super`]'s for the variables, [`super::build`]'s for
+//! written where is [`super`]'s for the variables, [`super::colcon`]'s for
 //! colcon, and [`crate::cli::completions`]'s for the completion.
 mod setting;
 
@@ -25,8 +25,8 @@ use crate::cli::ros::inspect::distro::{Distro, ROS_ROOT};
 use crate::cli::ros::terminal::{Done, Row, Terminal, prompt};
 use crate::cli::shell::Shell;
 
-use super::{build, values, wsl};
-use build::values::Rule;
+use super::{colcon, values, wsl};
+use colcon::values::Rule;
 use setting::{
     Answer, COLCON, Part, Setting, Staged, Target, about, answers, cmake_args, cmake_target,
     domain, domains, rmw, workers,
@@ -125,7 +125,7 @@ impl<'a> Panel<'a> {
         shells: &[CompletionShell],
     ) -> CliResult<Self> {
         let files = super::files(options)?;
-        let colcon = build::set_now(options)?;
+        let colcon = colcon::set_now(options)?;
         let conf = wsl::wsl_conf();
         Ok(Self::with(
             shell,
@@ -429,7 +429,7 @@ pub(in crate::cli) fn run(recommended: bool, options: &Options, shell: &Shell) -
             ),
         )?;
     }
-    build::check(options, shell)?;
+    colcon::check(options, shell)?;
     super::check(options, shell)?;
     // The row is there on WSL only, and the file of WSL is root's.
     if wsl::is_wsl() {
@@ -473,7 +473,7 @@ fn apply(setup: &Setup, options: &Options, shell: &Shell) -> CliResult<()> {
         changed |= super::write(&setup.ros, options, shell)?;
     }
     if !setup.colcon.is_empty() {
-        changed |= build::write(&setup.colcon, options, shell)?;
+        changed |= colcon::write(&setup.colcon, options, shell)?;
     }
     changed |= completion(&setup.completion, options, shell)?;
     // Systemd turned on: WSL has to be started again for it, which opens a new shell too.
