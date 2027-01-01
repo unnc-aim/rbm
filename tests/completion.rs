@@ -769,6 +769,41 @@ fn build_offers_the_services_and_after_the_dash_dash_what_colcon_takes() {
 }
 
 #[test]
+fn a_workspace_of_catkin_is_offered_the_options_of_catkin() {
+    let fixture = fixture();
+    package(&fixture.inner, "demo");
+    package(&fixture.root.join("src/soem_bringup"), "soem_bringup");
+
+    // Without the directory catkin keeps, colcon builds and its options come.
+    assert_eq!(
+        "--symlink-install",
+        offered("bash", &fixture.root, &["rbm", "build", "--", "--sy"])
+    );
+    fs::create_dir_all(fixture.root.join(".catkin_tools")).expect("the directory of catkin");
+    let build = |words: &[&str]| offered("bash", &fixture.root, words);
+
+    // With it, the options of `catkin build`, by their beginning.
+    // The one that starts with what was typed first.
+    assert_eq!(
+        "--jobs\n--jobserver",
+        build(&["rbm", "build", "--", "--jo"])
+    );
+    assert_eq!("--no-deps", build(&["rbm", "build", "--", "--no-de"]));
+    // A word that is no option is a package to build, as is what
+    // `--start-with` takes.
+    assert_eq!("demo", build(&["rbm", "build", "--", "d"]));
+    assert_eq!(
+        ["demo", "soem_bringup"].join("\n"),
+        build(&["rbm", "build", "--", "--start-with", ""])
+    );
+    // zsh is told what an option does.
+    assert_eq!(
+        "--no-deps\tOnly the packages named, not their dependencies",
+        offered("zsh", &fixture.root, &["rbm", "build", "--", "--no-d"])
+    );
+}
+
+#[test]
 fn what_the_shell_has_is_offered_to_set() {
     let temp = tempfile::tempdir().expect("create the fixture");
     let set = |flag: &str, environment: &[(&str, &str)]| {

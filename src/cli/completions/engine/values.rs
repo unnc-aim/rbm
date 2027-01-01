@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use clap::builder::StyledStr;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate, PathCompleter};
 
+use crate::cli::ros::commands::build::Tool;
 use crate::cli::ros::config::{FILE_NAME, Family, SYSTEM_FILE, Workspace};
 
 /// Config files, as `clap` completes paths, cut down to directories and the
@@ -140,19 +141,17 @@ fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
     candidates
 }
 
-/// What the word being typed takes when it goes to colcon, after the `--` of
-/// `rbm build`: the options of `colcon build` that rbm knows, each with what it
-/// does; where one takes packages, the packages of the workspace; where one
-/// takes a word, those words. `None` everywhere else on a command line.
+/// What the word being typed takes when it goes to the build tool, after the
+/// `--` of `rbm build`: the options of `colcon build`, or of `catkin build`
+/// where the workspace selected is one catkin keeps, each with what it does;
+/// where one takes packages, the packages of the workspace; where one takes a
+/// word, those words. `None` everywhere else on a command line.
 ///
 /// clap gets lost there: the services take as many words as are given, so it
-/// never comes to the options of colcon, and keeps asking for services. This
+/// never comes to the options of the tool, and keeps asking for services. This
 /// reads the line itself, candidates unfiltered: [`super::matching::ranked`]
 /// does the matching, as for every completer.
-pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
-    use crate::cli::ros::colcon::options::HANDLERS;
-    use crate::cli::ros::colcon::{options, sources};
-    use options::Takes;
+pub fn to_build_tool(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
     let escape = escape(line)?;
     // The `--` itself being typed is the beginning of an option of rbm, which
     // clap completes.
@@ -169,22 +168,47 @@ pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
         }
         _ => (typed, None),
     };
+    // What builds the workspace selected says what its options are.
+    let catkin =
+        selected(line).is_some_and(|workspace| Tool::of(&workspace.directory) == Tool::Catkin);
+    Some(if catkin {
+        catkin_options(line, passed, &typed, whole.as_deref())
+    } else {
+        colcon_options(line, passed, &typed, whole)
+    })
+}
+
+/// The packages of the workspace selected, for an option that takes some.
+fn packages(line: &[OsString]) -> Vec<String> {
+    use crate::cli::ros::colcon::sources;
+    selected(line)
+        .map(|workspace| sources::packages(&workspace.directory))
+        .unwrap_or_default()
+}
+
+/// What colcon takes: nothing without an option, so an option comes next
+/// wherever nothing is pending.
+fn colcon_options(
+    line: &[OsString],
+    passed: &[OsString],
+    typed: &str,
+    whole: Option<String>,
+) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::colcon::options::HANDLERS;
+    use crate::cli::ros::colcon::options::Takes;
     let takes = match &whole {
         // An option written with its `=`: what it takes, and nothing for one
         // that is not among those rbm knows.
-        Some(option) => {
-            options::named(option.trim_end_matches('=')).map_or(Takes::Words, |s| s.takes)
-        }
+        Some(option) => crate::cli::ros::colcon::options::named(option.trim_end_matches('='))
+            .map_or(Takes::Words, |setting| setting.takes),
         // An option started by hand is completed as one.
-        None if typed.starts_with('-') => return Some(every_option("")),
-        None => pending(&passed[..passed.len() - 1]),
+        None if typed.starts_with('-') => return every_colcon_option(""),
+        None => colcon_pending(&passed[..passed.len() - 1]),
     };
     let whole = whole.unwrap_or_default();
     let values: Vec<String> = match takes {
         // Nothing is said of what went wrong: a completion offers candidates only.
-        Takes::Packages => selected(line)
-            .map(|workspace| sources::packages(&workspace.directory))
-            .unwrap_or_default(),
+        Takes::Packages => packages(line),
         Takes::OneOf(words) => words.iter().map(|word| word.to_string()).collect(),
         // Each of them, to switch on and to switch off.
         Takes::Handlers => HANDLERS
@@ -192,20 +216,18 @@ pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
             .flat_map(|(name, _, _)| [format!("{name}+"), format!("{name}-")])
             .collect(),
         // Nothing is pending, as after `--symlink-install`: the options again.
-        Takes::Nothing => return Some(every_option(&whole)),
+        Takes::Nothing => return every_colcon_option(&whole),
         Takes::Number | Takes::Word | Takes::Words => Vec::new(),
     };
-    Some(
-        values
-            .into_iter()
-            .map(|value| CompletionCandidate::new(format!("{whole}{value}")))
-            .collect(),
-    )
+    values
+        .into_iter()
+        .map(|value| CompletionCandidate::new(format!("{whole}{value}")))
+        .collect()
 }
 
 /// The options of `colcon build`, each with what it does, as `whole` and
 /// itself.
-fn every_option(whole: &str) -> Vec<CompletionCandidate> {
+fn every_colcon_option(whole: &str) -> Vec<CompletionCandidate> {
     crate::cli::ros::colcon::options::BUILD
         .iter()
         .map(|setting| {
@@ -217,7 +239,7 @@ fn every_option(whole: &str) -> Vec<CompletionCandidate> {
 
 /// What the option before the word being typed takes: the last one given,
 /// while it still takes more.
-fn pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
+fn colcon_pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
     use crate::cli::ros::colcon::options::{self, Takes};
     let mut taking = Takes::Nothing;
     for word in before {
@@ -236,6 +258,78 @@ fn pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
                 }
             }
             // One word is all that `--executor` and the like take.
+            None if taking.one() => taking = Takes::Nothing,
+            None => {}
+        }
+    }
+    taking
+}
+
+/// What catkin takes: its packages are named without an option, so a word
+/// that is none is one of them; what `--cmake-args` and the like collect is
+/// left to be typed, up to a `--`.
+fn catkin_options(
+    line: &[OsString],
+    passed: &[OsString],
+    typed: &str,
+    whole: Option<&str>,
+) -> Vec<CompletionCandidate> {
+    use crate::cli::ros::catkin::build::{self, Takes};
+    let takes = match whole {
+        Some(option) => {
+            build::named(option.trim_end_matches('=')).map_or(Takes::Words, |setting| setting.takes)
+        }
+        None if typed.starts_with('-') => return every_catkin_option(""),
+        None => catkin_pending(&passed[..passed.len() - 1]),
+    };
+    let whole = whole.unwrap_or_default();
+    match takes {
+        // A package, or a flag with its word given: an option again, or
+        // another package to build.
+        Takes::Nothing if typed.is_empty() => every_catkin_option(whole),
+        Takes::Package | Takes::Nothing => packages(line)
+            .into_iter()
+            .map(|package| CompletionCandidate::new(format!("{whole}{package}")))
+            .collect(),
+        Takes::Number | Takes::Word | Takes::Words => Vec::new(),
+    }
+}
+
+/// The options of `catkin build`, each with what it does, by the name offered,
+/// as `whole` and itself.
+fn every_catkin_option(whole: &str) -> Vec<CompletionCandidate> {
+    crate::cli::ros::catkin::build::BUILD
+        .iter()
+        .map(|setting| {
+            CompletionCandidate::new(format!("{whole}{}", setting.names[0]))
+                .help(Some(StyledStr::from(setting.help)))
+        })
+        .collect()
+}
+
+/// What the option before the word being typed takes: the last one given,
+/// while it still takes more. What an option collects, it collects up to a `--`.
+fn catkin_pending(before: &[OsString]) -> crate::cli::ros::catkin::build::Takes {
+    use crate::cli::ros::catkin::build::{self, Takes};
+    let mut taking = Takes::Nothing;
+    for word in before {
+        let word = word.to_string_lossy();
+        // `--jobs=4` carries its word along: it takes no second one.
+        let (word, carried) = match word.split_once('=') {
+            Some((option, _)) => (option, true),
+            None => (word.as_ref(), false),
+        };
+        match build::named(word) {
+            Some(setting) => {
+                taking = if carried && setting.takes.one() {
+                    Takes::Nothing
+                } else {
+                    setting.takes
+                }
+            }
+            // A `--` ends what `--cmake-args` and the like collect.
+            None if word == "--" => taking = Takes::Nothing,
+            // One word is all that `--jobs` and the like take.
             None if taking.one() => taking = Takes::Nothing,
             None => {}
         }
@@ -453,12 +547,12 @@ mod tests {
     }
 
     /// What a shell is offered after the `--` of `rbm build` on the line: the
-    /// candidates of [`to_colcon`], ranked by the last word as the engine does.
-    /// An empty last word is the one being typed.
+    /// candidates of [`to_build_tool`], ranked by the last word as the engine
+    /// does. An empty last word is the one being typed.
     fn colcon(line: &str) -> Option<Vec<String>> {
         let words: Vec<OsString> = line.split(' ').map(OsString::from).collect();
         let typed = words.last()?.to_string_lossy().into_owned();
-        let candidates = to_colcon(&words)?;
+        let candidates = to_build_tool(&words)?;
         Some(super::super::matching::ranked(
             candidates
                 .into_iter()
@@ -514,6 +608,59 @@ mod tests {
             colcon("rbm --color=never build -- --sy").unwrap()
         );
         assert_eq!(None, colcon("rbm -c build status -- "));
+    }
+
+    #[test]
+    fn in_a_workspace_of_catkin_come_the_options_of_catkin() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(workspace.join(".catkin_tools")).unwrap();
+        std::fs::create_dir_all(workspace.join("src/demo")).unwrap();
+        std::fs::write(
+            workspace.join("src/demo/package.xml"),
+            "<package><name>demo</name></package>",
+        )
+        .unwrap();
+        std::fs::write(workspace.join("rbm.toml"), "[default]\n").unwrap();
+        let file = workspace.join("rbm.toml").display().to_string();
+        let catkin = |line: &str| colcon(&line.replace("{file}", &file));
+
+        // The options in the order of the help page of catkin, by the name
+        // offered; an alias is known too, and the options come after it.
+        let all = catkin("rbm -c {file} build -- ").unwrap();
+        assert_eq!(35, all.len());
+        assert!(all.iter().all(|word| word.starts_with("--")), "{all:?}");
+        assert_eq!(vec!["--workspace", "--no-notify"], vec![&all[0], &all[34]]);
+        assert_eq!(all, catkin("rbm -c {file} build -- -s ").unwrap());
+        // A word that is no option is a package to build.
+        assert_eq!(vec!["demo"], catkin("rbm -c {file} build -- de").unwrap());
+        assert_eq!(all, catkin("rbm -c {file} build -- --no-deps ").unwrap());
+        // What each option takes.
+        assert_eq!(Some(Vec::new()), catkin("rbm -c {file} build -- --jobs "));
+        assert_eq!(
+            vec!["demo"],
+            catkin("rbm -c {file} build -- --start-with ").unwrap()
+        );
+        assert_eq!(
+            vec!["--start-with=demo"],
+            catkin("rbm -c {file} build -- --start-with=d").unwrap()
+        );
+        // What `--cmake-args` collects is left to be typed, up to a `--`.
+        assert_eq!(
+            Some(Vec::new()),
+            catkin("rbm -c {file} build -- --cmake-args -DX=1 ")
+        );
+        assert_eq!(
+            Some(Vec::new()),
+            catkin("rbm -c {file} build -- --jobs=4 --make-args -j2 ")
+        );
+        assert_eq!(
+            all,
+            catkin("rbm -c {file} build -- --cmake-args -DX=1 -- ").unwrap()
+        );
+        // Without the directory catkin keeps, colcon builds and its options come.
+        std::fs::remove_dir(workspace.join(".catkin_tools")).unwrap();
+        assert_eq!(45, catkin("rbm -c {file} build -- ").unwrap().len());
     }
 
     #[test]

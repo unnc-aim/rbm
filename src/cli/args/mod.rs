@@ -502,13 +502,13 @@ pub enum Commands {
         choices: Choices,
     },
 
-    /// Build with colcon: the packages the named services run, or the whole workspace
+    /// Build the packages the named services run, or the whole workspace, with colcon or with catkin
     Build {
         /// Services whose packages to build, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
-        /// Options for `colcon build`, after `--`
-        #[arg(last = true, value_name = "COLCON")]
+        /// What `colcon build` or `catkin build` takes, after `--`
+        #[arg(last = true, value_name = "OPTIONS")]
         colcon: Vec<OsString>,
         #[command(flatten)]
         scope: Scope,

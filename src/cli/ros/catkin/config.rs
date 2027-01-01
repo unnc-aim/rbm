@@ -23,6 +23,13 @@ pub const FILE: &str = "config.yaml";
 /// The profile catkin uses where none is named.
 const DEFAULT_PROFILE: &str = "default";
 
+/// Whether catkin builds `directory`: a workspace catkin_tools initialized
+/// keeps `.catkin_tools` there, as `catkin config` and `rbm set catkin` make
+/// it, and colcon keeps nothing of its own to say the same.
+pub fn is_workspace(directory: &Path) -> bool {
+    directory.join(DIRECTORY).is_dir()
+}
+
 /// Why the configuration of a workspace cannot be read.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unreadable {

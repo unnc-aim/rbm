@@ -1,7 +1,8 @@
-//! `rbm build` against a `colcon` that only writes down what it was asked,
-//! where, and what its shell was given first: a build is `colcon build
-//! --packages-select` over the packages the services run, in the directory of
-//! each service, with the setup scripts from outside sourced first.
+//! `rbm build` against a `colcon` and a `catkin` that only write down what
+//! they were asked, where, and what their shell was given first: a build is
+//! `colcon build --packages-select`, or `catkin build --no-deps` where catkin
+//! keeps the workspace, over the packages the services run, in the directory
+//! of each service, with the setup scripts from outside sourced first.
 
 mod support;
 
@@ -14,7 +15,9 @@ use std::process::Output;
 struct Fixture {
     temp: tempfile::TempDir,
     colcon: PathBuf,
+    catkin: PathBuf,
     log: PathBuf,
+    catkin_log: PathBuf,
     robot: PathBuf,
     perception: PathBuf,
 }
@@ -34,25 +37,34 @@ fn fixture() -> Fixture {
     let path = temp.path();
     let bin = path.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let log = path.join("colcon.log");
-    std::fs::write(&log, "").unwrap();
-    let colcon = bin.join("colcon");
-    std::fs::write(
-        &colcon,
-        format!(
-            r#"#!/bin/sh
+    // A stand-in for a build tool: it writes down where it runs, what its
+    // shell was given first, and what it was asked, and exits as told.
+    let stand_in = |name: &str, log: &Path| {
+        std::fs::write(log, "").unwrap();
+        let program = bin.join(name);
+        std::fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
 {{
   printf 'cwd=%s\n' "$PWD"
   printf 'from_setup=%s\n' "$FROM_SETUP"
   for argument in "$@"; do printf 'arg=%s\n' "$argument"; done
 }} >> '{}'
-exit "${{COLCON_EXIT:-0}}"
+exit "${{{}_EXIT:-0}}"
 "#,
-            log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&colcon, std::fs::Permissions::from_mode(0o755)).unwrap();
+                log.display(),
+                name.to_uppercase()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    };
+    let log = path.join("colcon.log");
+    let colcon = stand_in("colcon", &log);
+    let catkin_log = path.join("catkin.log");
+    let catkin = stand_in("catkin", &catkin_log);
 
     // A source script from outside the workspace, which says so.
     let ros = path.join("ros");
@@ -91,36 +103,55 @@ exit "${{COLCON_EXIT:-0}}"
     Fixture {
         temp,
         colcon,
+        catkin,
         log,
+        catkin_log,
         robot,
         perception,
     }
 }
 
 impl Fixture {
-    /// Run `rbm build` in `directory`, with `colcon` as its stand-in, exiting
-    /// with `code` when given.
+    /// Run `rbm build` in `directory`, with the stand-ins in place of colcon
+    /// and catkin, exiting with `code` when given.
     fn build(&self, directory: &Path, arguments: &[&str], code: Option<i32>) -> Output {
         let mut command = support::program();
         command
             .env("RBM_COLCON", &self.colcon)
+            .env("RBM_CATKIN", &self.catkin)
             .args(["build"])
             .args(arguments)
             .current_dir(directory)
             .stdin(std::process::Stdio::null());
         if let Some(code) = code {
             command.env("COLCON_EXIT", code.to_string());
+            command.env("CATKIN_EXIT", code.to_string());
         }
         command.output().unwrap()
     }
 
-    /// What `colcon` was asked, each argument and where, in order.
-    fn asked(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.log)
+    /// What a tool was asked, each argument and where, in order: colcon from
+    /// its log, catkin from `catkin`.
+    fn asked_in(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log)
             .unwrap()
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        Self::asked_in(&self.log)
+    }
+
+    fn asked_catkin(&self) -> Vec<String> {
+        Self::asked_in(&self.catkin_log)
+    }
+
+    /// Make `robot` a workspace catkin keeps: `.catkin_tools` is there, as
+    /// `catkin config` leaves it.
+    fn with_catkin(&self) {
+        std::fs::create_dir_all(self.robot.join(".catkin_tools")).unwrap();
     }
 }
 
@@ -406,6 +437,141 @@ fn without_a_service_every_workspace_of_the_tree_is_built_whole() {
 }
 
 #[test]
+fn a_workspace_of_catkin_is_built_with_catkin() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+    let perception = &fixture.perception;
+    fixture.with_catkin();
+
+    // The packages the services run, and nothing they depend on, as catkin
+    // takes them: after --no-deps, in the order they were named.
+    let output = fixture.build(robot, &["talker", "driver"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            format!("cwd={}", shown(robot)),
+            "from_setup=sourced".into(),
+            "arg=build".into(),
+            "arg=--no-deps".into(),
+            "arg=demo".into(),
+            "arg=driver".into(),
+        ],
+        fixture.asked_catkin()
+    );
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("Building demo, driver in {}", shown(robot))),
+        "{said}"
+    );
+
+    // What follows `--` goes to catkin as it is: a selection of colcon's is
+    // no conflict there, since catkin has it as a package to build.
+    std::fs::write(&fixture.catkin_log, "").unwrap();
+    let output = fixture.build(
+        robot,
+        &["talker", "--", "--packages-select", "demo", "--no-status"],
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        [
+            "arg=build",
+            "arg=--no-deps",
+            "arg=demo",
+            "arg=--packages-select",
+            "arg=demo",
+            "arg=--no-status",
+        ],
+        fixture.asked_catkin()[2..]
+    );
+
+    // The directory catkin keeps is what says so: the submodule, without
+    // one, is built with colcon, whichever comes first.
+    std::fs::write(&fixture.catkin_log, "").unwrap();
+    let output = fixture.build(robot, &["talker", "detection"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec!["arg=build", "arg=--no-deps", "arg=demo"],
+        fixture.asked_catkin()[2..]
+    );
+    assert_eq!(
+        vec!["arg=build", "arg=--packages-select", "arg=vision"],
+        fixture.asked()[2..]
+    );
+
+    // The exit status of either is rbm's, and a build that failed stops there.
+    std::fs::write(&fixture.catkin_log, "").unwrap();
+    std::fs::write(&fixture.log, "").unwrap();
+    let output = fixture.build(robot, &["talker", "detection"], Some(3));
+    assert_eq!(Some(3), output.status.code());
+    assert_eq!(
+        1,
+        fixture
+            .asked_catkin()
+            .iter()
+            .filter(|line| *line == "arg=build")
+            .count()
+    );
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    std::fs::write(&fixture.catkin_log, "").unwrap();
+    std::fs::write(&fixture.log, "").unwrap();
+    let output = fixture.build(robot, &[], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(vec!["arg=build"], fixture.asked_catkin()[2..]);
+    assert_eq!(vec!["arg=build"], fixture.asked()[2..]);
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("Building every package in {}", shown(robot))),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("Building every package in {}", shown(perception))),
+        "{said}"
+    );
+
+    // A dry run lists the command of catkin, and what would be sourced.
+    std::fs::write(&fixture.catkin_log, "").unwrap();
+    let output = fixture.build(robot, &["talker", "--dry-run"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    let said = text(&output);
+    assert!(
+        said.contains(&format!(
+            "Planned `{} build --no-deps demo` in {}",
+            shown(&fixture.catkin),
+            shown(robot)
+        )),
+        "{said}"
+    );
+    assert_eq!(Vec::<String>::new(), fixture.asked_catkin());
+}
+
+#[test]
+fn a_machine_without_catkin_is_told_so_before_anything_is_run() {
+    let fixture = fixture();
+    fixture.with_catkin();
+    let nowhere = fixture.temp.path().join("nowhere/catkin");
+    let output = support::program()
+        .env("RBM_CATKIN", &nowhere)
+        .args(["build", "talker"])
+        .current_dir(&fixture.robot)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("{} is not on this machine", shown(&nowhere))),
+        "{said}"
+    );
+    assert!(
+        said.contains("install catkin_tools, or source the setup scripts of ROS first"),
+        "{said}"
+    );
+    assert!(!said.contains("Building"), "{said}");
+}
+
+#[test]
 fn a_machine_without_colcon_is_told_so_before_anything_is_run() {
     let fixture = fixture();
     let nowhere = fixture.temp.path().join("nowhere/colcon");
@@ -441,6 +607,19 @@ fn a_verbose_build_shows_the_shell_that_sources_and_runs() {
         said.contains(&format!(
             "rbm {} build --packages-select demo",
             shown(&fixture.colcon)
+        )),
+        "{said}"
+    );
+
+    // The same for catkin, where it keeps the workspace.
+    fixture.with_catkin();
+    let output = fixture.build(&fixture.robot, &["talker", "--verbose"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    let said = text(&output);
+    assert!(
+        said.contains(&format!(
+            "rbm {} build --no-deps demo",
+            shown(&fixture.catkin)
         )),
         "{said}"
     );

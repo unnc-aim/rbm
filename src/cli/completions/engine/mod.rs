@@ -179,10 +179,10 @@ fn complete(shell: &str) -> clap::error::Result<()> {
             .map_err(io_error);
     }
 
-    // After the `--` of `rbm build` everything goes to colcon, and clap cannot
-    // tell the services from the options of colcon there: the word is answered
-    // from what colcon takes.
-    let candidates = match values::to_colcon(&arguments) {
+    // After the `--` of `rbm build` everything goes to the build tool, and clap
+    // cannot tell the services from its options there: the word is answered from
+    // what colcon, or catkin where it keeps the workspace, takes.
+    let candidates = match values::to_build_tool(&arguments) {
         Some(candidates) => candidates,
         None => {
             clap_complete::engine::complete(&mut command, arguments, index, current_dir.as_deref())?

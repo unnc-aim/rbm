@@ -9,7 +9,7 @@
 //! [`submodule`] is a command with subcommands of its own, one file each.
 
 pub(in crate::cli) mod add;
-mod build;
+pub(in crate::cli) mod build;
 mod doctor;
 mod init;
 mod lifecycle;

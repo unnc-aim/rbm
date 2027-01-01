@@ -1,15 +1,18 @@
-//! `rbm build`: `colcon build` where the workspaces are.
+//! `rbm build`: `colcon build` or `catkin build` where the workspaces are,
+//! whichever one keeps the workspace: catkin where `.catkin_tools` is, as
+//! `catkin config` and `rbm set catkin` leave it, colcon anywhere else.
 //!
 //! A service names a package, as `ros2 launch PKG …` or `rosrun PKG …` does,
-//! and `rbm build SERVICE` builds that one where the service runs, with
-//! `--packages-select`; a directory is built once for every service named in
-//! it. Without a service, every workspace of the tree is built whole, this
-//! one first and the ones it registers after it.
+//! and `rbm build SERVICE` builds that one where the service runs, and
+//! nothing it depends on: with `--packages-select` for colcon, `--no-deps`
+//! for catkin. A directory is built once for every service named in it.
+//! Without a service, every workspace of the tree is built whole, this one
+//! first and the ones it registers after it.
 //!
 //! The build runs in the environment of this shell, with the source scripts of
 //! the file sourced first, as a unit sources them, except for those inside
-//! the workspace: that is what gets built. What follows `--` goes to
-//! `colcon build` as it is, and its exit status is rbm's.
+//! the workspace: that is what gets built. What follows `--` goes to the
+//! build tool as it is, and its exit status is rbm's.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,7 @@ use std::process::Command;
 use crate::cli::args::Options;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
+use crate::cli::ros::catkin;
 use crate::cli::ros::colcon::{command, sources};
 use crate::cli::ros::config::{Family, Workspace};
 use crate::cli::ros::deploy::command_line;
@@ -25,10 +29,74 @@ use crate::cli::shell::Shell;
 
 use super::{locate, pass_on};
 
-/// One `colcon build`, in one directory.
+/// What builds a directory: catkin where catkin_tools initialized the
+/// workspace, which keeps `.catkin_tools` there, and colcon anywhere else,
+/// which keeps nothing of its own to say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) enum Tool {
+    Colcon,
+    Catkin,
+}
+
+impl Tool {
+    pub(in crate::cli) fn of(directory: &Path) -> Tool {
+        if catkin::config::is_workspace(directory) {
+            Tool::Catkin
+        } else {
+            Tool::Colcon
+        }
+    }
+
+    /// The program to run: the one on the `PATH`, or the stand-in that an
+    /// environment variable names.
+    fn program(self) -> PathBuf {
+        let (stand_in, name) = match self {
+            Tool::Colcon => ("RBM_COLCON", "colcon"),
+            Tool::Catkin => ("RBM_CATKIN", "catkin"),
+        };
+        std::env::var_os(stand_in)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(name))
+    }
+
+    /// What the tool's `build` is given: the packages, named as the tool
+    /// takes them and nothing else, then what was passed on.
+    fn arguments(self, packages: &[String], passed: &[OsString]) -> Vec<OsString> {
+        let mut arguments: Vec<OsString> = vec!["build".into()];
+        if !packages.is_empty() {
+            // colcon takes the last `--packages-select` it is given, so one
+            // of its own would leave out everything the services named.
+            let only = match self {
+                Tool::Colcon => "--packages-select",
+                Tool::Catkin => "--no-deps",
+            };
+            arguments.push(only.into());
+            arguments.extend(packages.iter().map(OsString::from));
+        }
+        arguments.extend_from_slice(passed);
+        arguments
+    }
+
+    /// What says that the tool is not on this machine. A container or a Mac
+    /// simply has none to run.
+    fn missing(self, program: &Path) -> CliError {
+        let way_on = match self {
+            Tool::Colcon => "install colcon, or source the setup scripts of ROS first",
+            Tool::Catkin => "install catkin_tools, or source the setup scripts of ROS first",
+        };
+        CliError::with_help(
+            format!("{} is not on this machine", program.display()),
+            way_on.to_string(),
+        )
+    }
+}
+
+/// One build, of one tool, in one directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     directory: PathBuf,
+    tool: Tool,
     /// The packages to build; every package of the directory when empty.
     packages: Vec<String>,
     /// The source scripts sourced first, in order.
@@ -66,14 +134,6 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
     if services.is_empty() {
         return Ok(whole(&family.tree));
     }
-    // colcon takes the last `--packages-select` it is given, so one of its
-    // own would leave out everything the services named.
-    if passed.iter().any(|word| word == "--packages-select") {
-        return Err(CliError::with_help(
-            "`--packages-select` after `--` leaves out the services named",
-            "name services, or pass `--packages-select` to colcon: not both".to_string(),
-        ));
-    }
     let mut targets: Vec<Target> = Vec::new();
     for name in services {
         let (workspace, service) = family.find(name)?;
@@ -106,6 +166,7 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
             None => {
                 targets.push(Target {
                     directory: unit.directory.clone(),
+                    tool: Tool::of(&unit.directory),
                     packages: Vec::new(),
                     scripts: outside(&unit.directory, &unit.source_scripts),
                 });
@@ -116,6 +177,16 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
             target.packages.push(package);
         }
     }
+    // colcon takes the last `--packages-select` it is given, so one of its
+    // own would leave out everything the services named.
+    if targets.iter().any(|target| target.tool == Tool::Colcon)
+        && passed.iter().any(|word| word == "--packages-select")
+    {
+        return Err(CliError::with_help(
+            "`--packages-select` after `--` leaves out the services named",
+            "name services, or pass `--packages-select` to colcon: not both".to_string(),
+        ));
+    }
     Ok(targets)
 }
 
@@ -125,6 +196,7 @@ fn whole(tree: &[Workspace]) -> Vec<Target> {
     tree.iter()
         .map(|workspace| Target {
             directory: workspace.directory.clone(),
+            tool: Tool::of(&workspace.directory),
             packages: Vec::new(),
             scripts: outside(&workspace.directory, &workspace.source_scripts()),
         })
@@ -143,24 +215,6 @@ fn outside(directory: &Path, scripts: &[PathBuf]) -> Vec<PathBuf> {
     kept
 }
 
-/// The colcon to run: the one on the `PATH`, or the stand-in that
-/// `RBM_COLCON` names.
-fn program() -> PathBuf {
-    std::env::var_os("RBM_COLCON")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("colcon"))
-}
-
-/// What says that colcon is not on this machine. A container or a Mac simply
-/// has none to run.
-fn missing(program: &Path) -> CliError {
-    CliError::with_help(
-        format!("{} is not on this machine", program.display()),
-        "install colcon, or source the setup scripts of ROS first".to_string(),
-    )
-}
-
 /// A line of a shell that sources `scripts`, then runs what it is given.
 fn sourced(scripts: &[PathBuf]) -> String {
     let sources: Vec<String> = scripts
@@ -176,10 +230,10 @@ fn sourced(scripts: &[PathBuf]) -> String {
 }
 
 impl Target {
-    /// Run the build in the directory, on the terminal: what colcon prints
+    /// Run the build in the directory, on the terminal: what the tool prints
     /// is shown as it comes, and its exit status is passed on.
     fn build(&self, shell: &Shell, options: &Options, passed: &[OsString]) -> CliResult<()> {
-        let program = program();
+        let program = self.tool.program();
         let present: Vec<PathBuf> = self
             .scripts
             .iter()
@@ -197,15 +251,10 @@ impl Target {
         // Said here rather than by a `command not found` from a shell that
         // sourced the scripts first.
         if root::find(&program.to_string_lossy()).is_none() {
-            return Err(missing(&program));
+            return Err(self.tool.missing(&program));
         }
 
-        let mut arguments: Vec<OsString> = vec!["build".into()];
-        if !self.packages.is_empty() {
-            arguments.push("--packages-select".into());
-            arguments.extend(self.packages.iter().map(OsString::from));
-        }
-        arguments.extend_from_slice(passed);
+        let arguments = self.tool.arguments(&self.packages, passed);
         let shown: Vec<String> = arguments
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -261,7 +310,7 @@ impl Target {
                 .status()
                 .map_err(|error: std::io::Error| {
                     if error.kind() == std::io::ErrorKind::NotFound {
-                        missing(&program)
+                        self.tool.missing(&program)
                     } else {
                         CliError::failure(format!("could not run {}: {error}", program.display()))
                     }
@@ -309,8 +358,8 @@ mod tests {
         (temp, family)
     }
 
-    /// What a build comes to, as (directory, packages, scripts).
-    type Planned = Vec<(PathBuf, Vec<String>, Vec<PathBuf>)>;
+    /// What a build comes to, as (directory, tool, packages, scripts).
+    type Planned = Vec<(PathBuf, Tool, Vec<String>, Vec<PathBuf>)>;
 
     fn planned(family: &Family, services: &[&str], passed: &[&str]) -> CliResult<Planned> {
         let passed: Vec<OsString> = passed.iter().map(OsString::from).collect();
@@ -320,7 +369,14 @@ mod tests {
             &passed,
         )?
         .into_iter()
-        .map(|target| (target.directory, target.packages, target.scripts))
+        .map(|target| {
+            (
+                target.directory,
+                target.tool,
+                target.packages,
+                target.scripts,
+            )
+        })
         .collect())
     }
 
@@ -335,6 +391,7 @@ mod tests {
         assert_eq!(
             vec![(
                 robot.clone(),
+                Tool::Colcon,
                 vec!["demo_nodes_cpp".to_string()],
                 vec![ros.clone()]
             )],
@@ -346,6 +403,7 @@ mod tests {
         assert_eq!(
             vec![(
                 robot.clone(),
+                Tool::Colcon,
                 vec!["demo_nodes_cpp".to_string(), "driver".to_string()],
                 vec![ros]
             )],
@@ -400,12 +458,67 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_of_catkin_is_built_with_catkin() {
+        let (temp, family) = family();
+        let robot = temp.path().join("robot");
+        assert_eq!(Tool::Colcon, Tool::of(&robot));
+
+        // The directory catkin keeps is what says so; a file of that name
+        // says nothing.
+        std::fs::create_dir_all(robot.join(".catkin_tools")).unwrap();
+        assert_eq!(Tool::Catkin, Tool::of(&robot));
+        std::fs::remove_dir(robot.join(".catkin_tools")).unwrap();
+        std::fs::write(robot.join(".catkin_tools"), "").unwrap();
+        assert_eq!(Tool::Colcon, Tool::of(&robot));
+        std::fs::remove_file(robot.join(".catkin_tools")).unwrap();
+        std::fs::create_dir_all(robot.join(".catkin_tools")).unwrap();
+
+        // The packages come after `--no-deps`, which catkin has in place of
+        // colcon's `--packages-select`; a selection passed on is no conflict.
+        assert_eq!(
+            vec![(
+                robot.clone(),
+                Tool::Catkin,
+                vec!["demo_nodes_cpp".to_string()],
+                vec![PathBuf::from(ROS)]
+            )],
+            planned(&family, &["talker"], &[]).unwrap()
+        );
+        let passed: Vec<OsString> = ["--packages-select", "driver"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(
+            1,
+            plan(&family, &["talker".to_string()], &passed)
+                .unwrap()
+                .len()
+        );
+        let words = |arguments: Vec<OsString>| -> Vec<String> {
+            arguments
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            ["build", "--no-deps", "demo", "--no-status"],
+            words(Tool::Catkin.arguments(&["demo".to_string()], &["--no-status".into()]))[..]
+        );
+        assert_eq!(
+            ["build", "--packages-select", "demo"],
+            words(Tool::Colcon.arguments(&["demo".to_string()], &[]))[..]
+        );
+        assert_eq!(["build"], words(Tool::Catkin.arguments(&[], &[]))[..]);
+    }
+
+    #[test]
     fn without_a_service_every_workspace_of_the_tree_is_built_whole() {
         let (temp, family) = family();
         let targets = planned(&family, &[], &[]).unwrap();
         assert_eq!(
             vec![(
                 temp.path().join("robot"),
+                Tool::Colcon,
                 Vec::new(),
                 vec![PathBuf::from(ROS)]
             )],
