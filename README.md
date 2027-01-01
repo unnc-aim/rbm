@@ -388,23 +388,25 @@ source_scripts = ["/opt/ros/jazzy/setup.bash"]
 
 ## Building (`rbm build`)
 
-`colcon build` builds a whole workspace, and takes a package by its name in the directory of the workspace. What is usually wanted is one package, the one a service runs: `rbm build` finds it from the service's command and builds it where the service runs.
+`colcon build` and `catkin build` build a whole workspace, and take a package by its name in the directory of the workspace. What is usually wanted is one package, the one a service runs: `rbm build` finds it from the service's command and builds it where the service runs, with `colcon build`, or with `catkin build` in a workspace that catkin_tools initialized.
 
 ```bash
 rbm build                           # every package, of this workspace and of those it registers
-rbm build demo-talker               # the package the service runs, with --packages-select
+rbm build demo-talker               # the package the service runs: --packages-select for colcon, --no-deps for catkin
 rbm build soem-bringup chassis      # as many as named, one build per directory
-rbm build chassis -- --symlink-install   # what follows `--` goes to colcon as it is
+rbm build chassis -- --symlink-install   # what follows `--` goes to the build tool as it is
 rbm build --dry-run chassis         # lists the commands and builds nothing
 ```
 
 A service is named as everywhere else, by its unit or without the suffix, and Tab completes the names. The package is read from the command, as `ros2 launch PKG …`, `ros2 run PKG …`, `rosrun PKG …` and `roslaunch PKG …` name it, and must be in the sources of the workspace. A service that runs a package which came with ROS, as `foxglove_bridge` does, has nothing to build here and is refused by name, where colcon would only warn that it knows nothing of the package. A service runs where its `rbm.toml` is, and so does its build: the services of a file share one. Everything is settled before anything runs.
 
-The build runs in the environment of this shell, with the source scripts of the file sourced first, as a service sources them, except for those inside the workspace, which are what the build is about to make. A script from outside that is not there is warned of and left out. What colcon prints is shown as it comes, and its exit status is rbm's: a build that fails stops there. `--packages-select` after `--` is refused beside named services, since colcon takes the last one it is given and the services would be left out.
+The build runs in the environment of this shell, with the source scripts of the file sourced first, as a service sources them, except for those inside the workspace, which are what the build is about to make. A script from outside that is not there is warned of and left out. What the tool prints is shown as it comes, and its exit status is rbm's: a build that fails stops there. For colcon, `--packages-select` after `--` is refused beside named services, since colcon takes the last one it is given and the services would be left out.
 
-Without a service, every workspace of the tree is built whole: this one first, then the ones it registers. That is the build `rbm add` offers for a workspace that is not built yet. After the `--`, Tab offers the options of `colcon build` that rbm knows, each with what it does, and an option that takes packages offers the packages of the workspace. `RBM_COLCON` names another program to run in place of colcon, for tests.
+Which tool builds a workspace follows the workspace itself. One that catkin_tools initialized keeps a `.catkin_tools` directory in its root, as `catkin config`, `catkin build` and [`rbm set catkin`](#the-configuration-of-catkin-build-rbm-set-catkin) leave it, and is built with `catkin build`; every other workspace is built with `colcon build`, which keeps nothing of the kind. Each directory is told apart on its own, so a colcon workspace inside a catkin tree is built with colcon.
 
-The defaults of colcon apply as well: an option written by [`rbm set colcon`](#defaults-for-colcon-build-rbm-set-colcon) is used by `rbm build` and by a plain `colcon build` alike, and what follows `--` wins over it.
+Without a service, every workspace of the tree is built whole: this one first, then the ones it registers. That is the build `rbm add` offers for a workspace that is not built yet. After the `--`, Tab offers the options of the build tool that rbm knows, each with what it does, and an option that takes packages offers the packages of the workspace. `RBM_COLCON` and `RBM_CATKIN` name other programs to run in place of colcon and of catkin, for tests.
+
+What [`rbm set colcon`](#defaults-for-colcon-build-rbm-set-colcon) and [`rbm set catkin`](#the-configuration-of-catkin-build-rbm-set-catkin) wrote applies as well: it is used by `rbm build` and by a plain `colcon build` or `catkin build` alike, and what follows `--` wins over it.
 
 ## Deploying (`rbm apply`)
 
@@ -652,7 +654,7 @@ rbm set catkin --config ~/robot_ws/rbm.toml --install
 | `--catkin-make-args <ARGS\|OFF>` | `--catkin-make-args`          | `catkin_make_args: [tests]`                |
 | `--option <KEY VALUE>`           | any other key                 | `devel_layout: merged`                     |
 
-- **The file is the one `catkin config` keeps**: `.catkin_tools/profiles/<profile>/config.yaml` of the workspace, where `<profile>` is the one made active with `catkin profile set`, `default` until then. It is written whole as catkin writes it, every key in its order, and `catkin config` reads it without a warning. Where catkin has not initialized the workspace yet, `.catkin_tools` is made as `catkin config --init` makes it.
+- **The file is the one `catkin config` keeps**: `.catkin_tools/profiles/<profile>/config.yaml` of the workspace, where `<profile>` is the one made active with `catkin profile set`, `default` until then. It is written whole as catkin writes it, every key in its order, and `catkin config` reads it without a warning. Where catkin has not initialized the workspace yet, `.catkin_tools` is made as `catkin config --init` makes it; from then on [`rbm build`](#building-rbm-build) builds the workspace with catkin.
 - **`off` is what catkin starts with.** catkin keeps every key in the file whatever happens, so `--install off` writes `install: false` and `--jobs off` an empty `jobs_args`; a file with nothing but what catkin starts with shows as nothing set.
 - **One workspace, never a user or the whole machine.** catkin has no file for either, so `--user` and `--global` are refused with a tip to name the workspace with `--config FILE`.
 - **Every key goes in.** The eight above have a flag of their own; any other goes in by its name in the file, as `--option devel_layout merged`, and `Tab` offers the names, then what the one named takes: the other profiles for `extends`, the packages of the workspace for a list.
@@ -683,7 +685,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | -------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `rbm init`                                   |             | Writes `rbm.toml` for a workspace; `--demo`, the two demo nodes of ROS 2                                                         |
 | `rbm add [TARGET]`                           |             | Adds services from the packages of the workspace; offers to build it first                                                       |
-| `rbm build [SERVICE…] [-- …]`                |             | Runs `colcon build` for the packages the services run, where they run                                                            |
+| `rbm build [SERVICE…] [-- …]`                |             | Builds what the services run with colcon or catkin, where they run                                                               |
 | `rbm install [SERVICE…]`                     | `i`         | Writes the unit files of the services named, or of the workspace; nothing is started                                             |
 | `rbm apply [SERVICE…]`                       |             | Writes the unit files; starts, enables and waits for each to stay up; restarts those whose file changed, removes what is gone    |
 | `rbm start [SERVICE…]`                       |             | Starts services                                                                                                                  |
@@ -738,7 +740,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`logs`** — What the services wrote, each line with its time and its service, the journal under systemd and a file per service under launchd: in a viewer on a terminal, following until `q`; as plain lines without one or with `--recent`. `--lines N` says how many lines of the past come first, 100 by default. The journal of the machine is read by root and by a group such as `systemd-journal`: where this user may not, the password is asked for as by the commands that need root. See [Logs](#logs-rbm-logs).
 - **`list`** — The unit names, one per line, for a script to read one from each. With `--machine`, every unit rbm manages on the machine.
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. On a workspace that is not built it offers to run `rbm build` first. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
-- **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
+- **`build`** — `colcon build` or `catkin build` where the services run, whichever keeps the workspace: the packages the named services run, with `--packages-select` or with `--no-deps` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to the build tool as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
 - **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, the defaults of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `colcon` each do one of the three on their own; `catkin` configures the catkin of a ROS 1 workspace, and `wsl` turns systemd on in WSL. See [Setting up the shell](#setting-up-the-shell-rbm-set).
 - **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
@@ -754,7 +756,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `101` | rbm could not do it; the error says what, and often what to do   |
 | `130` | A question was cancelled with Esc or Ctrl+C                      |
 
-`rbm status --long` runs `systemctl` and `launchctl` as they are, and exits with their status; `rbm logs` ends with the status of a `journalctl` or a `tail` that failed; `rbm build` does the same with `colcon`, and `rbm upgrade` with the installer of the release. `rbm doctor` exits with `101` when any of its checks is an error, and with `0` when there are warnings only.
+`rbm status --long` runs `systemctl` and `launchctl` as they are, and exits with their status; `rbm logs` ends with the status of a `journalctl` or a `tail` that failed; `rbm build` does the same with `colcon` and `catkin`, and `rbm upgrade` with the installer of the release. `rbm doctor` exits with `101` when any of its checks is an error, and with `0` when there are warnings only.
 
 `rbm apply` exits with `101` as well where a service it brought up did not stay up: a `warning:` line says how each ended, and the `help:` names `rbm logs` for it.
 
@@ -776,7 +778,7 @@ Completion is dynamic: each installed file is a small registration script that a
 - zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, and a value by what it stands for; bash lists the names only, as its completion can show nothing beside a word.
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the source scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
-- `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace; where one takes a word, those words; `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
+- `rbm build` offers the services, and after its `--` the options of `colcon build`, or of `catkin build` where catkin keeps the workspace, with what each does: where one takes packages, the packages of the workspace; where one takes a word, those words; `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
 - `rbm set colcon` and `rbm set catkin` offer `on` and `off` for each of their flags, and for the others what the tool takes, with `off`; after `--option` the name of every option or key, then what the one named takes. What the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
 - Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion`, `colcon`, `catkin` and `wsl`, then `--recommended`, `--force`, `--dry-run` and `--global`.

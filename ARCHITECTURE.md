@@ -159,7 +159,7 @@ Under launchd each service is a plist, in `/Library/LaunchDaemons` unless `plist
 
 Each installed shell script is a small registration stub that calls back into the binary with `RBM_COMPLETE=<shell> rbm -- <words>`. The request is answered on stdout before the arguments are parsed (`engine::handle_complete_env`) and the process exits, so nothing is ever regenerated. The stubs are clap's for bash and fish and one of rbm's own for zsh (`engine/scripts.rs`), because zsh alone would offer only words that start with what was typed.
 
-- `engine::values` collects the candidates: the services of the family of the nearest `rbm.toml`, read from the command line being completed so that `--config` and `--user` work too, each with what tells it apart; the directories for `--config`, `--root` and `rbm submodule`; what `colcon build` takes after the `--` of `rbm build`, and what `--option` of `rbm set colcon` and `rbm set catkin` takes, read from the words before the one being completed (`before`). A completer offers everything it has, whatever was typed, and leaves the matching to the engine.
+- `engine::values` collects the candidates: the services of the family of the nearest `rbm.toml`, read from the command line being completed so that `--config` and `--user` work too, each with what tells it apart; the directories for `--config`, `--root` and `rbm submodule`; what `colcon build` takes after the `--` of `rbm build`, or `catkin build` where catkin keeps the workspace, and what `--option` of `rbm set colcon` and `rbm set catkin` takes, read from the words before the one being completed (`before`). A completer offers everything it has, whatever was typed, and leaves the matching to the engine.
 - `engine::matching` judges each candidate against the typed word, ignoring case, best first: what was typed exactly, then a prefix, then what follows a `-`, `_`, `.` or `/` (`bringup` after `soem-`), then a substring, an acronym, and letters in order anywhere (`dlt` for `demo-nodes-py-listener`). Loose matches are offered only where nothing starts with what was typed, so guesses never crowd out the exact ones; `closest` names the candidate that looks most like a service that was not found.
 - Options come in blocks (`engine::blocks`, by the `args::Block` of each): what the command sets first, then its switches and the file it acts on, then what every command takes, and `--help` last, as its help page lists them. A place where a value belongs gets the values and no option: a completer offers everything it has, and that none fits what was typed tells the engine that a value is wanted there.
 - bash breaks `--rmw=cy` at the `=` and sends three words; `engine::rejoin` puts them together for clap and answers the part before the value.
@@ -175,7 +175,7 @@ ROS 1 and ROS 2 answer differently, so `inspect/introspect` has a reader of its 
 
 - `rbm set ros2` writes the three DDS variables into the startup files of the shells (`commands/set`): `~/.bashrc`, `~/.bash_profile` or `.profile`, `~/.zshrc` and the `config.fish` of fish, or `/etc/profile` and `/etc/environment` with `--global`. An assignment a file already has is changed where it is; the rest goes into one block of rbm's at the end of the file, which the next run finds again. A value is checked against `set/values.rs` before anything is written.
 - `rbm set colcon` writes into the one file colcon reads its defaults from (`colcon/defaults.rs`): the one `COLCON_DEFAULTS_FILE` names, else `defaults.yaml` under `COLCON_HOME`, else `~/.colcon/defaults.yaml`. The options go under its `build` key, named as colcon names them, and the rest of the file stays as it is: the eight with a flag of their own (`set/colcon/values.rs`), and every other through `--option`, checked against the options of `colcon build` in `colcon/options.rs` and written in the shape colcon reads for each. `--global` writes `/etc/colcon/defaults.yaml`, which colcon has no place for on its own, and points the shells of the machine at it through the variable, in the block of rbm's.
-- `rbm set catkin` writes the configuration catkin_tools keeps per workspace (`catkin/config.rs`): `config.yaml` of the active profile under `.catkin_tools`, in the workspace of the nearest `rbm.toml`. The file is read as YAML (`ros/yaml.rs`, shared with the defaults of colcon), every key of `catkin/options.rs` is written as `catkin config` writes it, and a key missing from the file counts as what catkin starts with. Where catkin has not made `.catkin_tools` yet, it is made as `catkin config --init` makes it.
+- `rbm set catkin` writes the configuration catkin_tools keeps per workspace (`catkin/config.rs`): `config.yaml` of the active profile under `.catkin_tools`, in the workspace of the nearest `rbm.toml`. The file is read as YAML (`ros/yaml.rs`, shared with the defaults of colcon), every key of `catkin/options.rs` is written as `catkin config` writes it, and a key missing from the file counts as what catkin starts with. Where catkin has not made `.catkin_tools` yet, it is made as `catkin config --init` makes it; that directory is also what tells `rbm build` to build a workspace with catkin (`commands/build.rs`), and any other with colcon.
 - `rbm set completion` is the `install` of the completion, above.
 - `rbm set wsl` writes `systemd=true` under `[boot]` in `/etc/wsl.conf`, the file edited by Windows tools as well, so its line endings and every other line stay as they are.
 - `rbm set` alone is a panel over all of them (`set/panel`, drawn by `terminal/panel.rs`): every setting a row with what the files have now, changed one at a time and written together when the panel is saved. Nothing is written before that.
@@ -215,7 +215,7 @@ src/
     │   ├── engine/              # answers a request
     │   │   ├── matching.rs      # loose matches, ranked
     │   │   ├── scripts.rs       # what the shells load
-    │   │   └── values.rs        # the services of the nearest rbm.toml, and what colcon takes
+    │   │   └── values.rs        # the services of the nearest rbm.toml, and what colcon or catkin takes
     │   └── install/             # where the files go, and the startup hooks
     │       ├── paths/           # the directories each shell searches
     │       └── startup/         # the block rbm keeps in a startup file
@@ -225,7 +225,7 @@ src/
         │   ├── mod.rs           # dispatch; which file a command works on; the root a command needs
         │   ├── init/            # rbm.toml for a workspace, from what the machine has
         │   ├── add.rs           # the wizard over the packages of a workspace
-        │   ├── build.rs         # colcon build for the packages the services run
+        │   ├── build.rs         # colcon build or catkin build, by the workspace, for the packages the services run
         │   ├── units.rs         # install, apply, uninstall, prune
         │   ├── lifecycle.rs     # start, stop, restart, enable, disable
         │   ├── status.rs, list.rs
@@ -246,7 +246,7 @@ src/
         │   └── launchd.rs       # the calls to launchctl
         ├── inspect/             # distro.rs, the ROS installations; introspect/, the packages
         ├── colcon/              # the build tool of a workspace: its options, its defaults file, the packages in the sources
-        ├── catkin/              # the build tool of ROS 1: the keys of its configuration, and the file it keeps them in
+        ├── catkin/              # the build tool of ROS 1: the keys of its configuration, the file it keeps them in, the options of catkin build
         ├── yaml.rs              # a YAML document as rbm edits one: the defaults of colcon, the configuration of catkin
         └── terminal/            # prompt.rs asks on the terminal, panel.rs is a panel of settings; diff.rs shows what changed
 ```
