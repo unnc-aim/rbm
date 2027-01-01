@@ -51,9 +51,10 @@ function _rbm() {
 }
 
 # Offer the `value:description` entries of an array in the order they are in,
-# then any further options for compadd. The matcher says that anything may come
-# before what was typed and that each letter after the first may sit anywhere
-# further right, so that zsh drops none of the candidates.
+# then any further options for compadd. Where every candidate begins with what
+# was typed, zsh's own matching finds the part they share. Otherwise a matcher
+# says that anything may come before what was typed and that each letter after
+# the first may sit anywhere further right, so that zsh drops none of them.
 function _rbm_show() {
   local entries="$1" matcher='l:|=*' i
   local -a expl args matches displays
@@ -70,7 +71,15 @@ function _rbm_show() {
     compdescribe -i '' "$width" "$entries" "$@" -V rbm
   fi
   while compdescribe -g list args matches displays; do
-    compadd "${(@)args}" -M "$matcher" -d displays -a matches
+    local v begins=yes
+    for v in "${matches[@]}"; do
+      [[ $v == "$PREFIX"* ]] || begins=no
+    done
+    if [[ $begins == yes ]]; then
+      compadd "${(@)args}" -d displays -a matches
+    else
+      compadd "${(@)args}" -M "$matcher" -d displays -a matches
+    fi
   done
 }
 
@@ -152,6 +161,19 @@ mod tests {
             generate_registration(CompletionShell::Zsh)
                 .expect("zsh registration")
                 .starts_with("#compdef rbm")
+        );
+    }
+
+    #[test]
+    fn zsh_matches_by_itself_where_every_candidate_begins_with_what_was_typed() {
+        let script = generate_registration(CompletionShell::Zsh).expect("zsh registration");
+        // Under the matcher, zsh extends what was typed as long as every candidate still
+        // matches: `co` became `coon` where `completion` and `colcon` begin the same.
+        assert!(
+            script.contains(
+                "if [[ $begins == yes ]]; then\n      compadd \"${(@)args}\" -d displays -a matches"
+            ),
+            "the zsh script lacks the matching of zsh itself:\n{script}"
         );
     }
 }

@@ -207,8 +207,16 @@ for shell in "${shells[@]}"; do
   # A value joined to its option by `=`, which bash hands over in pieces.
   shows "$shell" 'rbm --color=nev<tab>help' "$work" 'Boot Manager for ROS projects'
 
-  # A subcommand of a subcommand, by its beginning; run without one of its own.
-  shows "$shell" 'rbm set co<tab>' "$work" 'rbm set completion' 'Usage: rbm set completion'
+  # A subcommand of a subcommand by its beginning, run without one of its own.
+  shows "$shell" 'rbm set com<tab>' "$work" 'rbm set completion' 'Usage: rbm set completion'
+
+  # Where two subcommands begin the same, `completion` and `colcon`, both are offered; the line is never run.
+  output="$(press "$shell" "rbm set co$listing" "$work" | tr '\n' ' ')"
+  for item in completion colcon; do
+    [[ "$output" == *"$item"* ]] ||
+      fail "$shell: 'rbm set co$listing' did not show '$item' (got:$output)"
+  done
+  echo "ok${LABEL:+ [$LABEL]}: $shell: 'rbm set co$listing' offers completion and colcon"
 done
 
 echo "ALL COMPLETION CHECKS PASSED${LABEL:+ for $LABEL}"
