@@ -337,12 +337,21 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         ),
         offered("bash", &fixture.root, &["rbm", "set", "colcon", "--"])
     );
+    // The catkin of one workspace: the file that names it, and no user's.
+    assert_eq!(
+        concat!(
+            "--install\n--isolate-install\n--jobs\n--buildlist\n--skiplist\n--cmake-args\n",
+            "--make-args\n--catkin-make-args\n--option\n--dry-run\n--config\n--color\n",
+            "--verbose\n--quiet\n--help"
+        ),
+        offered("bash", &fixture.root, &["rbm", "set", "catkin", "--"])
+    );
     // The subcommands come before the options, which keep their blocks.
     assert_eq!(
         concat!(
-            "ros2\ncompletion\ncolcon\n",
-            "wsl\nhelp\n--recommended\n--force\n--dry-run\n--global\n",
-            "--color\n--verbose\n--quiet\n--help"
+            "ros2\ncompletion\ncolcon\ncatkin\n",
+            "wsl\nhelp\n--recommended\n--force\n--dry-run\n",
+            "--global\n--color\n--verbose\n--quiet\n--help"
         ),
         offered("bash", &fixture.root, &["rbm", "set", ""])
     );
@@ -987,6 +996,186 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
     assert!(
         names.contains("build-base\tThe base path for all build directories (default: build)\n"),
         "{names}"
+    );
+}
+
+#[test]
+fn set_catkin_offers_on_and_off_and_what_catkin_takes() {
+    let fixture = fixture();
+    package(&fixture.inner, "demo");
+    let ask = |shell: &str, words: &[&str]| answer(shell, &fixture.root, &[], words);
+
+    // The options of `set catkin` after its name.
+    let options = ask("bash", &["rbm", "set", "catkin", ""]);
+    for option in [
+        "--install",
+        "--jobs",
+        "--buildlist",
+        "--cmake-args",
+        "--option",
+        "--dry-run",
+    ] {
+        assert!(options.lines().any(|line| line == option), "{options}");
+    }
+    // A flag takes on, or off for what catkin starts with.
+    assert_eq!(
+        "on\noff",
+        ask("bash", &["rbm", "set", "catkin", "--install", ""])
+    );
+    assert_eq!(
+        concat!(
+            "on\ta default of every build",
+            "\n",
+            "off\twhat catkin starts with"
+        ),
+        ask("zsh", &["rbm", "set", "catkin", "--isolate-install", ""])
+    );
+    // As many jobs as cores, no limit, or off.
+    let cores = std::thread::available_parallelism().map_or(0, |cores| cores.get());
+    assert_eq!(
+        format!("{cores}\n0\noff"),
+        ask("bash", &["rbm", "set", "catkin", "--jobs", ""])
+    );
+    // The packages of the workspace, and off.
+    assert_eq!(
+        "demo\noff",
+        ask("bash", &["rbm", "set", "catkin", "--buildlist", ""])
+    );
+    assert_eq!(
+        "off",
+        ask("bash", &["rbm", "set", "catkin", "--cmake-args", ""])
+    );
+
+    // Every key by the name it has in the file, then what it takes.
+    let keys = ask("bash", &["rbm", "set", "catkin", "--option", ""]);
+    assert_eq!(21, keys.lines().count(), "{keys}");
+    for key in [
+        "authors",
+        "devel_layout",
+        "extends",
+        "install",
+        "use_env_cache",
+        "whitelist",
+    ] {
+        assert!(keys.lines().any(|line| line == key), "{keys}");
+    }
+    assert_eq!(
+        "linked\nmerged\nisolated\noff",
+        ask(
+            "bash",
+            &["rbm", "set", "catkin", "--option", "devel_layout", ""]
+        )
+    );
+    assert_eq!(
+        "on\noff",
+        ask(
+            "bash",
+            &["rbm", "set", "catkin", "--option", "use-env-cache", ""]
+        )
+    );
+    assert_eq!(
+        "demo\noff",
+        ask(
+            "bash",
+            &["rbm", "set", "catkin", "--option", "whitelist", ""]
+        )
+    );
+    assert_eq!(
+        "off",
+        ask(
+            "bash",
+            &["rbm", "set", "catkin", "--option", "build_space", ""]
+        )
+    );
+    // Another profile of the workspace, for what this one does not set.
+    let tools = fixture.root.join(".catkin_tools");
+    for profile in ["robot", "default"] {
+        fs::create_dir_all(tools.join("profiles").join(profile)).unwrap();
+    }
+    fs::write(tools.join("profiles/profiles.yaml"), "active: default\n").unwrap();
+    assert_eq!(
+        "robot\noff",
+        ask("bash", &["rbm", "set", "catkin", "--option", "extends", ""])
+    );
+
+    // What the file has set is said to be.
+    let file = tools.join("profiles/default/config.yaml");
+    fs::write(
+        &file,
+        concat!(
+            "authors: []\nblacklist: []\nbuild_space: build\ncatkin_make_args: []\n",
+            "cmake_args: []\ndevel_layout: linked\ndevel_space: devel\nextend_path: null\n",
+            "extends: null\ninstall: true\ninstall_space: install\nisolate_install: false\n",
+            "jobs_args: []\nlicenses:\n- TODO\nlog_space: logs\nmaintainers: []\n",
+            "make_args: []\nsource_space: src\nuse_env_cache: false\n",
+            "use_internal_make_jobserver: true\nwhitelist:\n- demo\n"
+        ),
+    )
+    .unwrap();
+    let in_file = |words: &[&str]| {
+        let mut line = vec!["rbm", "set", "catkin"];
+        line.extend_from_slice(words);
+        line.push("");
+        answer("zsh", &fixture.root, &[], &line)
+    };
+    assert_eq!(
+        concat!(
+            "on\ta default of every build, as in the file",
+            "\n",
+            "off\twhat catkin starts with"
+        ),
+        in_file(&["--install"])
+    );
+    assert_eq!(
+        concat!(
+            "demo\tthis workspace, as in the file",
+            "\n",
+            "off\twhat catkin starts with"
+        ),
+        in_file(&["--buildlist"])
+    );
+    let keys = in_file(&["--option"]);
+    assert!(
+        keys.contains("install\tInstall each package after building it, as in the file\n"),
+        "{keys}"
+    );
+    assert!(
+        // The last line of the answer has no end of line.
+        keys.contains("whitelist\tThe packages catkin builds, and no others, as in the file"),
+        "{keys}"
+    );
+    // What is what catkin starts with is not said to be set.
+    assert!(
+        keys.contains("blacklist\tThe packages catkin leaves out\n"),
+        "{keys}"
+    );
+    assert_eq!(
+        concat!(
+            "linked\twhat catkin starts with, as in the file",
+            "\nmerged\tas catkin takes it",
+            "\nisolated\tas catkin takes it",
+            "\noff\twhat catkin starts with"
+        ),
+        in_file(&["--option", "devel_layout"])
+    );
+
+    // From outside the workspace, the one the line names.
+    let config = fixture.root.join("rbm.toml");
+    assert_eq!(
+        "demo\noff",
+        offered(
+            "bash",
+            &fixture.outside,
+            &[
+                "rbm",
+                "set",
+                "catkin",
+                "--config",
+                config.to_str().unwrap(),
+                "--buildlist",
+                ""
+            ]
+        )
     );
 }
 

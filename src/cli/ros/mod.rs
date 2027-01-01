@@ -27,9 +27,12 @@
 //! - [`colcon`] is the build tool of a workspace: the options of its `build`,
 //!   the packages in the sources, the package a service's command runs, and
 //!   the defaults it reads.
-//! - [`yaml`] is a YAML document as the defaults of colcon are read and written.
+//! - [`catkin`] is the build tool of ROS 1: the keys of the configuration
+//!   `catkin build` reads in a workspace, and the file it keeps them in.
+//! - [`yaml`] is a YAML document as the files of those two are read and written.
 //! - [`terminal`] asks on the terminal, and shows what changed.
 
+pub(super) mod catkin;
 pub(super) mod colcon;
 pub(super) mod commands;
 pub(super) mod config;

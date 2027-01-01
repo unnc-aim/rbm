@@ -1,6 +1,6 @@
-//! A YAML document as rbm edits one: the defaults of colcon are read as
-//! this, written line by line where they can be, and always written as what
-//! reads back as the same.
+//! A YAML document as rbm edits one: the defaults of colcon and the
+//! configuration of catkin are read as this, written line by line where they
+//! can be, and always written as what reads back as the same.
 
 use indexmap::IndexMap;
 use serde::Deserialize;

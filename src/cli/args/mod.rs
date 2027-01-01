@@ -199,8 +199,8 @@ impl From<&Selection> for Switches {
     }
 }
 
-/// The switch of `build`, and of `set colcon`: the first runs colcon as it is,
-/// the second writes a file, and neither asks anything.
+/// The switch of `build`, `set colcon` and `set catkin`: the first runs colcon
+/// as it is, the others write a file, and none asks anything.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Plan {
     /// List what would be done without changing anything
@@ -524,9 +524,9 @@ pub enum Commands {
         command: Option<SubmoduleCommand>,
     },
 
-    /// Set up the shell for ROS 2: the DDS variables, the defaults of colcon and the shell completion
+    /// Set up the shell for ROS: the DDS variables, the defaults of colcon and of catkin, and the shell completion
     Set {
-        /// None for the panel, which asks; `ros2`, `completion`, `colcon` and `wsl` do one of them each
+        /// None for the panel, which asks; `ros2`, `completion`, `colcon`, `catkin` and `wsl` do one of them each
         #[command(subcommand)]
         command: Option<SetCommand>,
         /// Take the values rbm recommends for everything, and ask nothing
@@ -571,9 +571,9 @@ pub enum Commands {
 impl Commands {
     /// The file and the switches the command takes, as it was given. `None`
     /// for a command that has no file to act on.
-    fn options(&self) -> (Option<&Scope>, Switches) {
+    fn options(&self) -> (Option<Scope>, Switches) {
         match self {
-            Commands::Init { scope, confirm, .. } => (Some(scope), Switches::from(confirm)),
+            Commands::Init { scope, confirm, .. } => (Some(scope.clone()), Switches::from(confirm)),
             Commands::Install {
                 scope, switches, ..
             }
@@ -582,7 +582,7 @@ impl Commands {
             }
             | Commands::Uninstall {
                 scope, switches, ..
-            } => (Some(scope), switches.clone()),
+            } => (Some(scope.clone()), switches.clone()),
             Commands::Start {
                 scope, selection, ..
             }
@@ -597,46 +597,65 @@ impl Commands {
             }
             | Commands::Disable {
                 scope, selection, ..
-            } => (Some(scope), Switches::from(selection)),
+            } => (Some(scope.clone()), Switches::from(selection)),
             Commands::Status { scope, .. } | Commands::Logs { scope, .. } => {
-                (Some(scope), Switches::default())
+                (Some(scope.clone()), Switches::default())
             }
             Commands::List { scope, .. } | Commands::Add { scope, .. } => {
-                (Some(scope), Switches::default())
+                (Some(scope.clone()), Switches::default())
             }
-            Commands::Prune { scope, confirm } => (Some(scope), Switches::from(confirm)),
-            Commands::Build { scope, plan, .. } => (Some(scope), Switches::from(plan)),
+            Commands::Prune { scope, confirm } => (Some(scope.clone()), Switches::from(confirm)),
+            Commands::Build { scope, plan, .. } => (Some(scope.clone()), Switches::from(plan)),
             Commands::Submodule { scope, command } => {
                 // The file options go before or after the subcommand, as
                 // before any command; the one after it wins.
                 let (inner, switches) = match command {
                     None => (None, Switches::default()),
                     Some(SubmoduleCommand::Status { scope, .. }) => {
-                        (Some(scope), Switches::default())
+                        (Some(scope.clone()), Switches::default())
                     }
                     Some(
                         SubmoduleCommand::Add { scope, confirm, .. }
                         | SubmoduleCommand::Remove { scope, confirm, .. },
-                    ) => (Some(scope), Switches::from(confirm)),
+                    ) => (Some(scope.clone()), Switches::from(confirm)),
                 };
                 (
-                    inner.filter(|inner| inner.given()).or(Some(scope)),
+                    inner
+                        .filter(|inner| inner.given())
+                        .or_else(|| Some(scope.clone())),
                     switches,
                 )
             }
-            // It works on no file of a workspace; its subcommands have options of their own.
-            Commands::Set { force, dry_run, .. } => (
-                None,
-                Switches {
+            // It works on no file of a workspace; its subcommands have options
+            // of their own, but the catkin of a workspace is one.
+            Commands::Set {
+                command,
+                force,
+                dry_run,
+                ..
+            } => {
+                let mut switches = Switches {
                     all: false,
                     force: *force,
                     dry_run: *dry_run,
-                },
-            ),
+                };
+                let scope = match command {
+                    Some(SetCommand::Catkin { config, plan, .. }) => {
+                        switches.dry_run |= plan.dry_run;
+                        Some(Scope {
+                            config: config.clone(),
+                            user: false,
+                            global: false,
+                        })
+                    }
+                    _ => None,
+                };
+                (scope, switches)
+            }
             // No file of a workspace is worked on.
             Commands::Upgrade { plan, .. } => (None, Switches::from(plan)),
             // It reads the file, and the machine, and changes nothing.
-            Commands::Doctor { scope, .. } => (Some(scope), Switches::default()),
+            Commands::Doctor { scope, .. } => (Some(scope.clone()), Switches::default()),
         }
     }
 }
@@ -660,7 +679,7 @@ impl Options {
         let (scope, switches) = cli.command.options();
         let scope = match scope {
             Some(scope) if scope.given() => scope,
-            Some(_) => &cli.scope,
+            Some(_) => cli.scope.clone(),
             None if cli.scope.given() => {
                 return Err(CliError::with_help(
                     format!(
@@ -670,7 +689,7 @@ impl Options {
                     "leave the file options out, or name a command that has one, such as `rbm list --user`".to_string(),
                 ));
             }
-            None => &cli.scope,
+            None => cli.scope.clone(),
         };
         Ok(Options {
             config: scope.config.clone(),
@@ -827,6 +846,28 @@ pub enum SetCommand {
         #[command(flatten)]
         plan: Plan,
     },
+    /// Set the defaults of `catkin build` for the workspace of the nearest rbm.toml
+    Catkin {
+        #[command(flatten)]
+        settings: CatkinSettings,
+        /// The rbm.toml of the workspace to configure
+        #[arg(
+            short,
+            long,
+            value_name = "FILE",
+            add = super::completions::config_file_completer(),
+            display_order = SCOPE
+        )]
+        config: Option<PathBuf>,
+        /// Not taken: catkin has no file for a user, so it is refused by name
+        #[arg(long, hide = true)]
+        user: bool,
+        /// Not taken: catkin has no file for the whole machine, so it is refused by name
+        #[arg(long, hide = true)]
+        global: bool,
+        #[command(flatten)]
+        plan: Plan,
+    },
     /// Turn systemd on in WSL: `systemd=true` under `[boot]` in /etc/wsl.conf
     Wsl {
         #[command(flatten)]
@@ -834,7 +875,7 @@ pub enum SetCommand {
     },
 }
 
-/// On or off, as the flags of `rbm set colcon` take them.
+/// On or off, as the flags of `rbm set colcon` and `rbm set catkin` take them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Switch {
     /// Write the option into the defaults
@@ -951,6 +992,109 @@ pub struct ColconSettings {
         action = clap::ArgAction::Append,
         allow_hyphen_values = true,
         add = super::ros::commands::set::colcon::values::option_completer(),
+        display_order = OWN + 8
+    )]
+    pub option: Vec<String>,
+}
+
+/// The options of `catkin build` that `rbm set catkin` writes into the
+/// configuration of the workspace. A flag given without a value is on; each
+/// of them takes `off` to go back to what catkin starts with.
+#[derive(Debug, Clone, Default, Args)]
+pub struct CatkinSettings {
+    /// `--install` of catkin config: install each package after building it, as a catkin_make workspace does
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        hide_possible_values = true,
+        add = super::ros::commands::set::catkin::values::switch_completer("install"),
+        display_order = OWN
+    )]
+    pub install: Option<Switch>,
+
+    /// `--isolate-install` of catkin config: an install space of its own for each package, as catkin_make_isolated does
+    #[arg(
+        long,
+        value_name = "ON|OFF",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        hide_possible_values = true,
+        add = super::ros::commands::set::catkin::values::switch_completer("isolate-install"),
+        display_order = OWN + 1
+    )]
+    pub isolate_install: Option<Switch>,
+
+    /// `--jobs` of catkin config: the packages to build at once, 0 for no limit
+    #[arg(
+        long,
+        value_name = "N|OFF",
+        add = super::ros::commands::set::catkin::values::jobs_completer(),
+        display_order = OWN + 2
+    )]
+    pub jobs: Option<String>,
+
+    /// `--buildlist` of catkin config: only these packages, as many as named
+    #[arg(
+        long,
+        value_name = "PKG",
+        num_args = 1..,
+        action = clap::ArgAction::Append,
+        add = super::ros::commands::set::catkin::values::packages_completer("whitelist"),
+        display_order = OWN + 3
+    )]
+    pub buildlist: Vec<String>,
+
+    /// `--skiplist` of catkin config: these packages left out, as many as named
+    #[arg(
+        long,
+        value_name = "PKG",
+        num_args = 1..,
+        action = clap::ArgAction::Append,
+        add = super::ros::commands::set::catkin::values::packages_completer("blacklist"),
+        display_order = OWN + 4
+    )]
+    pub skiplist: Vec<String>,
+
+    /// `--cmake-args` of catkin config, in one line; it takes what follows, so it goes last
+    #[arg(
+        long,
+        value_name = "ARGS|OFF",
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::catkin::values::off_completer(),
+        display_order = OWN + 5
+    )]
+    pub cmake_args: Option<String>,
+
+    /// `--make-args` of catkin config, in one line
+    #[arg(
+        long,
+        value_name = "ARGS|OFF",
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::catkin::values::off_completer(),
+        display_order = OWN + 6
+    )]
+    pub make_args: Option<String>,
+
+    /// `--catkin-make-args` of catkin config, in one line
+    #[arg(
+        long,
+        value_name = "ARGS|OFF",
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::catkin::values::off_completer(),
+        display_order = OWN + 7
+    )]
+    pub catkin_make_args: Option<String>,
+
+    /// Any other key of the configuration, by its name, with the value to set it to, or off; may be repeated
+    #[arg(
+        long,
+        value_names = ["KEY", "VALUE"],
+        num_args = 2,
+        action = clap::ArgAction::Append,
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::catkin::values::option_completer(),
         display_order = OWN + 8
     )]
     pub option: Vec<String>,

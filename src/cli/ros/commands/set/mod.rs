@@ -10,9 +10,11 @@
 //! offers for it, is in [`values`]. The shell completion is written for a user
 //! by `rbm set completion`, which lives in
 //! [`crate::cli::completions`]; the defaults of colcon by `rbm set colcon`,
-//! which is [`colcon`]; and systemd in WSL by `rbm set wsl`, which is [`wsl`].
+//! which is [`colcon`], and of catkin for one workspace by `rbm set catkin`,
+//! which is [`catkin`]; and systemd in WSL by `rbm set wsl`, which is [`wsl`].
 
 // The completion engine attaches the completers to the flags of the command.
+pub(in crate::cli) mod catkin;
 pub(in crate::cli) mod colcon;
 pub(in crate::cli) mod panel;
 pub(in crate::cli) mod values;

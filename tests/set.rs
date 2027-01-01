@@ -643,6 +643,286 @@ fn the_defaults_of_the_machine_are_root_s_to_write() {
     }
 }
 
+/// A workspace with one package in it, for `rbm set catkin`.
+fn workspace() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let package = temp.path().join("src/demo");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.xml"),
+        "<package><name>demo</name></package>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("rbm.toml"),
+        "[[services]]\nname = \"talker\"\ncommand = \"rosrun demo talker\"\n",
+    )
+    .unwrap();
+    temp
+}
+
+/// `rbm set catkin` from `directory`, with the home directory of `directory`.
+fn catkin(directory: &Path, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rbm"));
+    command
+        .args(arguments)
+        .env("HOME", directory)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("SUDO_ASKPASS")
+        .current_dir(directory)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// What catkin writes into a file of its own, with nothing set.
+const CATKIN_DEFAULTS: &str = "authors: []\nblacklist: []\nbuild_space: build\ncatkin_make_args: \
+     []\ncmake_args: []\ndevel_layout: linked\ndevel_space: devel\nextend_path: null\nextends: \
+     null\ninstall: false\ninstall_space: install\nisolate_install: false\njobs_args: \
+     []\nlicenses:\n- TODO\nlog_space: logs\nmaintainers: []\nmake_args: []\nsource_space: \
+     src\nuse_env_cache: false\nuse_internal_make_jobserver: true\nwhitelist: []\n";
+
+#[test]
+fn the_configuration_of_catkin_is_written_into_its_workspace() {
+    let root = workspace();
+    let file = root
+        .path()
+        .join(".catkin_tools/profiles/default/config.yaml");
+
+    // Nothing set is said so, and nothing is made by looking.
+    let shown = catkin(root.path(), &["set", "catkin"]);
+    assert!(shown.status.success(), "{}", text(&shown));
+    assert_eq!(
+        format!("no configuration of catkin in {}\n", root.path().display()),
+        String::from_utf8_lossy(&shown.stdout)
+    );
+    assert!(!root.path().join(".catkin_tools").exists());
+
+    // As catkin keeps it: every key it has a word for, in its order.
+    let set = catkin(
+        root.path(),
+        &[
+            "set",
+            "catkin",
+            "--install",
+            "--jobs",
+            "4",
+            "--cmake-args",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "--buildlist",
+            "demo",
+            "--option",
+            "devel_layout",
+            "merged",
+        ],
+    );
+    assert!(set.status.success(), "{}", text(&set));
+    assert_eq!(
+        "authors: []\nblacklist: []\nbuild_space: build\ncatkin_make_args: []\ncmake_args:\n\
+         - -DCMAKE_BUILD_TYPE=Release\ndevel_layout: merged\ndevel_space: devel\nextend_path: \
+         null\nextends: null\ninstall: true\ninstall_space: install\nisolate_install: \
+         false\njobs_args:\n- -j4\nlicenses:\n- TODO\nlog_space: logs\nmaintainers: \
+         []\nmake_args: []\nsource_space: src\nuse_env_cache: false\n\
+         use_internal_make_jobserver: true\nwhitelist:\n- demo\n",
+        read(&file)
+    );
+    // What catkin keeps beside the file, where there was none of it.
+    assert!(root.path().join(".catkin_tools/CATKIN_IGNORE").is_file());
+    assert_eq!(
+        "active: default\n",
+        read(&root.path().join(".catkin_tools/profiles/profiles.yaml"))
+    );
+
+    // Shown again, as the flags are on a command line, in the order of the file.
+    let shown = catkin(root.path(), &["set", "catkin"]);
+    assert_eq!(
+        format!(
+            "{}\n  --cmake-args -DCMAKE_BUILD_TYPE=Release\n  --option devel_layout merged\n  \
+             --install\n  --jobs 4\n  --buildlist demo\n",
+            file.display()
+        ),
+        String::from_utf8_lossy(&shown.stdout)
+    );
+
+    // What is there already is said to be.
+    let again = catkin(root.path(), &["set", "catkin", "--install"]);
+    assert!(
+        text(&again).contains("already has these settings"),
+        "{}",
+        text(&again)
+    );
+
+    // Off is what catkin starts with, which is nothing set.
+    let off = catkin(
+        root.path(),
+        &[
+            "set",
+            "catkin",
+            "--install",
+            "off",
+            "--jobs",
+            "off",
+            "--cmake-args",
+            "off",
+            "--buildlist",
+            "off",
+            "--option",
+            "devel_layout",
+            "off",
+        ],
+    );
+    assert!(off.status.success(), "{}", text(&off));
+    assert_eq!(CATKIN_DEFAULTS, read(&file));
+    let shown = catkin(root.path(), &["set", "catkin"]);
+    assert_eq!(
+        format!("nothing set for catkin build in {}\n", file.display()),
+        String::from_utf8_lossy(&shown.stdout)
+    );
+}
+
+#[test]
+fn the_profile_catkin_has_active_is_the_one_configured() {
+    let root = workspace();
+    let tools = root.path().join(".catkin_tools");
+    for profile in ["robot", "default"] {
+        std::fs::create_dir_all(tools.join("profiles").join(profile)).unwrap();
+    }
+    std::fs::write(tools.join("profiles/profiles.yaml"), "active: robot\n").unwrap();
+    std::fs::write(
+        tools.join("profiles/default/config.yaml"),
+        "install: false\n",
+    )
+    .unwrap();
+
+    let set = catkin(root.path(), &["set", "catkin", "--install"]);
+    assert!(set.status.success(), "{}", text(&set));
+    let robot = read(&tools.join("profiles/robot/config.yaml"));
+    assert!(robot.starts_with("authors: []\n"), "{robot}");
+    assert!(robot.contains("\ninstall: true\n"), "{robot}");
+    // The other profile is left alone, and so is the one that is active.
+    assert_eq!(
+        "install: false\n",
+        read(&tools.join("profiles/default/config.yaml"))
+    );
+    assert_eq!(
+        "active: robot\n",
+        read(&tools.join("profiles/profiles.yaml"))
+    );
+}
+
+#[test]
+fn a_dry_run_plans_the_configuration_of_catkin_and_writes_nothing() {
+    let root = workspace();
+    let file = root
+        .path()
+        .join(".catkin_tools/profiles/default/config.yaml");
+    let planned = catkin(
+        root.path(),
+        &["set", "catkin", "--dry-run", "--install", "--jobs", "4"],
+    );
+    assert!(planned.status.success(), "{}", text(&planned));
+    let shown = text(&planned);
+    assert!(
+        shown.contains(&format!("Planned {}", file.display())),
+        "{shown}"
+    );
+    assert!(shown.contains("set: install: true"), "{shown}");
+    assert!(shown.contains("set: jobs_args: [-j4]"), "{shown}");
+    // Only what differs from what catkin starts with.
+    assert_eq!(2, shown.matches("\n      set:").count(), "{shown}");
+    assert!(!root.path().join(".catkin_tools").exists());
+}
+
+#[test]
+fn catkin_is_configured_for_the_workspace_of_the_file_named_and_never_for_a_user() {
+    let root = workspace();
+    let file = root
+        .path()
+        .join(".catkin_tools/profiles/default/config.yaml");
+    let elsewhere = home();
+    let config = root.path().join("rbm.toml");
+
+    // Outside every workspace, the file is named: catkin has none of a user's
+    // to fall back on.
+    let nowhere = catkin(elsewhere.path(), &["set", "catkin", "--install"]);
+    assert_eq!(Some(101), nowhere.status.code(), "{}", text(&nowhere));
+    assert!(
+        text(&nowhere).contains("name one with `--config FILE`"),
+        "{}",
+        text(&nowhere)
+    );
+
+    // From another directory, by the file that names the workspace.
+    let named = catkin(
+        elsewhere.path(),
+        &[
+            "set",
+            "catkin",
+            "--config",
+            config.to_str().unwrap(),
+            "--install",
+        ],
+    );
+    assert!(named.status.success(), "{}", text(&named));
+    assert!(read(&file).contains("\ninstall: true\n"), "{}", read(&file));
+    assert!(!elsewhere.path().join(".catkin_tools").exists());
+    let written = read(&file);
+
+    // Never for a user or the whole machine: catkin has no file for either.
+    for arguments in [
+        &["set", "catkin", "--user"][..],
+        &["set", "catkin", "--global"][..],
+        &["set", "--global", "catkin"][..],
+        &["--user", "set", "catkin"][..],
+    ] {
+        let refused = catkin(root.path(), arguments);
+        assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
+        assert!(
+            text(&refused).contains("configures the catkin of one workspace"),
+            "{}",
+            text(&refused)
+        );
+    }
+
+    // A key rbm does not know, and a value in the wrong shape for one it does.
+    for (arguments, told) in [
+        (
+            &["set", "catkin", "--option", "no_such_key", "on"][..],
+            "is not a key of the configuration of catkin",
+        ),
+        (
+            &["set", "catkin", "--option", "install", "maybe"][..],
+            "is not on or off",
+        ),
+        (
+            &["set", "catkin", "--jobs", "many"][..],
+            "a whole number, or off",
+        ),
+        (
+            &["set", "catkin", "--cmake-args", "-DA=\"unclosed"][..],
+            "a quote is not closed",
+        ),
+    ] {
+        let refused = catkin(root.path(), arguments);
+        assert_eq!(Some(101), refused.status.code(), "{arguments:?}");
+        assert!(text(&refused).contains(told), "{}", text(&refused));
+    }
+    // Nothing of it changed the file.
+    assert_eq!(written, read(&file));
+
+    // A file that is not a mapping of keys: catkin would stop at it.
+    std::fs::write(&file, "- a\n- b\n").unwrap();
+    let refused = catkin(root.path(), &["set", "catkin", "--install"]);
+    assert_eq!(Some(101), refused.status.code());
+    assert!(
+        text(&refused)
+            .contains("cannot be read as the configuration of catkin: it is not a mapping of keys"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!("- a\n- b\n", read(&file));
+}
+
 /// Whether `rbm set` has a completion to see to in `home`: where every shell
 /// of this machine has it already, it is neither asked for nor written.
 fn plans_the_completion(home: &Path) -> bool {

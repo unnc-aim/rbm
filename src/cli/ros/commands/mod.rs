@@ -123,6 +123,25 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                     own.dry_run |= plan.dry_run;
                     set::colcon::run(settings, &own, shell)
                 }
+                Some(SetCommand::Catkin {
+                    settings,
+                    config,
+                    user: own_user,
+                    global: own_global,
+                    plan,
+                }) => {
+                    no_other(*recommended, "catkin")?;
+                    // One workspace is configured, never a user or the machine.
+                    if own.user || own.global || *own_user || *own_global {
+                        return Err(CliError::with_help(
+                            "`rbm set catkin` configures the catkin of one workspace",
+                            "name its rbm.toml with `--config FILE`".to_string(),
+                        ));
+                    }
+                    own.config = config.clone();
+                    own.dry_run |= plan.dry_run;
+                    set::catkin::run(settings, &own, shell)
+                }
                 Some(SetCommand::Wsl { confirm }) => {
                     no_other(*recommended, "wsl")?;
                     own.force |= confirm.force;

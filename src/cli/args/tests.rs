@@ -421,6 +421,85 @@ fn set_colcon_takes_the_options_of_colcon_build() {
 }
 
 #[test]
+fn set_catkin_configures_the_workspace_of_one_file() {
+    fn catkin(arguments: &[&str]) -> Result<(CatkinSettings, Option<PathBuf>, bool), clap::Error> {
+        let mut all = vec!["rbm", "set", "catkin"];
+        all.extend(arguments);
+        let Commands::Set {
+            command:
+                Some(SetCommand::Catkin {
+                    settings,
+                    config,
+                    plan,
+                    ..
+                }),
+            ..
+        } = parse_from(all)?.command
+        else {
+            panic!("expected `set catkin`")
+        };
+        Ok((settings, config, plan.dry_run))
+    }
+
+    let (settings, config, dry_run) = catkin(&[
+        "--install",
+        "--isolate-install",
+        "off",
+        "--jobs",
+        "4",
+        "--buildlist",
+        "a",
+        "b",
+        "--skiplist",
+        "c",
+        "--cmake-args",
+        "-DA=1",
+        "--make-args",
+        "-j2",
+        "--catkin-make-args",
+        "tests",
+        "--option",
+        "devel_layout",
+        "merged",
+        "-c",
+        "ws/rbm.toml",
+        "-d",
+    ])
+    .unwrap();
+    assert_eq!(Some(Switch::On), settings.install);
+    assert_eq!(Some(Switch::Off), settings.isolate_install);
+    assert_eq!(Some("4".to_string()), settings.jobs);
+    assert_eq!(["a", "b"], settings.buildlist.as_slice());
+    assert_eq!(["c"], settings.skiplist.as_slice());
+    assert_eq!(Some("-DA=1".to_string()), settings.cmake_args);
+    assert_eq!(Some("-j2".to_string()), settings.make_args);
+    assert_eq!(Some("tests".to_string()), settings.catkin_make_args);
+    assert_eq!(["devel_layout", "merged"], settings.option.as_slice());
+    assert_eq!(Some(Path::new("ws/rbm.toml")), config.as_deref());
+    assert!(dry_run);
+
+    // The file is the one it names, or the one named before `set`, and its
+    // own wins. It is a file that is acted on, so a scope before `set` is
+    // taken, and refused where the command runs.
+    let options = |arguments: &[&str]| Options::from(&parse_from(arguments).unwrap()).unwrap();
+    assert_eq!(
+        Some(Path::new("ws/rbm.toml")),
+        options(&["rbm", "set", "catkin", "-c", "ws/rbm.toml"])
+            .config
+            .as_deref()
+    );
+    assert_eq!(
+        Some(Path::new("own.toml")),
+        options(&["rbm", "-c", "top.toml", "set", "catkin", "-c", "own.toml"])
+            .config
+            .as_deref()
+    );
+    let plain = options(&["rbm", "set", "catkin"]);
+    assert!(plain.config.is_none() && !plain.user && !plain.global);
+    assert!(options(&["rbm", "--user", "set", "catkin"]).user);
+}
+
+#[test]
 fn set_ros2_takes_the_three_variables_after_its_name() {
     fn ros2(arguments: &[&str]) -> Result<SetCommand, clap::Error> {
         let mut all = vec!["rbm", "set", "ros2"];
@@ -512,7 +591,7 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
         ),
         (
             vec!["rbm", "set", "--cmake-args", "-DA=1"],
-            "`--cmake-args` is an option of `rbm set colcon`, and goes after the name of the subcommand",
+            "`--cmake-args` is an option of `rbm set colcon` and `rbm set catkin`, and goes after the name of the subcommand",
         ),
         (
             vec!["rbm", "submodule", "--force"],
