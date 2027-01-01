@@ -342,16 +342,22 @@ fn colcon_defaults_go_into_the_one_file_colcon_reads() {
             "sequential",
             "--parallel-workers",
             "4",
+            "--event-handlers",
+            "console_direct+",
+            "console_cohesion-",
             "--cmake-args",
             "-DA=1 -DB=2",
             "--cmake-target",
             "install",
+            "--option",
+            "cmake-clean-cache",
+            "on",
         ],
     );
     assert!(set.status.success(), "{}", text(&set));
     assert_eq!(
-        "build:\n  symlink-install: true\n  executor: sequential\n  parallel-workers: 4\n  \
-         cmake-args: [-DA=1, -DB=2]\n  cmake-target: install\n",
+        "build:\n  symlink-install: true\n  executor: sequential\n  parallel-workers: 4\n  event-handlers: [console_direct+, console_cohesion-]\n  \
+         cmake-args: [-DA=1, -DB=2]\n  cmake-target: install\n  cmake-clean-cache: true\n",
         read(&file)
     );
 
@@ -359,9 +365,9 @@ fn colcon_defaults_go_into_the_one_file_colcon_reads() {
     let shown = set_colcon(home.path(), &["set", "colcon"]);
     assert_eq!(
         format!(
-            "{}\n  --symlink-install: true\n  --executor: sequential\n  \
-             --parallel-workers: 4\n  --cmake-args: [-DA=1, -DB=2]\n  \
-             --cmake-target: install\n",
+            "{}\n  --symlink-install\n  --executor sequential\n  \
+             --parallel-workers 4\n  --event-handlers console_direct+ console_cohesion-\n  \
+             --cmake-args -DA=1 -DB=2\n  --cmake-target install\n  --option cmake-clean-cache on\n",
             file.display()
         ),
         String::from_utf8_lossy(&shown.stdout)
@@ -376,6 +382,11 @@ fn colcon_defaults_go_into_the_one_file_colcon_reads() {
             "--symlink-install",
             "off",
             "--cmake-args",
+            "off",
+            "--event-handlers",
+            "off",
+            "--option",
+            "cmake-clean-cache",
             "off",
         ],
     );
@@ -531,6 +542,18 @@ fn a_file_colcon_cannot_read_is_refused_before_anything_is_written() {
         (
             &["set", "colcon", "--cmake-args", "-DA=\"unclosed"][..],
             "a quote is not closed",
+        ),
+        (
+            &["set", "colcon", "--option", "no-such-option", "on"][..],
+            "not an option of `colcon build`",
+        ),
+        (
+            &["set", "colcon", "--option", "cmake-clean-cache", "maybe"][..],
+            "is not on or off",
+        ),
+        (
+            &["set", "colcon", "--event-handlers", "console_std+"][..],
+            "is not an event handler of colcon",
         ),
     ] {
         let refused = set_colcon(home.path(), arguments);
@@ -1121,13 +1144,13 @@ fn a_dry_run_shows_the_panel_too_and_lists_what_would_be_written() {
 fn a_panel_longer_than_the_terminal_shows_a_page_at_a_time() {
     use support::{END, ESC};
 
-    // A row for each shell installed, beside the eighteen of the settings and
+    // A row for each shell installed, beside the nineteen of the settings and
     // the rows at the end: bash, and zsh and fish where they are.
     let shells = ["bash", "zsh", "fish"]
         .iter()
         .filter(|shell| support::which(shell).is_some())
         .count();
-    let rows = 18 + shells;
+    let rows = 19 + shells;
     let home = home();
     let shown = panel_pressing(
         home.path(),

@@ -150,6 +150,7 @@ fn complete_services(_: &OsStr) -> Vec<CompletionCandidate> {
 /// reads the line itself, candidates unfiltered: [`super::matching::ranked`]
 /// does the matching, as for every completer.
 pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
+    use crate::cli::ros::colcon::options::HANDLERS;
     use crate::cli::ros::colcon::{options, sources};
     use options::Takes;
     let escape = escape(line)?;
@@ -172,7 +173,7 @@ pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
         // An option written with its `=`: what it takes, and nothing for one
         // that is not among those rbm knows.
         Some(option) => {
-            options::named(option.trim_end_matches('=')).map_or(Takes::Text, |s| s.takes)
+            options::named(option.trim_end_matches('=')).map_or(Takes::Words, |s| s.takes)
         }
         // An option started by hand is completed as one.
         None if typed.starts_with('-') => return Some(every_option("")),
@@ -185,9 +186,14 @@ pub fn to_colcon(line: &[OsString]) -> Option<Vec<CompletionCandidate>> {
             .map(|workspace| sources::packages(&workspace.directory))
             .unwrap_or_default(),
         Takes::OneOf(words) => words.iter().map(|word| word.to_string()).collect(),
+        // Each of them, to switch on and to switch off.
+        Takes::Handlers => HANDLERS
+            .iter()
+            .flat_map(|(name, _, _)| [format!("{name}+"), format!("{name}-")])
+            .collect(),
         // Nothing is pending, as after `--symlink-install`: the options again.
         Takes::Nothing => return Some(every_option(&whole)),
-        Takes::Text => Vec::new(),
+        Takes::Number | Takes::Word | Takes::Words => Vec::new(),
     };
     Some(
         values
@@ -223,14 +229,14 @@ fn pending(before: &[OsString]) -> crate::cli::ros::colcon::options::Takes {
         };
         match options::named(word) {
             Some(setting) => {
-                taking = if carried && matches!(setting.takes, Takes::OneOf(_)) {
+                taking = if carried && setting.takes.one() {
                     Takes::Nothing
                 } else {
                     setting.takes
                 }
             }
-            // One word is all that `--executor` takes.
-            None if matches!(taking, Takes::OneOf(_)) => taking = Takes::Nothing,
+            // One word is all that `--executor` and the like take.
+            None if taking.one() => taking = Takes::Nothing,
             None => {}
         }
     }
@@ -343,7 +349,7 @@ pub fn scoping(words: &[OsString]) -> Selection {
 }
 
 /// The words of the command line being completed, after `--`.
-fn line() -> Vec<OsString> {
+pub(in crate::cli) fn line() -> Vec<OsString> {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     match words.iter().position(|word| word == "--") {
         Some(position) => words[position + 1..].to_vec(),
@@ -351,8 +357,22 @@ fn line() -> Vec<OsString> {
     }
 }
 
+/// The words of the command line before the one being completed, as
+/// `line()` has them.
+pub(in crate::cli) fn before() -> Vec<OsString> {
+    let line = line();
+    // The shells that name the word being completed count `rbm` as the first
+    // word, as `line()` has it; the others leave the word being completed last.
+    let before = std::env::var("_CLAP_COMPLETE_INDEX")
+        .ok()
+        .and_then(|index| index.parse::<usize>().ok())
+        .unwrap_or_else(|| line.len().saturating_sub(1))
+        .min(line.len());
+    line[..before].to_vec()
+}
+
 /// The workspace the command line being completed selects.
-fn selected(words: &[OsString]) -> Option<Workspace> {
+pub(in crate::cli) fn selected(words: &[OsString]) -> Option<Workspace> {
     Some(match scoping(words) {
         Selection::Nearest => Workspace::nearest(&std::env::current_dir().ok()?).ok()?,
         Selection::Config(path) => Workspace::open(&path).ok()?,
@@ -523,8 +543,11 @@ mod tests {
             colcon("rbm build -- --executor=parallel --cmake-c").unwrap()
         );
         // An option that takes anything else is left to be typed, as is one
-        // that rbm does not know.
-        assert_eq!(Some(Vec::new()), colcon("rbm build -- --build-base out "));
+        // that rbm does not know; one word given, the options come again.
+        assert_eq!(
+            colcon("rbm build -- --symlink-install "),
+            colcon("rbm build -- --build-base out ")
+        );
         assert_eq!(Some(Vec::new()), colcon("rbm build -- --cmake-args=x"));
         assert_eq!(Some(Vec::new()), colcon("rbm build -- --unknown=x"));
     }

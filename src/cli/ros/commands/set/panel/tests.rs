@@ -116,6 +116,7 @@ fn the_panel_lists_every_setting_with_what_the_files_have() {
             ("--continue-on-error", "unset"),
             ("--executor", "unset"),
             ("--parallel-workers", "4"),
+            ("--event-handlers", "unset"),
             ("--cmake-args", "-DA=1 -DB=2"),
             ("--cmake-target", "unset"),
             ("Shell completion", ""),
@@ -373,6 +374,10 @@ fn what_is_typed_for_a_setting_comes_back_as_its_file_will_have_it() {
         Some("-DA=1 '-DB=2 3'".to_string()),
         cmake_args(r#"-DA=1 "-DB=2 3""#).unwrap()
     );
+    assert_eq!(
+        Some("console_direct+ summary-".to_string()),
+        event_handlers("console_direct+ summary-").unwrap()
+    );
     // What makes no sense to them is said where it is typed.
     let error = domain("x").unwrap_err();
     assert!(
@@ -383,6 +388,12 @@ fn what_is_typed_for_a_setting_comes_back_as_its_file_will_have_it() {
     let error = workers("x").unwrap_err();
     assert!(
         error.message().contains("a whole number, or off"),
+        "{}",
+        error.message()
+    );
+    let error = event_handlers("console_std+").unwrap_err();
+    assert!(
+        error.message().contains("is not an event handler"),
         "{}",
         error.message()
     );

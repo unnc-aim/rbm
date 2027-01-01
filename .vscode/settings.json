@@ -86,6 +86,7 @@
     "gpgkey",
     "HEALTHCHECK",
     "indexmap",
+    "jobserver",
     "journalctl",
     "keyid",
     "keyout",

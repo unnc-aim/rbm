@@ -332,8 +332,8 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
     assert_eq!(
         concat!(
             "--symlink-install\n--merge-install\n--continue-on-error\n--executor\n",
-            "--parallel-workers\n--cmake-args\n--cmake-target\n--dry-run\n--global\n",
-            "--color\n--verbose\n--quiet\n--help"
+            "--parallel-workers\n--event-handlers\n--cmake-args\n--cmake-target\n--option\n",
+            "--dry-run\n--global\n--color\n--verbose\n--quiet\n--help"
         ),
         offered("bash", &fixture.root, &["rbm", "set", "colcon", "--"])
     );
@@ -806,8 +806,10 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
     let options = ask("bash", &["rbm", "set", "colcon", ""]);
     for option in [
         "--symlink-install",
+        "--event-handlers",
         "--executor",
         "--cmake-args",
+        "--option",
         "--global",
         "--dry-run",
     ] {
@@ -839,16 +841,94 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
         "off",
         ask("bash", &["rbm", "set", "colcon", "--cmake-target", "o"])
     );
+    // The event handlers, each to switch on and to switch off; what fits is
+    // matched by its letters in order, as elsewhere.
+    let handlers = ask("bash", &["rbm", "set", "colcon", "--event-handlers", ""]);
+    assert!(
+        handlers
+            .lines()
+            .all(|handler| handler.ends_with(['+', '-'])),
+        "{handlers}"
+    );
+    assert!(handlers.contains("console_direct+"), "{handlers}");
+    assert_eq!(
+        "console_cohesion+\nconsole_cohesion-",
+        ask(
+            "bash",
+            &["rbm", "set", "colcon", "--event-handlers", "console_co"]
+        )
+    );
+
+    // Any other option by the name its key has in the file, then what it takes.
+    let names = ask("bash", &["rbm", "set", "colcon", "--option", ""]);
+    for name in [
+        "build-base",
+        "executor",
+        "event-handlers",
+        "packages-select",
+        "cmake-clean-cache",
+        "mixin",
+    ] {
+        assert!(names.lines().any(|line| line == name), "{names}");
+    }
+    assert_eq!(
+        "on\noff",
+        ask(
+            "bash",
+            &["rbm", "set", "colcon", "--option", "cmake-clean-cache", ""]
+        )
+    );
+    assert_eq!(
+        "parallel\nsequential\noff",
+        ask(
+            "bash",
+            &["rbm", "set", "colcon", "--option", "executor", ""]
+        )
+    );
+    assert_eq!(
+        "off",
+        ask(
+            "bash",
+            &["rbm", "set", "colcon", "--option", "build-base", "o"]
+        )
+    );
+    assert_eq!(
+        "summary+\nsummary-",
+        ask(
+            "bash",
+            &[
+                "rbm",
+                "set",
+                "colcon",
+                "--option",
+                "event-handlers",
+                "summary"
+            ]
+        )
+    );
+    // What each does is told as well.
+    assert!(
+        ask("zsh", &["rbm", "set", "colcon", "--option", ""])
+            .contains("build-base\tThe base path for all build directories (default: build)\n"),
+        "{}",
+        ask("zsh", &["rbm", "set", "colcon", "--option", ""])
+    );
 
     // What the file has set is said to be: by on, and by the value there.
     fs::create_dir_all(temp.path().join(".colcon")).expect("create the directory of colcon");
     fs::write(
         temp.path().join(".colcon/defaults.yaml"),
-        "build:\n  symlink-install: true\n  executor: sequential\n",
+        concat!(
+            "build:\n  symlink-install: true\n  executor: sequential\n",
+            "  event-handlers: [console_direct+]\n  cmake-clean-cache: true\n"
+        ),
     )
     .expect("write the defaults of colcon");
     let home = temp.path().to_str().expect("the path is UTF-8");
-    let in_file = |flag: &str| {
+    let in_file = |words: &'static [&'static str]| {
+        let mut line = vec!["rbm", "set", "colcon"];
+        line.extend_from_slice(words);
+        line.push("");
         answer(
             "zsh",
             temp.path(),
@@ -857,7 +937,7 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
                 ("COLCON_DEFAULTS_FILE", ""),
                 ("COLCON_HOME", ""),
             ],
-            &["rbm", "set", "colcon", flag, ""],
+            &line,
         )
     };
     assert_eq!(
@@ -866,7 +946,7 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
             "\n",
             "off\ttake it out of the file"
         ),
-        in_file("--symlink-install")
+        in_file(&["--symlink-install"])
     );
     assert_eq!(
         concat!(
@@ -876,7 +956,37 @@ fn set_colcon_offers_on_and_off_and_what_colcon_takes() {
             "\n",
             "off\ttake it out of the file"
         ),
-        in_file("--executor")
+        in_file(&["--executor"])
+    );
+    assert_eq!(
+        concat!(
+            "console_direct+\ton: the output of a package as it comes, as in the file",
+            "\nconsole_direct-\toff: the output of a package as it comes\n"
+        ),
+        in_file(&["--event-handlers"])
+            .lines()
+            .filter(|line| line.starts_with("console_direct"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    );
+    assert_eq!(
+        concat!(
+            "on\tmake it the default, as in the file",
+            "\n",
+            "off\ttake it out of the file"
+        ),
+        in_file(&["--option", "cmake-clean-cache"])
+    );
+    let names = in_file(&["--option"]);
+    assert!(
+        names.contains(
+            "cmake-clean-cache\tRemove the CMake cache before the build, as in the file\n"
+        ),
+        "{names}"
+    );
+    assert!(
+        names.contains("build-base\tThe base path for all build directories (default: build)\n"),
+        "{names}"
     );
 }
 

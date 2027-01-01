@@ -11,6 +11,7 @@ use clap::builder::StyledStr;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 
 use crate::cli::error::{CliError, CliResult};
+use crate::cli::ros::yaml::Value;
 
 /// The defaults of the three flags.
 pub(super) const DEFAULTS: [(&str, &str); 3] = [
@@ -111,6 +112,53 @@ pub fn localhost_only_completer() -> ArgValueCompleter {
             .map(|(value, told)| candidate(value, told, in_shell.as_deref() == Some(value)))
             .collect()
     })
+}
+
+/// A value with what tells it apart, and the remark that the file has it.
+pub(super) fn in_the_file(value: &str, told: &str, now: bool) -> CompletionCandidate {
+    let help = if now {
+        format!("{told}, as in the file")
+    } else {
+        told.to_string()
+    };
+    CompletionCandidate::new(value).help(Some(StyledStr::from(help)))
+}
+
+/// A word as it is typed on a command line: as it is where nothing would
+/// split it, in single quotes where a space or a quote is in it.
+pub(super) fn quoted(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word.chars().all(|character| {
+            character.is_ascii_alphanumeric() || "_./:=@%^+,-".contains(character)
+        });
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// A list of a file as its words are typed on a command line; `None` where
+/// the value is no list of scalars.
+pub(super) fn as_typed(value: &Value) -> Option<String> {
+    let Value::Seq(items) = value else {
+        return None;
+    };
+    let words = items
+        .iter()
+        .map(|item| match item {
+            Value::Str(word) => Some(word.clone()),
+            Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null => Some(item.shown()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(
+        words
+            .iter()
+            .map(|word| quoted(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// A completer that offers its candidates whatever was typed.

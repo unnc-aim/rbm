@@ -817,7 +817,7 @@ pub enum SetCommand {
         #[command(subcommand)]
         command: CompletionCommand,
     },
-    /// Set defaults for `colcon build`: ~/.colcon/defaults.yaml, or the whole machine
+    /// Set the defaults of `colcon build`: ~/.colcon/defaults.yaml, or the whole machine
     Colcon {
         #[command(flatten)]
         settings: ColconSettings,
@@ -913,13 +913,24 @@ pub struct ColconSettings {
     )]
     pub parallel_workers: Option<String>,
 
+    /// `--event-handlers` of colcon build: what it prints during a build, each handler switched on with `+` at its end or off with `-`
+    #[arg(
+        long,
+        value_name = "HANDLER",
+        num_args = 1..,
+        action = clap::ArgAction::Append,
+        add = super::ros::commands::set::colcon::values::handlers_completer(),
+        display_order = OWN + 5
+    )]
+    pub event_handlers: Vec<String>,
+
     /// `--cmake-args` of colcon build, in one line; it takes what follows, so it goes last
     #[arg(
         long,
         value_name = "ARGS|OFF",
         allow_hyphen_values = true,
         add = super::ros::commands::set::colcon::values::off_completer(),
-        display_order = OWN + 5
+        display_order = OWN + 6
     )]
     pub cmake_args: Option<String>,
 
@@ -928,9 +939,21 @@ pub struct ColconSettings {
         long,
         value_name = "TARGET|OFF",
         add = super::ros::commands::set::colcon::values::off_completer(),
-        display_order = OWN + 6
+        display_order = OWN + 7
     )]
     pub cmake_target: Option<String>,
+
+    /// Any other option of colcon build, by the name its key has in the file of defaults, with the value to set it to, or off; may be repeated
+    #[arg(
+        long,
+        value_names = ["OPTION", "VALUE"],
+        num_args = 2,
+        action = clap::ArgAction::Append,
+        allow_hyphen_values = true,
+        add = super::ros::commands::set::colcon::values::option_completer(),
+        display_order = OWN + 8
+    )]
+    pub option: Vec<String>,
 }
 
 #[derive(Debug, Clone, Subcommand)]

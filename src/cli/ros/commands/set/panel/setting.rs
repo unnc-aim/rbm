@@ -14,16 +14,8 @@ use super::{DOMAIN, Start};
 /// What a row says where the files have nothing of its setting.
 const UNSET: &str = "unset";
 
-/// The options of `colcon build`, each with what it takes.
-pub(super) const COLCON: [(&str, Rule); 7] = [
-    ("--symlink-install", Rule::Flag),
-    ("--merge-install", Rule::Flag),
-    ("--continue-on-error", Rule::Flag),
-    ("--executor", Rule::Executor),
-    ("--parallel-workers", Rule::Workers),
-    ("--cmake-args", Rule::Words),
-    ("--cmake-target", Rule::Word),
-];
+/// The options of `colcon build` with a row, each with what it takes.
+pub(super) use super::super::colcon::values::FLAGS as COLCON;
 
 /// A row of the panel.
 pub(super) enum Part {
@@ -370,6 +362,7 @@ pub(super) fn about(option: &str) -> &'static str {
         "--continue-on-error" => "on builds the other packages after one fails",
         "--executor" => "how many packages colcon builds at once",
         "--parallel-workers" => "how many packages are built at once, 0 for no limit",
+        "--event-handlers" => "what colcon prints during a build, each handler with + or -",
         "--cmake-args" => "what colcon passes to cmake, as on the command line",
         "--cmake-target" => "what cmake is asked to build, in place of all",
         _ => "",
@@ -398,6 +391,14 @@ pub(super) fn answers(option: &str) -> Vec<Answer> {
                 Answer::unset(),
             ]
         }
+        "--event-handlers" => vec![
+            Answer::set("console_direct+", "the output of a package as it comes"),
+            Answer::set(
+                "console_cohesion- console_direct+",
+                "the output as it comes, not kept together until the package ends",
+            ),
+            Answer::unset(),
+        ],
         _ => vec![Answer::unset()],
     }
 }
@@ -430,6 +431,10 @@ pub(super) fn rmw(text: &str) -> CliResult<Option<String>> {
 
 pub(super) fn workers(text: &str) -> CliResult<Option<String>> {
     of_colcon(Rule::Workers, text)
+}
+
+pub(super) fn event_handlers(text: &str) -> CliResult<Option<String>> {
+    of_colcon(Rule::Handlers, text)
 }
 
 pub(super) fn cmake_args(text: &str) -> CliResult<Option<String>> {

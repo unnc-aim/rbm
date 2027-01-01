@@ -1,7 +1,7 @@
 //! `rbm set` with no subcommand: a panel over what a shell needs for ROS 2.
 //!
 //! Every setting is a row with what the files have now: the three DDS
-//! variables, the seven options of `colcon build` whose default rbm sets, and
+//! variables, the eight options of `colcon build` whose default rbm sets, and
 //! the completion of each shell of the machine. Enter changes the row under
 //! the cursor, and nothing is written until the panel is saved, on its row or
 //! with Ctrl+S. Three rows set every setting at once: the values rbm
@@ -19,17 +19,18 @@ use crate::cli::args::{CompletionShell, Options};
 use crate::cli::completions::{self, Account, Environment, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
-use crate::cli::ros::colcon::defaults::{Value, key};
+use crate::cli::ros::colcon::defaults::key;
 use crate::cli::ros::config::Workspace;
 use crate::cli::ros::inspect::distro::{Distro, ROS_ROOT};
 use crate::cli::ros::terminal::{Done, Row, Terminal, prompt};
+use crate::cli::ros::yaml::Value;
 use crate::cli::shell::Shell;
 
 use super::{colcon, values, wsl};
 use colcon::values::Rule;
 use setting::{
     Answer, COLCON, Part, Setting, Staged, Target, about, answers, cmake_args, cmake_target,
-    domain, domains, rmw, workers,
+    domain, domains, event_handlers, rmw, workers,
 };
 use wsl::Systemd;
 
@@ -200,14 +201,17 @@ impl<'a> Panel<'a> {
         for (option, rule) in COLCON {
             let (target, about) = (Target::Colcon(option, rule), about(option));
             let now = rule.shown((current.option)(option).as_ref());
-            // A flag and the executor are chosen; what takes a word is typed
+            // A flag and the executor are chosen; what takes more is typed
             // too, with the answers under it.
             let setting = match rule {
-                Rule::Flag | Rule::Executor => {
+                Rule::Flag | Rule::OneOf(_) => {
                     Setting::picked(target, option, about, now, answers(option))
                 }
                 Rule::Workers => {
                     Setting::typed(target, option, about, now, workers, answers(option))
+                }
+                Rule::Handlers => {
+                    Setting::typed(target, option, about, now, event_handlers, answers(option))
                 }
                 Rule::Words => {
                     Setting::typed(target, option, about, now, cmake_args, answers(option))

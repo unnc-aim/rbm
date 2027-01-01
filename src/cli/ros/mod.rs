@@ -27,6 +27,7 @@
 //! - [`colcon`] is the build tool of a workspace: the options of its `build`,
 //!   the packages in the sources, the package a service's command runs, and
 //!   the defaults it reads.
+//! - [`yaml`] is a YAML document as the defaults of colcon are read and written.
 //! - [`terminal`] asks on the terminal, and shows what changed.
 
 pub(super) mod colcon;
@@ -36,6 +37,7 @@ mod deploy;
 mod health;
 mod inspect;
 mod terminal;
+mod yaml;
 
 use crate::cli::args::{Commands, Options};
 use crate::cli::error::CliResult;

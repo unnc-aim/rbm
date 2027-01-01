@@ -390,6 +390,34 @@ fn set_colcon_takes_the_options_of_colcon_build() {
     assert!(!global);
     // An executor colcon does not have is refused.
     assert!(colcon(&["--executor", "bogus"]).is_err());
+
+    // The event handlers, as many as named, up to the next option; and any
+    // other option by its name, in a pair with what it takes.
+    let (settings, _, _) = colcon(&[
+        "--event-handlers",
+        "console_cohesion-",
+        "console_direct+",
+        "--option",
+        "cmake-clean-cache",
+        "on",
+        "--option",
+        "cmake-args",
+        "-DA=1",
+        "--cmake-target",
+        "install",
+    ])
+    .unwrap();
+    assert_eq!(
+        ["console_cohesion-", "console_direct+"],
+        settings.event_handlers.as_slice()
+    );
+    assert_eq!(
+        ["cmake-clean-cache", "on", "cmake-args", "-DA=1"],
+        settings.option.as_slice()
+    );
+    assert_eq!(Some("install".to_string()), settings.cmake_target);
+    // A pair is two words.
+    assert!(colcon(&["--option", "cmake-clean-cache"]).is_err());
 }
 
 #[test]
@@ -481,6 +509,10 @@ fn an_option_before_its_subcommand_is_refused_with_a_tip() {
         (
             vec!["rbm", "set", "--symlink-install"],
             "`--symlink-install` is an option of `rbm set colcon`, and goes after the name of the subcommand",
+        ),
+        (
+            vec!["rbm", "set", "--cmake-args", "-DA=1"],
+            "`--cmake-args` is an option of `rbm set colcon`, and goes after the name of the subcommand",
         ),
         (
             vec!["rbm", "submodule", "--force"],

@@ -17,7 +17,8 @@ use crate::cli::args::{ColconSettings, Options};
 use crate::cli::completions::{Account, current_account};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
-use crate::cli::ros::colcon::defaults::{self, Edit, MACHINE, Unreadable, VARIABLE, Value};
+use crate::cli::ros::colcon::defaults::{self, Edit, MACHINE, Unreadable, VARIABLE};
+use crate::cli::ros::yaml::Value;
 use crate::cli::shell::Shell;
 
 use super::{Syntax, rewrite, updated};
@@ -70,7 +71,9 @@ pub(in crate::cli) fn check(options: &Options, shell: &Shell) -> CliResult<()> {
 /// here, as it is when something is written into it.
 pub(in crate::cli) fn set_now(options: &Options) -> CliResult<IndexMap<String, Value>> {
     let path = file(options)?;
-    let document = Value::parse(&read(&path)?).map_err(|unreadable| refused(&path, unreadable))?;
+    let document = Value::parse(&read(&path)?)
+        .map_err(Unreadable::from)
+        .map_err(|unreadable| refused(&path, unreadable))?;
     Ok(document.build().cloned().unwrap_or_default())
 }
 
@@ -158,10 +161,13 @@ fn write_file(
     rewrite(shell, options, account, path, &fresh, changes)
 }
 
-/// What the file has set for `colcon build` now.
+/// What the file has set for `colcon build` now, as `rbm set colcon` would be
+/// typed to write it.
 fn show(options: &Options, shell: &Shell) -> CliResult<()> {
     let path = file(options)?;
-    let document = Value::parse(&read(&path)?).map_err(|unreadable| refused(&path, unreadable))?;
+    let document = Value::parse(&read(&path)?)
+        .map_err(Unreadable::from)
+        .map_err(|unreadable| refused(&path, unreadable))?;
     let Some(block) = document.build().filter(|block| !block.is_empty()) else {
         shell.result(format!(
             "no defaults for colcon build in {}",
@@ -171,7 +177,7 @@ fn show(options: &Options, shell: &Shell) -> CliResult<()> {
     };
     shell.result(path.display());
     for (option, value) in block {
-        shell.result(format!("  --{}", Value::line(option, value)));
+        shell.result(format!("  {}", values::typed(option, value)));
     }
     Ok(())
 }
