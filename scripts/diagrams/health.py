@@ -1,4 +1,4 @@
-"""Health checks: starting, healthy and unhealthy, as Docker counts them."""
+"""Health checks: starting, healthy and unhealthy."""
 
 import html
 import os
@@ -66,9 +66,9 @@ if __name__ == "__main__":
     draw().write(
         out,
         "health",
-        "Health, as Docker counts it",
-        "A service with health checks is starting until a run of its checks passes, then healthy; retries failed runs in a row,"
-        " or a line marked log_unhealthy, make it unhealthy, and the next passed run makes it healthy again. A failed run inside"
+        "Health, as rbm counts it",
+        "A service with a health check is starting until a run of its test passes, then healthy; retries failed runs in a row"
+        " make it unhealthy, and the next passed run makes it healthy again. A failed run inside"
         " start_period is not counted. rbm apply waits for healthy; status and doctor say it."
         " Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.",
         "State machine · health checks",

@@ -2074,9 +2074,9 @@ fn under_launchd_what_a_service_requires_is_started_before_it() {
 }
 
 /// A check that passes at once, counted as unhealthy from one failed run.
-const CHECK_PASSES: &str = "[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 0\"\n";
+const CHECK_PASSES: &str = "healthcheck.interval = \"1s\"\nhealthcheck.retries = 1\nhealthcheck.test = [\"CMD-SHELL\", \"exit 0\"]\n";
 /// The same, failing.
-const CHECK_FAILS: &str = "[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n";
+const CHECK_FAILS: &str = "healthcheck.interval = \"1s\"\nhealthcheck.retries = 1\nhealthcheck.test = [\"CMD-SHELL\", \"exit 3\"]\n";
 
 #[test]
 fn apply_waits_for_a_service_with_checks_until_it_is_healthy() {
@@ -2129,7 +2129,7 @@ fn a_service_that_does_not_become_healthy_fails_apply_unless_nothing_is_waited_f
     let output = fixture.human.text();
     for line in [
         "Waiting for a.service to become healthy (at most 1s)",
-        "warning: a.service did not become healthy: 1 of 1 checks fail: command `exit 3` exited with status 3",
+        "warning: a.service did not become healthy: the check fails: command `exit 3` exited with status 3",
         "Finished 0 started, 1 restarted, 1 did not become healthy, 0 installed on demand, 0 kept running",
     ] {
         assert!(output.contains(line), "{line}\n{output}");

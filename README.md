@@ -4,7 +4,7 @@
 
 Boot Manager for ROS projects.
 
-`rbm` turns what a ROS workspace declares in one `rbm.toml` into services of the machine, systemd units on Linux and launchd daemons on macOS. They start on boot and come back after a failure, each after the ones it needs; `apply` brings the service manager in line with the file and removes only what the file owned. A single binary writes them and ships its own dynamic shell completion: on every Tab the installed script asks `rbm` for the candidates, so services, commands and options complete without regenerating any file. A service can say what makes it healthy, as a Docker health check does: a line in its log, a topic that is there, a port that answers. `apply` waits for it, and `status` and `doctor` say whether it is.
+`rbm` turns what a ROS workspace declares in one `rbm.toml` into services of the machine, systemd units on Linux and launchd daemons on macOS. They start on boot and come back after a failure, each after the ones it needs; `apply` brings the service manager in line with the file and removes only what the file owned. A single binary writes them and ships its own dynamic shell completion: on every Tab the installed script asks `rbm` for the candidates, so services, commands and options complete without regenerating any file. A service can say what makes it healthy: a line in its log, a topic that is publishing, a port that answers. `apply` waits for it, and `status` and `doctor` say whether it is.
 
 ---
 
@@ -20,7 +20,7 @@ Boot Manager for ROS projects.
 - **One file, many services** — a `[[services]]` table each, with dependencies and a user of its own, and under systemd settings for the `[Service]` section, all declarative.
 - **Easy to use** — `init` writes the file filled in from the machine, `add` fills it in from the packages of the workspace, `build` builds the package a service runs, `apply` deploys it, and `set` aligns the DDS environment of the shells with the services and sets the defaults of `colcon build`.
 - **Reconcile, don't replace** — `apply` restarts a service whose unit file changed, takes down what the file no longer has and leaves the rest running; a unit edited by hand is shown as a diff before it is replaced.
-- **Healthy, not just up** — a service says what makes it healthy, as a Docker `HEALTHCHECK` does: a line in its log, a topic that is there, a port that answers. `apply` waits for it, and `status` and `doctor` say it.
+- **Healthy, not just up** — a service says what makes it healthy in its `healthcheck`: a line in its log, a topic that is publishing, a port that answers. `apply` waits for it, and `status` and `doctor` say it.
 - **Multi-project friendly** — one `rbm.toml` per workspace, and `submodules` let one command cover a workspace and those below it.
 - **Safe by default** — a checksum in every unit, `--dry-run` on the commands that deploy, and as root only a file of root, or of the user who asked for root, is run.
 - **Zero magic** — ordinary systemd unit files and launchd plists, which `systemctl status` and `launchctl print` explain like any other service.
@@ -249,7 +249,7 @@ description = "ROS 2 demo: hears what the talker says"
 | `stop`            | `auto`         | `manual`: kept running by `apply`, `stop` and `uninstall` unless named                |
 | `enable`          | `true`         | Whether to start on boot                                                              |
 | `environment`     | of `[default]` | Variables on top of those of `[default]`, as `{ KEY = "value" }`                      |
-| `health`          | none           | What makes the service healthy: [Health checks](#health-checks)                       |
+| `healthcheck`     | none           | What makes the service healthy: [Health checks](#health-checks)                       |
 
 The [example configuration](docs/configuration.md#example-toml-configuration) shows a file with everything in use, and the reference every key: `options` and `unit` for systemd, `submodules`, `[systemd]` or `[launchd]`, and `[apply]`.
 
@@ -401,44 +401,36 @@ The defaults of colcon apply as well: an option written by [`rbm set build`](#de
 - A service whose unit file changed gets it again and is restarted where it runs; a unit edited by hand is shown as a diff before it is replaced.
 - A service that is active, and enabled, as its file wants already is left alone, and counted as running already.
 - A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled.
-- What was started is waited for, `confirm_sec` of `[apply]`, two seconds by default, and where a service says what makes it [healthy](#health-checks), until it is, at most `start_period + retries × interval` from the moment it was brought up. One that did not stay up, or become healthy, is said with how it ended or which checks fail, `rbm apply` exits with `101`, and the help names `rbm logs`. `--wait SEC` caps both waits.
+- What was started is waited for, `confirm_sec` of `[apply]`, two seconds by default, and where a service says what makes it [healthy](#health-checks), until it is, at most `start_period + retries × interval` from the moment it was brought up. One that did not stay up, or become healthy, is said with how it ended or why its check fails, `rbm apply` exits with `101`, and the help names `rbm logs`. `--wait SEC` caps both waits.
 
 `rbm install` writes the unit files and reloads systemd without starting anything, so that they can be inspected with `systemctl cat` first. `--dry-run` lists what would be done, and needs no root. The order of the steps is in [ARCHITECTURE.md](ARCHITECTURE.md#apply-step-by-step).
 
 ## Health checks
 
-A service that is up is not always ready: a driver node is active long before its bus is connected. A service says what makes it healthy, in the way of a Docker `HEALTHCHECK`, and rbm waits for it and reports it.
+A service that is up is not always ready: a driver node is active long before its bus is connected. A service says what makes it healthy in its `healthcheck`, and rbm waits for it and reports it.
 
 ```toml
 [[services]]
 name = "soem-bringup"
 command = "ros2 launch soem_bringup bringup.launch.py"
-
-[services.health]
-start_period_sec = 30    # a failed check this long after a start does not count
-
-[[services.health.checks]]
-log = "EtherCAT connected"       # a line of the log since the service was started
-
-[[services.health.checks]]
-log_unhealthy = "EtherCAT lost"  # a line that makes the service unhealthy at once
-
-[[services.health.checks]]
-topic = "/joint_states"          # a topic that is there
+healthcheck.test = ["LOG", "EtherCAT connected"]   # a line of the log since the service was started
+healthcheck.start_period = "30s"                   # a failed check this long after a start does not count
 ```
 
-A check is one key: `log`, `log_unhealthy`, `node`, `topic`, `service`, `action`, `port`, `url` or `command`. [The reference](docs/configuration.md#health--what-makes-a-service-healthy) has each, and the keys of `[services.health]`.
+`healthcheck` has `test`, `interval`, `timeout`, `retries` and `start_period`, with a duration as `30s`, `5m` or `1m30s`. The `test` is one command as a list: the first word names it and the rest are its arguments. `CMD` and `CMD-SHELL` run a program, or one line of shell where several are joined, and commands of rbm's own look at what the machine says: `LOG`, `PORT`, `URL`, and `ROS1-` or `ROS2-` before `NODE`, `TOPIC`, `SERVICE` or `ACTION`, as `ROS2-TOPIC`.
+
+[The reference](docs/configuration.md#healthcheck--what-makes-a-service-healthy) has each command and the other keys of `healthcheck`; a `[services.healthcheck]` table of its own reads the same.
 
 <picture>
    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/health-dark.png">
-   <img src="docs/diagrams/health.png" width="960" alt="A service with health checks is starting until a run of its checks passes, then healthy; retries failed runs in a row, or a line marked log_unhealthy, make it unhealthy, and the next passed run makes it healthy again. A failed run inside start_period is not counted. rbm apply waits for healthy; status and doctor say it. Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.">
+   <img src="docs/diagrams/health.png" width="960" alt="A service with a health check is starting until a run of its test passes, then healthy; retries failed runs in a row make it unhealthy, and the next passed run makes it healthy again. A failed run inside start_period is not counted. rbm apply waits for healthy; status and doctor say it. Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.">
 </picture>
 
-- Every check must pass, and one pass is healthy. A failed run counts, `retries` in a row make the service unhealthy, a line of `log_unhealthy` does so at once, and inside `start_period` a failure does not count: the service is starting.
-- `rbm apply` waits for a service it brought up: `confirm_sec` to stay up, then until it is healthy, at most `start_period + retries × interval` from the moment it was brought up. Where it is not, the command exits with `101` and names the checks that fail.
-- `rbm status` shows `HEALTHY`, `UNHEALTHY` or `STARTING` in a `HEALTH` column, with what fails in the hint, and `-` for a service without checks or one that is not running; `--json` has it as `health`. `rbm doctor` says it as well.
-- A `log` line is looked for since the service was started, so pair it with a `log_unhealthy` line for what the service prints when it loses what it had. The journal is read as `rbm status` runs, with no password asked: where it may not be read, the check says so.
-- The checks are run by the command that asks, at most once every `interval_sec`: nothing runs in the background. A ROS check asks the graph in the environment of the service, as its command runs, and so does a `command` check.
+- One `test`, and one pass is healthy. A failed run counts, `retries` in a row make the service unhealthy, and inside `start_period` a failure does not count: the service is starting.
+- `rbm apply` waits for a service it brought up: `confirm_sec` to stay up, then until it is healthy, at most `start_period + retries × interval` from the moment it was brought up. Where it is not, the command exits with `101` and says why the check fails.
+- `rbm status` shows `HEALTHY`, `UNHEALTHY` or `STARTING` in a `HEALTH` column, with what fails in the hint, and `-` for a service without a `healthcheck` or one that is not running; `--json` has it as `health`. `rbm doctor` says it as well.
+- A `LOG` check passes once its line is in the log since the service was started. The journal is read as `rbm status` runs, with no password asked: where it may not be read, the check says so.
+- The check is run by the command that asks, at most once every `interval`: nothing runs in the background. `CMD`, `CMD-SHELL` and the commands of ROS run in the environment of the service, after its `source_scripts`, as its own command does.
 
 ## Watching the services
 
@@ -565,7 +557,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 
 - **`init`** — Scaffolds a default `rbm.toml` in the current directory: notes on what a service can say and on the commands, a commented example of each kind of service, and `[default]` filled in with the ROS installation under `/opt/ros` and the `ROS_DOMAIN_ID` of the shell. The file names no account and no shell: the services run as whoever deploys them. Use `--force` to write it again, `--config FILE` to write elsewhere, `--minimal` for a short file without the notes, or `--demo` for a file that runs the two demo nodes of ROS 2, talker and listener. See [Init](#init).
 - **`install`** — Writes the unit files of the services named, or of the workspace, and reloads systemd; nothing is started, so that the files can be inspected with `systemctl cat` first. A service with a source script missing is skipped with a warning, and the others are still installed. A unit file in place as `rbm.toml` describes it is left as it is and said to be unchanged; with every one in place already, no password is asked for. Under launchd a plist in place comes up at the next boot by itself, so it is kept from it until `rbm apply`. **Requires root.**
-- **`apply`** — Brings the machine in line with `rbm.toml`: the unit files are written, the services started and enabled on boot, and a service that runs a unit file written again is restarted. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. Without a service named, what the file no longer defines is taken down first; only the units this file owns are touched. What was started or restarted is then waited for, two seconds by default as `confirm_sec` of `[apply]` says, and asked once whether it stayed up: a service that did not is said with how it ended, `rbm apply` exits with 101, and the help names `rbm logs` for it. Where a service says what makes it [healthy](#health-checks), it is waited for after that until it is, at most `start_period + retries × interval` from the moment it was brought up; one that is not is said with which of its checks fail, and fails `apply` the same way. `--wait SEC` caps both waits, and a dry run waits for nothing. To restart everything after a build, use `restart`. **Requires root.**
+- **`apply`** — Brings the machine in line with `rbm.toml`: the unit files are written, the services started and enabled on boot, and a service that runs a unit file written again is restarted. A service with `start = "manual"` is installed but not started, unless it is named; one with `enable = false` is started but not enabled. A service that is active, and enabled, as its file wants already is left alone, and counted as running already. Without a service named, what the file no longer defines is taken down first; only the units this file owns are touched. What was started or restarted is then waited for, two seconds by default as `confirm_sec` of `[apply]` says, and asked once whether it stayed up: a service that did not is said with how it ended, `rbm apply` exits with 101, and the help names `rbm logs` for it. Where a service says what makes it [healthy](#health-checks), it is waited for after that until it is, at most `start_period + retries × interval` from the moment it was brought up; one that is not is said with why its check fails, and fails `apply` the same way. `--wait SEC` caps both waits, and a dry run waits for nothing. To restart everything after a build, use `restart`. **Requires root.**
 - **`uninstall`** — Stops, disables and removes the services named, or of the workspace. From the workspace that registers submodules, their services are asked about first, unless the services are named; from inside one, it is the only one on the line. A service with `stop = "manual"` is kept unless `--all` is given or it is named. A service with neither a unit file in place nor anything systemd knows of it is not installed, and said so; with none installed, no password is asked for. **Requires root.**
 - **`prune`** — Git has `git prune` for what nothing refers to any more; `rbm prune` stops, disables and removes the units whose `rbm.toml` is gone, after a directory was moved or deleted. `--dry-run` lists them, and with nothing to prune no password is asked for. **Requires root.**
 - **`start`, `stop`, `restart`, `enable`, `disable`** — Act on the services named, or on a group of the workspace. A service that is as asked already, running, stopped, enabled or disabled, is left alone and said; where every one is, no password is asked for. **Require root.**
@@ -608,7 +600,7 @@ Completion is dynamic. Each installed file is a small registration script that a
 - An option that takes a value offers its values, not more options: `rbm set ros2 --rmw <Tab>` gives `cyclonedds` and `fastrtps`, `--domain-id` the default and the domain of this shell, `--localhost-only` `0` and `1`, with `--rmw=cy<Tab>` too.
 - A service completes by its beginning, by a word inside its name (`bri` for `soem-bringup`) or by scattered letters (`dlt` for `demo-nodes-py-listener`), from the nearest `rbm.toml` and its family.
 - `rbm install <Tab>` offers the services, as `start` does, and so do `apply` and `uninstall`: after a service the services again, as many as named, and the options of the command after `--`.
-- zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for.
+- zsh and fish show what each candidate is: a service by its description or its command, and by the file it comes from when that is another one, a value by what it stands for; bash lists the names only, as its completion can show nothing beside a word.
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the source scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace, where one takes a word, those words, `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
@@ -800,7 +792,7 @@ Its unit is not installed: it came into `rbm.toml` after the last `rbm apply`, o
 
 ### A service is `UNHEALTHY`
 
-`rbm status` says which of its checks fail, and `rbm logs` what it wrote. A check runs in the environment of the service: a `topic` that is there under another `ROS_DOMAIN_ID` is not there for it, and a `log` line is looked for since the service was started, so one it printed before its last start does not count.
+`rbm status` says why its check fails, and `rbm logs` what it wrote. The test runs in the environment of the service: a `TOPIC` that publishes under another `ROS_DOMAIN_ID` publishes nothing for it, and a `LOG` line is looked for since the service was started, so one it printed before its last start does not count.
 
 ### Does `apply` or `uninstall` touch my *other* projects?
 

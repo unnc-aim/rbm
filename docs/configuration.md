@@ -82,34 +82,45 @@ A service becomes `<name>.service`, a daemon called `<name>` under launchd. Only
 - **`stop = "manual"`** — "keep this running." `stop`, `disable`, `apply` and `uninstall` leave it running unless its configuration changed. To stop it anyway, name it or pass `--all`.
 - **`enable = false`** — started, but not on boot.
 
-## `health` — what makes a service healthy
+## `healthcheck` — what makes a service healthy
 
-A service is up when the service manager says so, and healthy when what it declares is there. `[services.health]` says what to look for, in the way of a Docker `HEALTHCHECK`: `rbm apply` waits for it, and `rbm status` and `rbm doctor` say whether it is. Without the table nothing is said of the health of a service.
+A service is up when the service manager says so, and healthy when what its `healthcheck` says is there: `rbm apply` waits for it, and `rbm status` and `rbm doctor` say whether it is. It is written inside the `[[services]]` table, as dotted keys or as one inline table; a `[services.healthcheck]` table of its own reads the same. Without it nothing is said of the health of a service.
 
-| Key                | Default | What it says                                                            |
-| ------------------ | ------- | ----------------------------------------------------------------------- |
-| `interval_sec`     | `10`    | How often the checks run, from `1` to `3600`                            |
-| `timeout_sec`      | `5`     | How long one run of the checks may take, from `1` to `300`              |
-| `retries`          | `3`     | Runs failed in a row before the service is unhealthy, from `1` to `100` |
-| `start_period_sec` | `0`     | A failed run this long after a start does not count, from `0` to `3600` |
+| Key            | Default | What it says                                              |
+| -------------- | ------- | --------------------------------------------------------- |
+| `test`         | needed  | The one command of the check, as a list: `["PORT", 8765]` |
+| `interval`     | `10s`   | How often the check runs                                  |
+| `timeout`      | `5s`    | How long one run of it may take                           |
+| `retries`      | `3`     | Runs failed in a row before the service is unhealthy      |
+| `start_period` | `0s`    | A failed run this long after a start does not count       |
 
-### `[[services.health.checks]]` — one check each
+A duration is whole seconds in `h`, `m` and `s`, as `30s`, `5m` or `1m30s`, at most `24h`; `interval` and `timeout` are at least `1s`.
 
-Every check is one key, and passes when what it names is there. The service is healthy when every check passes, and one pass makes it so.
+### The commands
 
-| Key             | Passes when                                                                                                                   |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `log`           | The service wrote a line with it since it was started                                                                         |
-| `log_unhealthy` | Never: a line with it makes the service unhealthy at once                                                                     |
-| `node`          | A node of that name is in the ROS graph                                                                                       |
-| `topic`         | A topic of that name is in the ROS graph                                                                                      |
-| `service`       | A service of that name is in the ROS graph                                                                                    |
-| `action`        | An action of that name is in the ROS graph, on ROS 2                                                                          |
-| `port`          | A port answers on this machine: a number for `127.0.0.1`, or `"HOST:PORT"`                                                    |
-| `url`           | An http address answers `200` to `399`, as `"http://localhost:8080/health"`; `https` is refused                               |
-| `command`       | A command exits with `0`, as a Docker `CMD` does: in the shell, the user and the environment of the service, in its directory |
+The first word of `test` names the command, in capitals, and the rest are its arguments, as `["ROS2-TOPIC", "/joint_states"]`: a command of ROS is the ROS, a hyphen, and what it asks.
 
-A value of `log`, `log_unhealthy`, `node`, `topic`, `service` or `action` may be a list, where any one of its words does: `topic = ["/joint_states", "/tf"]`. The checks of ROS ask the graph in the environment of the service, as its command runs; `action` is ROS 2 only. A check with no key or two, a `log` that names nothing, an `https` address and a number out of its range are refused when the file is read, with the place of the key.
+| Command                                | Passes when                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CMD`, a program and its arguments     | It exits with `0`: it runs after the `source_scripts` of the service, in its user, directory and environment, with the arguments as written |
+| `CMD-SHELL`, one line                  | The shell of the service reads it, and it exits with `0`                                                                                    |
+| `LOG`, a line                          | The service wrote a line with it since it was started                                                                                       |
+| `PORT`, a port                         | A port answers: a number for this machine, or `"HOST:PORT"`                                                                                 |
+| `URL`, an address                      | An http address answers `200` to `399`, as `"http://localhost:8080/health"`; `https` is left to a `CMD` with curl                           |
+| `ROS1-NODE`, `ROS2-NODE`, a name       | A node of that name is up                                                                                                                   |
+| `ROS1-TOPIC`, `ROS2-TOPIC`, a name     | A message of the topic comes, read with `ros2 topic echo -n1` or `rostopic echo -n1`                                                        |
+| `ROS1-SERVICE`, `ROS2-SERVICE`, a name | A service of that name is there                                                                                                             |
+| `ROS2-ACTION`, a name                  | An action of that name is there                                                                                                             |
+
+The commands of ROS ask the ROS 1 or the ROS 2 graph in the environment of the service, as its command runs, in the ROS its `source_scripts` set up; ROS 1 has no `ACTION`. A command that names nothing, an `https` address and a port out of its range are refused when the file is read, with the place of the word.
+
+`test` takes one command. Where several make a service healthy, one `CMD-SHELL` line joins them:
+
+```toml
+healthcheck.test = ["CMD-SHELL", "curl -sf http://localhost:8765/health && ros2 topic echo -n1 /joint_states"]
+```
+
+`rbm status` says why a check fails: `the check fails: port 8765 is closed`.
 
 ## Example TOML configuration
 
@@ -151,13 +162,10 @@ description = "ROS2 Foxglove Bridge"
 stop = "manual"
 # Optional: in place of the `source_scripts` of [default], for a globally installed package.
 source_scripts = ["/opt/ros/jazzy/setup.bash"]
-# What makes it healthy, as Docker's HEALTHCHECK has it: `rbm status` shows
-# where its checks stand, and `rbm apply` waits for it to become healthy.
-[services.health]
-start_period_sec = 10
-
-[[services.health.checks]]
-port = 8765
+# What makes it healthy: `rbm status` shows where its check stands, and `rbm apply`
+# waits for it to become healthy.
+healthcheck.test = ["PORT", 8765]
+healthcheck.start_period = "10s"
 
 # Example of a service that:
 #  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
@@ -210,4 +218,4 @@ description = "ROS 2 demo: hears what the talker says"
 unit.After = "talker.service"
 ```
 
-This demonstrates: where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `unit.After` for an order of one's own, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `[services.health]`, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes, which need nothing but a `name`, a `command` and a `description`.
+This demonstrates: where the units go, shared `[default]` settings, `requires` ordering, `options` for capabilities and CPU affinity, `unit.After` for an order of one's own, `stop = "manual"`, `start = "manual"`, `enable = false`, `source_scripts` of a service's own, `healthcheck`, `ROS_DOMAIN_ID` DDS isolation, `submodules`, and the demo nodes, which need nothing but a `name`, a `command` and a `description`.

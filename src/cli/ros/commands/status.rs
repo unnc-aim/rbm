@@ -1350,14 +1350,13 @@ mod tests {
         );
     }
 
-    /// Where the checks of a service stand, as `status` was told.
+    /// Where the check of a service stands, as `status` was told.
     fn verdict(state: health::State, failing: &[&str]) -> Verdict {
         Verdict {
             unit: String::new(),
             state,
             failing: failing.iter().map(|why| why.to_string()).collect(),
             failures: usize::from(state == health::State::Unhealthy) as u32 * 3,
-            total: failing.len().max(1),
             last: None,
             next: None,
         }
@@ -1368,7 +1367,7 @@ mod tests {
         let fixture = Fixture::new(concat!(
             "[[services]]\nname = \"talker\"\ncommand = \"a\"\n",
             "[[services]]\nname = \"listener\"\ncommand = \"b\"\n",
-            "[services.health]\n[[services.health.checks]]\nport = 8765\n",
+            "healthcheck.test = [\"PORT\", 8765]\n",
         ));
         let (shell, _human, result) = captured_shell();
         let family = fixture.family();
@@ -1395,7 +1394,7 @@ mod tests {
                 "Services: 2, Active: 2, Inactive: 0, Failed: 0\n",
                 "========================================================\n",
                 "  [00] [ACTIVE] <talker.service>   installed, enabled  -  -          Talker\n",
-                "  [01] [ACTIVE] <listener.service> installed, enabled  -  UNHEALTHY  Listener  1 of 1 checks fail: port 8765 is closed · rbm logs listener\n",
+                "  [01] [ACTIVE] <listener.service> installed, enabled  -  UNHEALTHY  Listener  the check fails: port 8765 is closed · rbm logs listener\n",
             ),
             result.text()
         );
@@ -1405,7 +1404,7 @@ mod tests {
     fn a_healthy_service_says_so_and_one_that_is_not_running_says_nothing_of_it() {
         let fixture = Fixture::new(concat!(
             "[[services]]\nname = \"talker\"\ncommand = \"a\"\n\n",
-            "[[services]]\nname = \"crasher\"\ncommand = \"b\"\n[services.health]\n[[services.health.checks]]\nport = 1\n",
+            "[[services]]\nname = \"crasher\"\ncommand = \"b\"\nhealthcheck.test = [\"PORT\", 1]\n",
         ));
         let (shell, _human, result) = captured_shell();
         let family = fixture.family();
@@ -1443,7 +1442,7 @@ mod tests {
         let fixture = Fixture::new(concat!(
             "[[services]]\nname = \"talker\"\ncommand = \"a\"\n",
             "[[services]]\nname = \"listener\"\ncommand = \"b\"\n",
-            "[services.health]\n[[services.health.checks]]\nport = 8765\n",
+            "healthcheck.test = [\"PORT\", 8765]\n",
         ));
         let (shell, _human, result) = captured_shell();
         let family = fixture.family();

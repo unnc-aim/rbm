@@ -1,8 +1,8 @@
 //! The shell of a service, as its unit runs it: a login shell that sources
 //! its scripts, in its directory, with its variables. The checks that look at
-//! ROS run its command line there, and a `command` check runs its line there.
-//! Every run is cut at a deadline, and what came out of it is read as it
-//! comes, so that a chatty program holds nothing up.
+//! ROS run its command line there, and `CMD`, `CMD-SHELL` and `TOPIC` run a
+//! program there. Every run is cut at a deadline, and what came out of it is
+//! read as it comes, so that a chatty program holds nothing up.
 
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::cli::ros::config::{Check, Dialect, Unit, dialect_of};
-use crate::cli::ros::deploy::unit::words;
+use crate::cli::ros::config::{Check, Dialect, Generation, Unit, dialect_of};
+use crate::cli::ros::deploy::unit::{sources, words};
 
 /// What a service keeps of the environment of whoever runs rbm: what a shell
 /// needs to source the scripts at all.
@@ -53,6 +53,29 @@ impl Env {
         if let Some(word) = word {
             command.arg("rbm").arg(word);
         }
+        self.at(command)
+    }
+
+    /// A program and its arguments as written, with no shell to read them,
+    /// in the shell of the service once its scripts are sourced; `argv` is
+    /// the program and its arguments.
+    pub(super) fn argv(&self, argv: &[String]) -> Command {
+        let dialect = dialect_of(&self.shell).unwrap_or(Dialect::Dot);
+        let (end, words) = dialect.hand_words(argv);
+        let mut command = Command::new(&self.shell);
+        command
+            .arg("-lc")
+            .arg(format!("{}{end}", sources(&self.scripts, dialect)));
+        if let Some(words) = words {
+            command.arg("rbm").args(words);
+        }
+        self.at(command)
+    }
+
+    /// Where a command of the service runs: in its directory, with its
+    /// variables and what a shell needs of the environment of whoever runs
+    /// rbm, and nothing else of it.
+    fn at(&self, mut command: Command) -> Command {
         command.env_clear();
         for variable in KEPT {
             if let Some(value) = std::env::var_os(variable) {
@@ -189,34 +212,19 @@ pub(super) fn names(said: &str) -> Vec<String> {
         .collect()
 }
 
-/// Which ROS a shell has, by what its `PATH` holds after the scripts are
-/// sourced: ROS 2 has `ros2`, ROS 1 has `rosnode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Generation {
-    Ros2,
-    Ros1,
-}
+/// What a shell says for a program it was told to look for first and has not:
+/// `asking` has it exit with 127 on that line, apart from what ROS says.
+const ABSENT: &str = "rbm: not on the PATH";
 
 impl Generation {
-    /// Which one the shell of `env` has, cut at `until`; `Err` says why
-    /// neither is there to be seen.
-    pub(super) fn of(env: &Env, until: Duration) -> Result<Self, String> {
-        const ASK: &str = "command -v ros2 >/dev/null 2>&1 && printf '2\\n'; command -v rosnode >/dev/null 2>&1 && printf '1\\n'; true";
-        let ran = run(env.command(ASK), until);
-        match &ran {
-            Ran::Ended(status, _, _) if status.success() => {
-                if ran.said().lines().any(|line| line.trim() == "2") {
-                    Ok(Self::Ros2)
-                } else if ran.said().lines().any(|line| line.trim() == "1") {
-                    Ok(Self::Ros1)
-                } else {
-                    Err(
-                        "neither `ros2` nor `rosnode` is on the PATH after the source scripts"
-                            .to_string(),
-                    )
-                }
-            }
-            _ => Err(format!("the shell of the service {}", ran.why())),
+    /// Which ROS the check asks, as its command said: `ROS1-` or `ROS2-`.
+    pub(super) fn of(check: &Check) -> Self {
+        match check {
+            Check::Node(asked)
+            | Check::Topic(asked)
+            | Check::Service(asked)
+            | Check::Action(asked) => asked.generation,
+            _ => unreachable!("a check of ROS asks for a node, a topic, a service or an action"),
         }
     }
 
@@ -225,50 +233,72 @@ impl Generation {
     pub(super) fn listing(self, kind: Kind) -> Option<(&'static str, &'static str)> {
         match (self, kind) {
             (Self::Ros2, Kind::Node) => Some(("ros2", "node list")),
-            (Self::Ros2, Kind::Topic) => Some(("ros2", "topic list")),
             (Self::Ros2, Kind::Service) => Some(("ros2", "service list")),
             (Self::Ros2, Kind::Action) => Some(("ros2", "action list")),
             (Self::Ros1, Kind::Node) => Some(("rosnode", "list")),
-            (Self::Ros1, Kind::Topic) => Some(("rostopic", "list")),
             (Self::Ros1, Kind::Service) => Some(("rosservice", "list")),
             // ROS 1 has no actions to list from the command line.
             (Self::Ros1, Kind::Action) => None,
         }
     }
+
+    /// The call that reads one message of a topic, as this ROS spells it: the
+    /// program and its arguments before the name of the topic.
+    pub(super) fn reading(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Ros2 => ("ros2", "topic echo -n1"),
+            Self::Ros1 => ("rostopic", "echo -n1"),
+        }
+    }
 }
 
-/// What a check of ROS looks for.
+/// What a check of ROS asks ROS to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Node,
-    Topic,
     Service,
     Action,
 }
 
 impl Kind {
-    /// Whether the check asks ROS for something.
+    /// Whether the check asks ROS to list what it has.
     pub(super) fn is(check: &Check) -> bool {
-        matches!(
-            check,
-            Check::Node(_) | Check::Topic(_) | Check::Service(_) | Check::Action(_)
-        )
+        matches!(check, Check::Node(_) | Check::Service(_) | Check::Action(_))
     }
 
-    /// What the check asks ROS for.
+    /// What the check asks ROS to list.
     pub(super) fn of(check: &Check) -> Self {
         match check {
             Check::Node(_) => Self::Node,
-            Check::Topic(_) => Self::Topic,
             Check::Service(_) => Self::Service,
             Check::Action(_) => Self::Action,
-            _ => unreachable!("a check of ROS asks for a node, a topic, a service or an action"),
+            _ => unreachable!(
+                "a check that asks ROS to list looks for a node, a service or an action"
+            ),
         }
     }
 }
 
-/// The names of the `kind` of thing ROS has, read in the shell of `env`;
-/// `Err` says why they could not be had.
+/// Run a program of ROS with `arguments` in the shell of `env`, cut at
+/// `until`: the program is looked for first, and a shell without it says so
+/// on that line and exits with 127, apart from what ROS itself says; `Err`
+/// says why it is not there to run.
+fn asking(env: &Env, program: &str, arguments: &str, until: Duration) -> Result<Ran, String> {
+    let line = format!(
+        "command -v {program} >/dev/null 2>&1 || {{ printf '{ABSENT}\\n' >&2; exit 127; }}; {program} {arguments}"
+    );
+    let ran = run(env.command(&line), until);
+    let absent = matches!(&ran, Ran::Ended(status, _, complained) if status.code() == Some(127) && complained.lines().next() == Some(ABSENT));
+    match absent {
+        true => Err(format!(
+            "`{program}` is not on the PATH after the source scripts"
+        )),
+        false => Ok(ran),
+    }
+}
+
+/// The names of the `kind` of thing the ROS `generation` has, read in the
+/// shell of `env`; `Err` says why they could not be had.
 pub(super) fn listing(
     env: &Env,
     generation: Generation,
@@ -278,9 +308,27 @@ pub(super) fn listing(
     let Some((program, arguments)) = generation.listing(kind) else {
         return Err("ROS 1 lists no actions".to_string());
     };
-    let ran = run(env.command(&format!("{program} {arguments}")), until);
+    let ran = asking(env, program, arguments, until)?;
     match &ran {
-        Ran::Ended(status, _, _) if status.success() => Ok(names(ran.said())),
-        ran => Err(format!("`{program} {arguments}` {}", ran.why())),
+        ran if ran.passed() => Ok(names(ran.said())),
+        _ => Err(format!("`{program} {arguments}` {}", ran.why())),
+    }
+}
+
+/// Read one message of the topic `name` of the ROS `generation` in the shell
+/// of `env`, cut at `until` where none comes: `Ok` of how the run ended, and
+/// `Err` where it could not be asked, and why.
+pub(super) fn reading(
+    env: &Env,
+    generation: Generation,
+    name: &str,
+    until: Duration,
+) -> Result<Ran, String> {
+    let (program, before) = generation.reading();
+    let said = format!("{program} {before} {name}");
+    let ran = asking(env, program, &format!("{before} \"{name}\""), until)?;
+    match &ran {
+        Ran::Ended(status, _, _) if !status.success() => Err(format!("`{said}` {}", ran.why())),
+        _ => Ok(ran),
     }
 }

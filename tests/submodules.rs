@@ -470,7 +470,7 @@ fn status_says_where_the_checks_of_a_service_stand() {
         &file,
         text.replacen(
             "[[services]]\nname = \"base\"\ncommand = \"a\"\n",
-            "[[services]]\nname = \"base\"\ncommand = \"a\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\nhealthcheck.interval = \"1s\"\nhealthcheck.retries = 1\nhealthcheck.test = [\"CMD-SHELL\", \"exit 3\"]\n",
             1,
         ),
     )
@@ -483,9 +483,8 @@ fn status_says_where_the_checks_of_a_service_stand() {
     let shown = stdout(&status);
     assert!(
         shown.contains("UNHEALTHY")
-            && shown.contains(
-                "1 of 1 checks fail: command `exit 3` exited with status 3 · rbm logs base"
-            ),
+            && shown
+                .contains("the check fails: command `exit 3` exited with status 3 · rbm logs base"),
         "{shown}"
     );
     let driver = shown

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Health, as Docker counts it</title>
+  <title>Health, as rbm counts it</title>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -28,11 +28,11 @@
 <body>
   <div class="frame">
     <p class="eyebrow">State machine · health checks</p>
-    <h1>Health, as Docker counts it</h1>
+    <h1>Health, as rbm counts it</h1>
     <div class="diagram-container">
 <svg viewBox="0 0 960 364" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="health-title health-desc">
-<title id="health-title">Health, as Docker counts it</title>
-<desc id="health-desc">A service with health checks is starting until a run of its checks passes, then healthy; retries failed runs in a row, or a line marked log_unhealthy, make it unhealthy, and the next passed run makes it healthy again. A failed run inside start_period is not counted. rbm apply waits for healthy; status and doctor say it. Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.</desc>
+<title id="health-title">Health, as rbm counts it</title>
+<desc id="health-desc">A service with a health check is starting until a run of its test passes, then healthy; retries failed runs in a row make it unhealthy, and the next passed run makes it healthy again. A failed run inside start_period is not counted. rbm apply waits for healthy; status and doctor say it. Below, a terminal: rbm status with its HEALTH column, HEALTHY, UNHEALTHY, a dash and STARTING.</desc>
 <defs>
 <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
 </defs>

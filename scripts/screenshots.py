@@ -158,39 +158,24 @@ description = "ROS 2 demo: hears what the talker says"
 # enables the services for boot grows too wide for the image.
 ROBOT_WS_EXAMPLE = ROBOT_WS.split("# The demo nodes", 1)[0]
 # The same with what makes three services healthy: the bridge, which answers
-# on its port; the EtherCAT master, up long before its bus is, and unhealthy
-# where it says so itself; and the vision node, just started. Their
-# descriptions are short, so that the table of `rbm status` has room for
-# what fails.
+# on its port; the EtherCAT master, up long before its bus is, whose line
+# never comes; and the vision node, just started. Their descriptions are
+# short, so that the table of `rbm status` has room for what fails.
 ROBOT_WS_HEALTH = ROBOT_WS_EXAMPLE.replace(
     'source_scripts = ["/opt/ros/jazzy/setup.bash"]\n',
     'source_scripts = ["/opt/ros/jazzy/setup.bash"]\n'
     "\n"
-    "# What makes it healthy, as Docker's HEALTHCHECK has it: `rbm status` shows\n"
-    "# where its checks stand, and `rbm apply` waits for it to become healthy.\n"
-    "[services.health]\n"
-    "start_period_sec = 10\n"
-    "\n"
-    "[[services.health.checks]]\n"
-    "port = 8765\n").replace(
+    "# What makes it healthy: `rbm status` shows where its check stands, and `rbm apply`\n"
+    "# waits for it to become healthy.\n"
+    'healthcheck.test = ["PORT", 8765]\n'
+    'healthcheck.start_period = "10s"\n').replace(
     'options.AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN"\n',
     'options.AmbientCapabilities = "CAP_NET_RAW CAP_NET_ADMIN"\n'
-    "\n"
-    "[services.health]\n"
-    "start_period_sec = 30\n"
-    "\n"
-    "[[services.health.checks]]\n"
-    'log = "bus state"\n'
-    "\n"
-    "[[services.health.checks]]\n"
-    'log_unhealthy = "OP failed"\n').replace(
+    'healthcheck.start_period = "30s"\n'
+    'healthcheck.test = ["LOG", "all drives in OP"]\n').replace(
     'options.CPUAffinity = "1 2 3"  # Example of setting CPU affinity for a service\n',
     'options.CPUAffinity = "1 2 3"  # Example of setting CPU affinity for a service\n'
-    "\n"
-    "[services.health]\n"
-    "\n"
-    "[[services.health.checks]]\n"
-    "port = 9100\n").replace(
+    'healthcheck.test = ["PORT", 9100]\n').replace(
     'description = "ROS2 Foxglove Bridge"', 'description = "Foxglove bridge"').replace(
     'description = "ROS2 Simple Open EtherCAT Master Bringup"', 'description = "EtherCAT master"').replace(
     'description = "TongjiSuperPower/sp_vision_25 Auto Aim"', 'description = "Vision auto aim"')

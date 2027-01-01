@@ -244,6 +244,15 @@ fn between(word: &str, dollar: bool) -> String {
     }
 }
 
+/// The start of what the shell of a unit runs, in its dialect: each script
+/// sourced, and `&&` to what follows.
+pub(in crate::cli::ros) fn sources(scripts: &[PathBuf], dialect: Dialect) -> String {
+    scripts
+        .iter()
+        .map(|script| format!("{} {} && ", dialect.read(), quoted(script, dialect)))
+        .collect()
+}
+
 /// What the shell of a unit runs, in its dialect: the line, and the command
 /// when the shell takes it as the word after the line.
 pub(in crate::cli::ros) fn words(
@@ -251,12 +260,8 @@ pub(in crate::cli::ros) fn words(
     command: &str,
     dialect: Dialect,
 ) -> (String, Option<String>) {
-    let sources = scripts
-        .iter()
-        .map(|script| format!("{} {} && ", dialect.read(), quoted(script, dialect)))
-        .collect::<String>();
     let (end, word) = dialect.hand_over(command);
-    (format!("{sources}{end}"), word)
+    (format!("{}{end}", sources(scripts, dialect)), word)
 }
 
 /// A script as the shell reads its path literally: between double quotes,
@@ -297,6 +302,31 @@ impl Dialect {
             Dialect::Fish => (format!("exec bash -c {}", fish_quote(command)), None),
         }
     }
+
+    /// The end of the line, and the words when they travel as the parameters
+    /// after the line: a bash inside runs them as they are, each an argument
+    /// of its own and none read by the shell outside. Bash and the POSIX
+    /// shells pass their parameters on; Fish has none to give, so the words
+    /// are in the line, each between single quotes.
+    pub(in crate::cli::ros) fn hand_words(self, words: &[String]) -> (String, Option<&[String]>) {
+        match self {
+            Self::Source | Self::Dot => (
+                String::from("exec bash -c 'exec \"$@\"' rbm \"$@\""),
+                Some(words),
+            ),
+            Self::Fish => (
+                format!(
+                    "exec bash -c 'exec \"$@\"' rbm {}",
+                    words
+                        .iter()
+                        .map(|word| fish_quote(word))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+                None,
+            ),
+        }
+    }
 }
 
 /// Whether systemd takes `text` as it is between single quotes.
@@ -324,7 +354,7 @@ fn shell_quote(text: &str) -> String {
 
 /// Quote a word for Fish: between single quotes, where a backslash and a
 /// single quote are the only characters that need one.
-fn fish_quote(text: &str) -> String {
+pub(in crate::cli::ros) fn fish_quote(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('\'');
     for character in text.chars() {
@@ -849,6 +879,45 @@ command = "ros2 run power on"
             let output = run(shell, dialect, &[], "sh -c 'echo $PPID'");
             assert_eq!(
                 format!("{}\n", std::process::id()),
+                String::from_utf8_lossy(&output.stdout),
+                "{shell}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_are_handed_to_an_inner_bash_as_they_are_in_every_shell() {
+        // A `CMD` of a health check: a program and its arguments, each as
+        // written and none read by the shell outside, once its script was
+        // sourced; a space, a star, a dollar and a quote among them.
+        for (shell, dialect, script) in shells() {
+            let root = TempDir::new().unwrap();
+            std::fs::write(root.path().join("setup"), script).unwrap();
+            let scripts = [root.path().join("setup")];
+            let argv = [
+                "sh",
+                "-c",
+                "printf '[%s]\\n' \"from=$FROM_SETUP\" \"$@\"",
+                "x",
+                "a b",
+                "*",
+                "$HOME",
+                "it's",
+                "",
+            ]
+            .map(String::from);
+            let (end, words) = dialect.hand_words(&argv);
+            let mut process = std::process::Command::new(shell);
+            process
+                .arg("-c")
+                .arg(format!("{}{end}", sources(&scripts, dialect)));
+            if let Some(words) = words {
+                process.arg("rbm").args(words);
+            }
+            let output = process.output().expect("the shell runs the line");
+            assert!(output.status.success(), "{shell}: {output:?}");
+            assert_eq!(
+                "[from=1]\n[a b]\n[*]\n[$HOME]\n[it's]\n[]\n",
                 String::from_utf8_lossy(&output.stdout),
                 "{shell}"
             );

@@ -356,7 +356,7 @@ fn doctor_names_a_service_whose_checks_fail() {
         .unwrap()
         .replace(
             "[[services]]\nname = \"plain\"\ncommand = \"true\"\n",
-            "[[services]]\nname = \"plain\"\ncommand = \"true\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+            "[[services]]\nname = \"plain\"\ncommand = \"true\"\nhealthcheck.interval = \"1s\"\nhealthcheck.retries = 1\nhealthcheck.test = [\"CMD-SHELL\", \"exit 3\"]\n",
         );
     std::fs::write(workspace.join("rbm.toml"), text).unwrap();
     std::fs::write(
@@ -381,7 +381,7 @@ fn doctor_names_a_service_whose_checks_fail() {
     assert_eq!(Some(101), doctor.status.code(), "{said}");
     assert!(
         said.contains(
-            "[  error] plain.service is unhealthy: 1 of 1 checks fail: command `exit 3` exited with status 3\n               help: see what it wrote with `rbm logs plain`"
+            "[  error] plain.service is unhealthy: the check fails: command `exit 3` exited with status 3\n               help: see what it wrote with `rbm logs plain`"
         ),
         "{said}"
     );

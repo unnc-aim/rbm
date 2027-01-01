@@ -3,20 +3,17 @@
 //! ROS 1 and ROS 2 live the same way: every distribution has a prefix of its
 //! own, `/opt/ros/<name>` for the ones from the packages, with a `setup.bash`
 //! to source. That script is all a workspace needs from a distribution. Which
-//! generation it is only matters once rbm looks into packages, so the two are
-//! told apart here, in one place.
+//! generation it is only matters once rbm looks into packages or at what a
+//! service says makes it healthy, so the two are one type, `Generation`, that
+//! the file's keys name too.
 
 use std::path::{Path, PathBuf};
 
 /// Where the ROS packages install their distributions.
 pub const ROS_ROOT: &str = "/opt/ros";
 
-/// The generation of a ROS distribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Generation {
-    Ros1,
-    Ros2,
-}
+/// The generation of a ROS distribution, as the `ROS1-` or `ROS2-` of a `test` names it.
+pub use crate::cli::ros::config::Generation;
 
 /// One installed ROS distribution.
 #[derive(Debug, Clone, PartialEq, Eq)]

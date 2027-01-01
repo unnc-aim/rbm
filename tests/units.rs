@@ -765,7 +765,7 @@ fn apply_waits_for_a_service_with_health_checks_and_fails_where_it_is_not_health
         &file,
         text.replacen(
             "[[services]]\nname = \"base\"\ncommand = \"a\"\n",
-            "[[services]]\nname = \"base\"\ncommand = \"a\"\n[services.health]\ninterval_sec = 1\nretries = 1\n[[services.health.checks]]\ncommand = \"exit 3\"\n",
+            "[[services]]\nname = \"base\"\ncommand = \"a\"\nhealthcheck.interval = \"1s\"\nhealthcheck.retries = 1\nhealthcheck.test = [\"CMD-SHELL\", \"exit 3\"]\n",
             1,
         ),
     )
@@ -788,7 +788,7 @@ fn apply_waits_for_a_service_with_health_checks_and_fails_where_it_is_not_health
     );
     let said = stderr(&applied);
     for line in [
-        "warning: base.service did not become healthy: 1 of 1 checks fail: command `exit 3` exited with status 3",
+        "warning: base.service did not become healthy: the check fails: command `exit 3` exited with status 3",
         "error: 1 service did not become healthy\n\nhelp: see what it wrote with `rbm logs base`\n",
     ] {
         assert!(said.contains(line), "{said}");

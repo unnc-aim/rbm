@@ -99,12 +99,13 @@ wanted_by = "multi-user.target"
 # source_scripts = [{ros_setup}]
 # # Stopped, disabled or removed only when named.
 # stop = "manual"
-# # What makes it healthy, as Docker's HEALTHCHECK has it: `rbm status` shows
-# # where its checks stand, and `rbm apply` waits for it to become healthy.
-# [services.health]
-# start_period_sec = 10
-# [[services.health.checks]]
-# port = 8765
+# # What makes it healthy: `rbm status` shows where its check stands, and `rbm`
+# # apply` waits for it to become healthy. `test` is one command as a list:
+# # `CMD` or `CMD-SHELL` for a program, `LOG` for a line of its log, `PORT`,
+# # `URL`, or `ROS2-TOPIC` and its kind: `ROS1-` or `ROS2-`, then `NODE`,
+# # `TOPIC`, `SERVICE` or `ACTION`, and a name.
+# healthcheck.test = ["PORT", 8765]
+# healthcheck.start_period = "10s"
 #
 # Example of a service that:
 #  - requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
@@ -208,11 +209,12 @@ pub(super) fn without_notes(machine: &Machine) -> String {
 # enable = true
 # # Variables on top of the `environment` in [default].
 # environment.KEY = "value"
-# # What makes it healthy, as Docker's HEALTHCHECK has it: `rbm apply` waits for it.
-# [services.health]
-# start_period_sec = 10
-# [[services.health.checks]]
-# port = 8765
+# # What makes it healthy: `rbm apply` waits for it. `test` is one command as a
+# # list: `CMD` or `CMD-SHELL`, `LOG`, `PORT`, `URL`, or `ROS2-TOPIC` and
+# # its kind (`ROS1-` or `ROS2-`, then `NODE`, `TOPIC`, `SERVICE` or
+# # `ACTION`) and a name.
+# healthcheck.test = ["PORT", 8765]
+# healthcheck.start_period = "10s"
 #
 # Directories below this one that have an rbm.toml of their own, at any depth:
 # the commands run here cover them too.

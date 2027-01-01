@@ -549,14 +549,13 @@ fn a_command_is_read_for_its_program_and_its_package() {
     assert!(needs("\"unterminated").is_empty());
 }
 
-/// Where the checks of a service stand, as the doctor was told.
+/// Where the check of a service stands, as the doctor was told.
 fn verdict(state: State, failing: &[&str]) -> Verdict {
     Verdict {
         unit: String::new(),
         state,
         failing: failing.iter().map(|why| why.to_string()).collect(),
         failures: usize::from(state == State::Unhealthy) as u32 * 3,
-        total: failing.len().max(1),
         last: None,
         next: None,
     }
@@ -572,7 +571,7 @@ fn an_unhealthy_service_is_an_error_that_says_why_and_one_still_starting_a_warni
     assert_eq!(Status::Error, checks[0].status);
     assert_eq!("bridge.service", checks[0].name);
     assert_eq!(
-        "bridge.service is unhealthy: 1 of 1 checks fail: port 8765 is closed",
+        "bridge.service is unhealthy: the check fails: port 8765 is closed",
         checks[0].message
     );
     assert_eq!(
@@ -585,7 +584,7 @@ fn an_unhealthy_service_is_an_error_that_says_why_and_one_still_starting_a_warni
     let checks = checks::health(&[("driver.service", &starting)]);
     assert_eq!(Status::Warning, checks[0].status);
     assert_eq!(
-        "driver.service is starting: 1 of 1 checks fail: port 8765 is closed",
+        "driver.service is starting: the check fails: port 8765 is closed",
         checks[0].message
     );
     assert_eq!(
@@ -620,9 +619,9 @@ fn the_health_of_the_services_is_in_the_report_and_the_document() {
     let (_human, result, code) = shown(&checks, None, false);
     assert_eq!(
         concat!(
-            "     [  error] bridge.service is unhealthy: 1 of 1 checks fail: port 8765 is closed\n",
+            "     [  error] bridge.service is unhealthy: the check fails: port 8765 is closed\n",
             "               help: see what it wrote with `rbm logs bridge`\n",
-            "     [warning] driver.service is starting: 1 of 1 checks fail: port 8765 is closed\n",
+            "     [warning] driver.service is starting: the check fails: port 8765 is closed\n",
             "               help: see what it wrote with `rbm logs driver`\n",
             "     [     ok] systemd is running\n",
             "    Finished 3 checks: 1 ok, 1 warning, 1 error\n",
@@ -634,7 +633,7 @@ fn the_health_of_the_services_is_in_the_report_and_the_document() {
     let (_human, json, _) = shown(&checks, None, true);
     assert!(
         json.contains(
-            "\"name\": \"bridge.service\",\n      \"status\": \"error\",\n      \"message\": \"bridge.service is unhealthy: 1 of 1 checks fail: port 8765 is closed\",\n      \"help\": \"see what it wrote with `rbm logs bridge`\""
+            "\"name\": \"bridge.service\",\n      \"status\": \"error\",\n      \"message\": \"bridge.service is unhealthy: the check fails: port 8765 is closed\",\n      \"help\": \"see what it wrote with `rbm logs bridge`\""
         ),
         "{json}"
     );

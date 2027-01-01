@@ -266,37 +266,375 @@ pub struct Service {
     pub stop: Policy,
     #[serde(default = "yes")]
     pub enable: bool,
-    /// What makes the service healthy: `[services.health]`, with a check at
-    /// the least.
-    #[serde(default)]
+    /// What makes the service healthy: `[services.healthcheck]`, with a
+    /// `test` at the least.
+    #[serde(default, rename = "healthcheck")]
     pub health: Option<Health>,
 }
 
-/// What makes a service healthy, in the way of Docker's HEALTHCHECK: the
-/// checks it runs, how often and for how long, and how many failed runs in a
-/// row make it unhealthy.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What makes a service healthy: one `test`, how often and for how long it
+/// runs, and how many failed runs in a row make the service unhealthy.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
-    /// How often the checks run; `None` where the file says nothing.
-    #[serde(default)]
+    /// `interval`: how often the test runs, in seconds; `None` where the file
+    /// says nothing.
     pub interval_sec: Option<u32>,
-    /// How long one run may take.
-    #[serde(default)]
+    /// `timeout`: how long one run may take, in seconds.
     pub timeout_sec: Option<u32>,
-    /// How many runs failed in a row make the service unhealthy.
-    #[serde(default)]
+    /// `retries`: how many runs failed in a row make the service unhealthy.
     pub retries: Option<u32>,
-    /// Failures this long after a start do not count.
-    #[serde(rename = "start_period_sec", default)]
+    /// `start_period`: failures this long after a start do not count, in
+    /// seconds.
     pub start_period_sec: Option<u32>,
-    /// What the service is asked, a table each with one key; every one has to
-    /// pass.
-    pub checks: Vec<Check>,
+    /// What `test` says: one command.
+    pub check: Check,
+}
+
+impl<'de> Deserialize<'de> for Health {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// A key of the table.
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Key {
+            Test,
+            Interval,
+            Timeout,
+            Retries,
+            StartPeriod,
+        }
+
+        /// A duration as written, before it is read: a number of seconds with
+        /// its unit.
+        struct Seconds(String);
+
+        impl<'de> Deserialize<'de> for Seconds {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Visitor;
+
+                impl serde::de::Visitor<'_> for Visitor {
+                    type Value = Seconds;
+
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        formatter.write_str(TAKES_DURATION)
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Seconds, E> {
+                        Ok(Seconds(text.to_string()))
+                    }
+                }
+
+                deserializer.deserialize_any(Visitor)
+            }
+        }
+
+        /// The value of `key` read as a number of seconds.
+        fn seconds<'de, A: serde::de::MapAccess<'de>>(
+            map: &mut A,
+            key: &str,
+        ) -> Result<u32, A::Error> {
+            let Seconds(text) = map.next_value()?;
+            duration_in(&text).map_err(|why| serde::de::Error::custom(format!("`{key}` {why}")))
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Health;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a table of a health check")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Health, A::Error> {
+                let (
+                    mut interval_sec,
+                    mut timeout_sec,
+                    mut retries,
+                    mut start_period_sec,
+                    mut check,
+                ) = (None, None, None, None, None);
+                while let Some(key) = map.next_key()? {
+                    match key {
+                        Key::Test => {
+                            let tokens = map.next_value::<Vec<Token>>()?;
+                            check = Some(
+                                read(&tokens)
+                                    .map_err(|fault| serde::de::Error::custom(fault.message))?,
+                            );
+                        }
+                        Key::Interval => interval_sec = Some(seconds(&mut map, "interval")?),
+                        Key::Timeout => timeout_sec = Some(seconds(&mut map, "timeout")?),
+                        Key::Retries => retries = Some(map.next_value()?),
+                        Key::StartPeriod => {
+                            start_period_sec = Some(seconds(&mut map, "start_period")?);
+                        }
+                    }
+                }
+                Ok(Health {
+                    interval_sec,
+                    timeout_sec,
+                    retries,
+                    start_period_sec,
+                    check: check.ok_or_else(|| serde::de::Error::missing_field("test"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// One item of `test`, as written: a word, or a number where a port is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Word(String),
+    Number(i64),
+}
+
+impl Token {
+    fn text(&self) -> String {
+        match self {
+            Self::Word(word) => word.clone(),
+            Self::Number(number) => number.to_string(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Token {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Token;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a word or a number")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Token, E> {
+                Ok(Token::Word(text.to_string()))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<Token, E> {
+                Ok(Token::Number(number))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Token, E> {
+                Ok(Token::Number(i64::try_from(number).unwrap_or(i64::MAX)))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// What is wrong with a `test`, and the item that says it from the first.
+struct Fault {
+    message: String,
+    at: Option<usize>,
+}
+
+/// That `key` of a `healthcheck` names no `test`.
+const NO_TEST: &str = "`[services.healthcheck]` names no `test`";
+/// What `test` takes.
+const TAKES: &str =
+    "`test` takes a list of words, as `[\"CMD\", \"curl\", \"-f\", \"http://localhost\"]`";
+/// What a duration looks like.
+const TAKES_DURATION: &str = "a duration, as `30s`, `5m`, `1m30s` or `2h`";
+/// Why an https address is not checked by `URL`.
+const HTTPS: &str = "an https address is checked with a `CMD` check and curl";
+/// The words a shell joins commands with: `test` takes one command, and in
+/// the items of `CMD` they are an argument to no program.
+const JOINS: [&str; 2] = ["&&", "||"];
+/// Why a `CMD` takes none of them.
+const ONE_COMMAND: &str = "joins commands in a `CMD-SHELL` line; `test` takes one command";
+/// Why `ROS1-ACTION` is no command: ROS 1 lists none from the command line.
+const ACTIONS: &str = "`ROS1-ACTION` is no command: ROS 1 lists no actions";
+/// Every command of `test`, for the word that names none of them.
+const COMMANDS: [&str; 12] = [
+    "CMD",
+    "CMD-SHELL",
+    "LOG",
+    "PORT",
+    "URL",
+    "ROS1-NODE",
+    "ROS1-TOPIC",
+    "ROS1-SERVICE",
+    "ROS2-NODE",
+    "ROS2-TOPIC",
+    "ROS2-SERVICE",
+    "ROS2-ACTION",
+];
+/// The most a duration is.
+const DAY: u32 = 24 * 60 * 60;
+/// The keys of `healthcheck` that take a duration, and the least each takes.
+const DURATIONS: [(&str, u32); 3] = [("interval", 1), ("timeout", 1), ("start_period", 0)];
+/// Every key of a `healthcheck`.
+const KEYS: [&str; 5] = ["test", "interval", "timeout", "retries", "start_period"];
+
+/// What `test` says, from its items: one command; `Err` says what is wrong
+/// and which item says it.
+fn read(tokens: &[Token]) -> Result<Check, Fault> {
+    if tokens.is_empty() {
+        return Err(Fault {
+            message: TAKES.to_string(),
+            at: None,
+        });
+    }
+    command(tokens, 0)
+}
+
+/// The command of `test`: its items from the first, the word that names it
+/// and its arguments; `from` is where the first is among the items of `test`.
+fn command(tokens: &[Token], from: usize) -> Result<Check, Fault> {
+    let fault = |message: String, at: usize| {
+        Err(Fault {
+            message,
+            at: Some(from + at),
+        })
+    };
+    let word = tokens[0].text();
+    let arity = |message: String| fault(format!("`{word}` takes {message}"), 0);
+    let names_nothing = |at: usize| fault(format!("`{word}` names nothing"), at);
+    match word.as_str() {
+        "CMD" => match tokens {
+            [] | [_] => arity("a program and its arguments, as `[\"CMD\", \"curl\", \"-f\", \"http://localhost\"]`".to_string()),
+            [_, arguments @ ..] => match arguments.iter().position(is_join) {
+                Some(at) => fault(format!("`{}` {ONE_COMMAND}", tokens[at + 1].text()), at + 1),
+                None => Ok(Check::Cmd(arguments.iter().map(Token::text).collect())),
+            },
+        },
+        "CMD-SHELL" => match tokens {
+            [_, line] if !line.text().trim().is_empty() => Ok(Check::Shell(line.text())),
+            [_, _] => names_nothing(1),
+            _ => arity("one line, as `[\"CMD-SHELL\", \"curl -f http://localhost\"]`".to_string()),
+        },
+        "LOG" => match tokens {
+            [_, line] if !line.text().trim().is_empty() => Ok(Check::Log(line.text())),
+            [_, _] => names_nothing(1),
+            _ => arity("one line, as `[\"LOG\", \"EtherCAT connected\"]`".to_string()),
+        },
+        "PORT" => match tokens {
+            [_, port] if port.text().trim().is_empty() => names_nothing(1),
+            [_, port] => {
+                let port = match port {
+                    Token::Number(number) => {
+                        Port::numbered(u64::try_from(*number).unwrap_or(u64::MAX))
+                    }
+                    Token::Word(text) => Port::parse(text),
+                };
+                match port {
+                    Ok(port) => Ok(Check::Port(port)),
+                    Err(why) => fault(why, 1),
+                }
+            }
+            _ => arity("one port, as `[\"PORT\", 8765]`".to_string()),
+        },
+        "URL" => match tokens {
+            [_, address] => {
+                let address = address.text();
+                if address.trim().is_empty() {
+                    names_nothing(1)
+                } else if address.starts_with("https://") {
+                    fault(HTTPS.to_string(), 1)
+                } else if !address.starts_with("http://") {
+                    fault(
+                        "`URL` takes an http address, as `http://localhost:8765/`".to_string(),
+                        1,
+                    )
+                } else {
+                    Ok(Check::Url(address))
+                }
+            }
+            _ => arity("one address, as `[\"URL\", \"http://localhost:8765/\"]`".to_string()),
+        },
+        // A command of ROS is one word, as `CMD-SHELL` is: the ROS, a hyphen,
+        // and what it asks.
+        "ROS1-NODE" | "ROS1-TOPIC" | "ROS1-SERVICE" | "ROS1-ACTION" | "ROS2-NODE" | "ROS2-TOPIC"
+        | "ROS2-SERVICE" | "ROS2-ACTION" => {
+            let (generation, one): (Generation, fn(Ros) -> Check) = match word.as_str() {
+                "ROS1-NODE" => (Generation::Ros1, Check::Node),
+                "ROS1-TOPIC" => (Generation::Ros1, Check::Topic),
+                "ROS1-SERVICE" => (Generation::Ros1, Check::Service),
+                // ROS 1 lists no actions: the command cannot pass, so it is refused.
+                "ROS1-ACTION" => return fault(ACTIONS.to_string(), 0),
+                "ROS2-NODE" => (Generation::Ros2, Check::Node),
+                "ROS2-TOPIC" => (Generation::Ros2, Check::Topic),
+                "ROS2-SERVICE" => (Generation::Ros2, Check::Service),
+                _ => (Generation::Ros2, Check::Action),
+            };
+            match tokens {
+                [_, named] if named.text().trim().is_empty() => names_nothing(1),
+                [_, named] => Ok(one(Ros {
+                    generation,
+                    name: named.text(),
+                })),
+                _ => arity(format!("a name, as `[\"{word}\", \"/joint_states\"]`")),
+            }
+        }
+        _ => {
+            let known = COMMANDS
+                .iter()
+                .map(|command| format!("`{command}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            fault(
+                format!("unknown command `{word}`, expected one of {known}"),
+                0,
+            )
+        }
+    }
+}
+
+/// A duration as written, in whole seconds: `30s`, `5m`, `1m30s` or `2h`;
+/// `Err` says what is wrong with it, for a key to name.
+fn duration_in(text: &str) -> Result<u32, String> {
+    let wrong = || format!("is `{text}`, and a duration is `30s`, `5m`, `1m30s` or `2h`");
+    let mut rest = text;
+    let mut total = 0u64;
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(number) = rest[..digits].parse::<u64>() else {
+            return Err(wrong());
+        };
+        rest = &rest[digits..];
+        let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let scale = match &rest[..letters] {
+            "h" => 3600,
+            "m" => 60,
+            "s" => 1,
+            _ => return Err(wrong()),
+        };
+        rest = &rest[letters..];
+        total = match number
+            .checked_mul(scale)
+            .and_then(|more| total.checked_add(more))
+        {
+            Some(total) => total,
+            None => return Err(format!("is `{text}`, and at most `{}`", written(DAY))),
+        };
+    }
+    match u32::try_from(total) {
+        Ok(seconds) if seconds <= DAY => Ok(seconds),
+        _ => Err(format!("is `{text}`, and at most `{}`", written(DAY))),
+    }
+}
+
+/// A number of seconds as a duration is written: `24h`.
+fn written(seconds: u32) -> String {
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (hours, 0, 0) if hours > 0 => format!("{hours}h"),
+        (_, minutes, 0) => format!("{minutes}m"),
+        (_, minutes, rest) if minutes > 0 => format!("{minutes}m{rest}s"),
+        (_, _, rest) => format!("{rest}s"),
+    }
 }
 
 impl Health {
-    /// How often the checks run, as the file says, or every 10 seconds.
+    /// How often the check runs, as the file says, or every 10 seconds.
     pub fn interval(&self) -> Duration {
         Duration::from_secs(u64::from(self.interval_sec.unwrap_or(DEFAULT_INTERVAL_SEC)))
     }
@@ -327,134 +665,127 @@ impl Health {
     }
 }
 
-/// Where `[services.health]` stops saying nothing.
+/// Where `[services.healthcheck]` stops saying nothing.
 pub const DEFAULT_INTERVAL_SEC: u32 = 10;
 pub const DEFAULT_TIMEOUT_SEC: u32 = 5;
 pub const DEFAULT_RETRIES: u32 = 3;
 pub const DEFAULT_START_PERIOD_SEC: u32 = 0;
 
-/// The keys of `[services.health]` that take seconds, with the least and the
-/// most each takes.
-const SECONDS: [(&str, u32, u32); 3] = [
-    ("interval_sec", 1, 3600),
-    ("timeout_sec", 1, 300),
-    ("start_period_sec", 0, 3600),
-];
-/// The least and the most `retries` takes.
-const RETRIES: (u32, u32) = (1, 100);
+/// Which ROS is asked, as the command says: the `ROS1-` or the `ROS2-` of its word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Generation {
+    Ros1,
+    Ros2,
+}
 
-/// One check of a service, by the one key its table is written with. A check
-/// of names takes one, or an array of which any one passes.
+impl Generation {
+    /// As the check names it in a sentence.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ros1 => "ros1",
+            Self::Ros2 => "ros2",
+        }
+    }
+}
+
+/// What a command of ROS asks: the name, and which ROS, as the command said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ros {
+    pub generation: Generation,
+    pub name: String,
+}
+
+/// The check of a service: the one command of its `test`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
-    /// `log`: a line of the service's log since it was started holds one of
-    /// these.
-    Log(Words),
-    /// `log_unhealthy`: a line like this makes the service unhealthy at once.
-    LogUnhealthy(Words),
-    /// `node`: a ROS node that is up.
-    Node(Words),
-    /// `topic`: a topic that is there.
-    Topic(Words),
-    /// `service`: a ROS service that is there.
-    Service(Words),
-    /// `action`: a ROS 2 action that is there.
-    Action(Words),
-    /// `port`: a TCP port that answers.
+    /// `CMD`: a program and its arguments, run in the environment of the
+    /// service; it exits with 0.
+    Cmd(Vec<String>),
+    /// `CMD-SHELL`: a line the shell of the service reads; it exits with 0.
+    Shell(String),
+    /// `LOG`: a line of the service's log since it was started holds this.
+    Log(String),
+    /// `ROS1-NODE` or `ROS2-NODE`: a ROS node that is up.
+    Node(Ros),
+    /// `ROS1-TOPIC` or `ROS2-TOPIC`: a ROS topic a message of which comes.
+    Topic(Ros),
+    /// `ROS1-SERVICE` or `ROS2-SERVICE`: a ROS service that is there.
+    Service(Ros),
+    /// `ROS2-ACTION`: a ROS 2 action that is there.
+    Action(Ros),
+    /// `PORT`: a TCP port that answers.
     Port(Port),
-    /// `url`: an address a GET answers with 200 to 399.
+    /// `URL`: an address a GET answers with 200 to 399.
     Url(String),
-    /// `command`: a line that exits with 0.
-    Command(String),
 }
 
 impl Check {
-    /// What the check looks at, as a sentence names it: `topic /joint_states`,
-    /// `port 8765`, `log "EtherCAT connected"`. Names come in the order
-    /// written, `or` between them, as any one passes.
+    /// What the check looks at, in a sentence: `ros2 topic /joint_states`,
+    /// `port 8765`, `log "EtherCAT connected"`.
     pub fn said(&self) -> String {
-        let names = |names: &[String], quoted: bool| {
-            names
-                .iter()
-                .map(|name| {
-                    if quoted {
-                        format!("\"{name}\"")
-                    } else {
-                        name.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" or ")
-        };
         match self {
-            Self::Log(words) => format!("log {}", names(&words.0, true)),
-            Self::LogUnhealthy(words) => format!("log {}", names(&words.0, true)),
-            Self::Node(words) => format!("node {}", names(&words.0, false)),
-            Self::Topic(words) => format!("topic {}", names(&words.0, false)),
-            Self::Service(words) => format!("service {}", names(&words.0, false)),
-            Self::Action(words) => format!("action {}", names(&words.0, false)),
+            Self::Cmd(argv) => format!("command `{}`", argv.join(" ")),
+            Self::Shell(line) => format!("command `{line}`"),
+            Self::Log(text) => format!("log \"{text}\""),
+            Self::Node(Ros { generation, name }) => format!("{} node {name}", generation.key()),
+            Self::Topic(Ros { generation, name }) => format!("{} topic {name}", generation.key()),
+            Self::Service(Ros { generation, name }) => {
+                format!("{} service {name}", generation.key())
+            }
+            Self::Action(Ros { generation, name }) => format!("{} action {name}", generation.key()),
             Self::Port(Port::Local(port)) => format!("port {port}"),
             Self::Port(Port::At { host, port }) => format!("port {host}:{port}"),
-            Self::Url(url) => format!("url {url}"),
-            Self::Command(command) => format!("command `{command}`"),
+            Self::Url(address) => format!("url {address}"),
         }
     }
 }
 
-/// The keys a check is written with, one of them.
-pub const CHECK_KEYS: [&str; 9] = [
-    "log",
-    "log_unhealthy",
-    "node",
-    "topic",
-    "service",
-    "action",
-    "port",
-    "url",
-    "command",
-];
-
-impl<'de> Deserialize<'de> for Check {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        /// A check as written, whichever key it has.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Written {
-            log: Option<Words>,
-            log_unhealthy: Option<Words>,
-            node: Option<Words>,
-            topic: Option<Words>,
-            service: Option<Words>,
-            action: Option<Words>,
-            port: Option<Port>,
-            url: Option<String>,
-            command: Option<String>,
-        }
-        let written = Written::deserialize(deserializer)?;
-        // That exactly one key is written is said by the file's check, at the
-        // place of the key; here the first is taken.
-        [
-            written.log.map(Self::Log),
-            written.log_unhealthy.map(Self::LogUnhealthy),
-            written.node.map(Self::Node),
-            written.topic.map(Self::Topic),
-            written.service.map(Self::Service),
-            written.action.map(Self::Action),
-            written.port.map(Self::Port),
-            written.url.map(Self::Url),
-            written.command.map(Self::Command),
-        ]
-        .into_iter()
-        .find_map(|key| key)
-        .ok_or_else(|| serde::de::Error::custom("a check has one key"))
-    }
+/// Whether an item of `test` is a word that joins commands.
+fn is_join(token: &Token) -> bool {
+    matches!(token, Token::Word(word) if JOINS.contains(&word.as_str()))
 }
 
-/// A TCP port: a number, a port of localhost; or `HOST:PORT`.
+/// A TCP port: a number, a port of localhost; or `HOST:PORT`, an address in
+/// brackets being IPv6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Port {
     Local(u16),
     At { host: String, port: u16 },
+}
+
+impl Port {
+    /// A port as a number is written: a port of localhost.
+    fn numbered(number: u64) -> Result<Self, String> {
+        u16::try_from(number)
+            .ok()
+            .filter(|port| *port > 0)
+            .map(Self::Local)
+            .ok_or_else(|| "a port is from 1 to 65535".to_string())
+    }
+
+    /// A port as written: a number, a port of localhost; or `HOST:PORT`, an
+    /// address in brackets being IPv6, as `[::1]:8765`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let port = |port: &str| {
+            port.parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or_else(|| format!("`{text}` is no port"))
+        };
+        match text.rsplit_once(':') {
+            None => port(text).map(Self::Local),
+            Some((host, number)) => {
+                let host = host.trim_start_matches('[').trim_end_matches(']');
+                if host.is_empty() {
+                    return Err(format!("`{text}` names no host: HOST:PORT"));
+                }
+                Ok(Self::At {
+                    host: host.to_string(),
+                    port: port(number)?,
+                })
+            }
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Port {
@@ -473,37 +804,14 @@ impl<'de> Deserialize<'de> for Port {
             }
 
             fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Port, E> {
-                let port = u16::try_from(number)
-                    .ok()
-                    .filter(|port| *port > 0)
-                    .ok_or_else(|| E::custom("a port is from 1 to 65535"))?;
-                Ok(Port::Local(port))
+                Port::numbered(number).map_err(E::custom)
             }
 
             fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Port, E> {
-                let port = |port: &str| {
-                    port.parse::<u16>()
-                        .ok()
-                        .filter(|port| *port > 0)
-                        .ok_or_else(|| E::custom(format!("`{text}` is no port")))
-                };
-                // A bare number is a port of localhost; an address in
-                // brackets is IPv6, as `[::1]:8765`.
-                match text.rsplit_once(':') {
-                    None => port(text).map(Port::Local),
-                    Some((host, port_text)) => {
-                        let host = host.trim_start_matches('[').trim_end_matches(']');
-                        if host.is_empty() {
-                            return Err(E::custom(format!("`{text}` names no host: HOST:PORT")));
-                        }
-                        Ok(Port::At {
-                            host: host.to_string(),
-                            port: port(port_text)?,
-                        })
-                    }
-                }
+                Port::parse(text).map_err(E::custom)
             }
         }
+
         deserializer.deserialize_any(Visitor)
     }
 }
@@ -553,7 +861,7 @@ impl<'de> Deserialize<'de> for Variable {
 
 /// Names as written: a string, or an array of strings. The value of a key of
 /// the `[Unit]` section holds the words of one `Key=` line, a space between
-/// them; a check of a service holds names of which any one passes.
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(pub Vec<String>);
 
@@ -654,7 +962,8 @@ pub struct Unit {
     pub log_dir: PathBuf,
     /// The file that declares the service.
     pub origin: PathBuf,
-    /// What makes the service healthy, where its file says: `[services.health]`.
+    /// What makes the service healthy, where its file says:
+    /// `[services.healthcheck]`.
     pub health: Option<Health>,
 }
 
@@ -951,150 +1260,96 @@ fn service_tables(document: &toml_edit::Document<String>) -> Vec<&dyn toml_edit:
     }
 }
 
-/// Why an https address is not checked by `url`.
-const HTTPS: &str = "an https address is checked with a `command` check and curl";
-
-/// What `[services.health]` says is read off the document, which knows where
-/// each of its keys is written: a table without a check, a check with none or
-/// two keys, a check that names nothing, an https address and a value out of
-/// its range are refused at their place. What a wrong key or a wrong type is
-/// the reader says, as it does anywhere else.
+/// What `[services.healthcheck]` says is read off the document, which knows
+/// where each of its items is written: a table without a `test`, a `test`
+/// that is no list of words or says what would not work, a duration out of
+/// its range and `retries` of nothing are refused at their place. What a
+/// wrong key or a wrong type is the reader says, as it does anywhere else.
 fn check_health(document: &toml_edit::Document<String>) -> Result<(), ConfigError> {
     for service in service_tables(document) {
-        let Some(health) = service
-            .get("health")
+        let Some(healthcheck) = service
+            .get("healthcheck")
             .and_then(toml_edit::Item::as_table_like)
         else {
             continue;
         };
-        let table = service.key("health").and_then(toml_edit::Key::span);
-        for (key, least, most) in SECONDS {
-            within(health, key, least, most)?;
+        if unknown(healthcheck) {
+            continue;
         }
-        within(health, "retries", RETRIES.0, RETRIES.1)?;
-        let checks = health.get("checks");
-        let none = match checks {
-            None => true,
-            Some(toml_edit::Item::ArrayOfTables(tables)) => tables.is_empty(),
-            Some(toml_edit::Item::Value(toml_edit::Value::Array(values))) => values.is_empty(),
-            Some(_) => false,
+        let Some(test) = healthcheck.get("test") else {
+            let table = service.key("healthcheck").and_then(toml_edit::Key::span);
+            return Err(refused(NO_TEST, table));
         };
-        if none {
-            return Err(refused("`[services.health]` names no check", table));
+        check_test(test)?;
+        for (key, least) in DURATIONS {
+            duration(healthcheck, key, least)?;
         }
-        for (check, span) in checks.into_iter().flat_map(check_tables) {
-            let keys: Vec<&str> = check.iter().map(|(key, _)| key).collect();
-            let place = |key: &str| check.key(key).and_then(toml_edit::Key::span);
-            match keys.as_slice() {
-                [] => {
-                    return Err(refused(
-                        &format!(
-                            "a check names none of {}",
-                            CHECK_KEYS
-                                .iter()
-                                .map(|key| format!("`{key}`"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                        span,
-                    ));
-                }
-                [key] => {
-                    let key = *key;
-                    let Some(value) = check.get(key).and_then(toml_edit::Item::as_value) else {
-                        continue;
-                    };
-                    let names = |text: &str| format!("`{key}` {text}");
-                    if key == "url"
-                        && let Some(url) = value.as_str()
-                        && url.starts_with("https://")
-                    {
-                        return Err(refused(HTTPS, value.span()));
-                    }
-                    if key == "url"
-                        && let Some(url) = value.as_str()
-                        && !url.starts_with("http://")
-                    {
-                        return Err(refused(
-                            &names("takes an http address, as `http://localhost:8765/`"),
-                            value.span(),
-                        ));
-                    }
-                    // A string that is nothing, or an array of nothing.
-                    let empty = |text: &str| text.trim().is_empty();
-                    let nothing = match value.as_str() {
-                        Some(text) => empty(text),
-                        None => value.as_array().is_some_and(|values| {
-                            values.is_empty()
-                                || values.iter().all(|value| value.as_str().is_some_and(empty))
-                        }),
-                    };
-                    if nothing {
-                        return Err(refused(&names("names nothing"), value.span()));
-                    }
-                }
-                _ => {
-                    return Err(refused(
-                        &format!(
-                            "`{}` and `{}` name two checks; a check has one key",
-                            keys[0], keys[1]
-                        ),
-                        place(keys[1]),
-                    ));
-                }
-            }
+        if let Some(value) = healthcheck
+            .get("retries")
+            .and_then(toml_edit::Item::as_value)
+            && let Some(number) = value.as_integer()
+            && number < 1
+        {
+            return Err(refused(
+                &format!("`retries` is {number}, and at least 1"),
+                value.span(),
+            ));
         }
     }
     Ok(())
 }
 
-/// The checks of a `[services.health]` table, each with the span of its
-/// table: written as `[[services.health.checks]]` or as inline tables.
-fn check_tables(
-    checks: &toml_edit::Item,
-) -> Vec<(&dyn toml_edit::TableLike, Option<std::ops::Range<usize>>)> {
-    match checks {
-        toml_edit::Item::ArrayOfTables(tables) => tables
-            .iter()
-            .map(|table| (table as &dyn toml_edit::TableLike, table.span()))
-            .collect(),
-        toml_edit::Item::Value(toml_edit::Value::Array(values)) => values
-            .iter()
-            .filter_map(|value| {
-                value
-                    .as_inline_table()
-                    .map(|table| (table as &dyn toml_edit::TableLike, table.span()))
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+/// Whether a key of the table is none it knows: the reader says so where it
+/// is, and nothing else of the table is looked at.
+fn unknown(table: &dyn toml_edit::TableLike) -> bool {
+    table.iter().any(|(key, _)| !KEYS.contains(&key))
 }
 
-/// That the whole number `key` of `table` is from `least` to `most`, refused
-/// at the value where it is not.
-fn within(
-    table: &dyn toml_edit::TableLike,
-    key: &str,
-    least: u32,
-    most: u32,
-) -> Result<(), ConfigError> {
+/// The `test` of a `healthcheck`: a list of words, saying commands that work.
+fn check_test(test: &toml_edit::Item) -> Result<(), ConfigError> {
+    let toml_edit::Item::Value(toml_edit::Value::Array(items)) = test else {
+        return Err(refused(TAKES, test.span()));
+    };
+    let mut tokens = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        // A word, or a number where a port is written as one.
+        let token = match (item.as_str(), item.as_integer()) {
+            (Some(word), _) => Token::Word(word.to_string()),
+            (None, Some(number)) => Token::Number(number),
+            (None, None) => return Err(refused(TAKES, item.span())),
+        };
+        tokens.push(token);
+    }
+    // Said at the item that says it, or at the list where it is the list.
+    if let Err(fault) = read(&tokens) {
+        let span = fault
+            .at
+            .and_then(|at| items.get(at))
+            .and_then(toml_edit::Value::span)
+            .or_else(|| items.span());
+        return Err(refused(&fault.message, span));
+    }
+    Ok(())
+}
+
+/// That the duration `key` of `table`, where it is written as a string, is
+/// one and at least `least` seconds long, refused at the value where it is
+/// not; what is no string the reader says.
+fn duration(table: &dyn toml_edit::TableLike, key: &str, least: u32) -> Result<(), ConfigError> {
     let Some(value) = table.get(key).and_then(toml_edit::Item::as_value) else {
         return Ok(());
     };
-    match value.as_integer() {
-        Some(number) if number < i64::from(least) || number > i64::from(most) => {
-            let from = if least > 0 {
-                format!("from {least} to {most}")
-            } else {
-                format!("at most {most}")
-            };
-            Err(refused(
-                &format!("`{key}` is {number}, and {from}"),
-                value.span(),
-            ))
+    let Some(text) = value.as_str() else {
+        return Ok(());
+    };
+    let said = match duration_in(text) {
+        Err(why) => why,
+        Ok(seconds) if seconds < least => {
+            format!("is `{text}`, and at least `{}`", written(least))
         }
-        _ => Ok(()),
-    }
+        Ok(_) => return Ok(()),
+    };
+    Err(refused(&format!("`{key}` {said}"), value.span()))
 }
 
 impl Systemd {

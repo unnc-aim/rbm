@@ -1,11 +1,10 @@
-//! Health checks, as Docker's `HEALTHCHECK` has them: what a service says in
-//! `[services.health]` makes it healthy, this module runs it, and what was
-//! counted of the runs is kept between commands, as rbm has no daemon.
+//! Health checks: what a service says in its `healthcheck` makes it healthy,
+//! this module runs the `test`, and what was counted of the runs is kept
+//! between commands, as rbm has no daemon.
 //!
-//! One run asks every check of a service at once, each cut at `timeout_sec`.
-//! A run that passes makes the service healthy at once, a `log_unhealthy`
-//! line makes it unhealthy at once, any other failed run counts once the
-//! start period is over, and `retries` of them in a row make it unhealthy.
+//! One run asks the `test` of a service, cut at `timeout`. A run that passes
+//! makes the service healthy at once, a failed run counts once the start
+//! period is over, and `retries` of them in a row make it unhealthy.
 //! Where nothing was counted since the start, one failed run counts as
 //! `retries` once the unit has been up for the start period and `retries`
 //! intervals: a service that has been failing all along is not called
@@ -13,14 +12,14 @@
 //!
 //! What was counted is kept in `$XDG_CACHE_HOME/rbm/health/<unit>.json`. A
 //! new start empties it, and a command shows the verdict without running the
-//! checks while the last run is younger than `interval_sec`.
+//! checks while the last run is younger than `interval`.
 
 pub(crate) mod checks;
 mod ros;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -29,12 +28,12 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::ros::config::{Check, Health, Unit};
+use crate::cli::ros::config::{Check, Generation, Health, Unit};
 use crate::cli::ros::deploy::{self, Manager, UnitState};
 use crate::cli::shell::StatusStyle;
 
 use checks::Seen;
-use ros::{Env, Generation, Kind, Ran, run};
+use ros::{Env, Kind, Ran, run};
 
 /// Why a run of a unit that is not running fails.
 pub const NOT_RUNNING: &str = "not running";
@@ -47,7 +46,7 @@ const SAME_START: Duration = Duration::from_secs(2);
 /// writes over a start is looked for, not all it ever wrote.
 const READ_AT_MOST: u64 = 8 * 1024 * 1024;
 
-/// Where a service with checks stands, as Docker names it.
+/// Where a service with a check stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -76,40 +75,16 @@ impl State {
     }
 }
 
-/// What one run came to.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Found {
-    /// Why each check failed, a few words each.
-    pub failing: Vec<String>,
-    /// A `log_unhealthy` line was written: unhealthy at once.
-    pub at_once: bool,
-}
-
-impl Found {
-    fn passed(&self) -> bool {
-        self.failing.is_empty()
-    }
-
-    fn not_running() -> Self {
-        Self {
-            failing: vec![NOT_RUNNING.to_string()],
-            at_once: false,
-        }
-    }
-}
-
 /// Where a service stands, and why, as a command sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     /// The unit the verdict is of.
     pub unit: String,
     pub state: State,
-    /// Why the checks of the last run failed.
+    /// Why the check of the last run failed: one line, or `not running`.
     pub failing: Vec<String>,
     /// How many runs failed in a row.
     pub failures: u32,
-    /// How many checks the service has.
-    pub total: usize,
     /// When the last run was made.
     pub last: Option<SystemTime>,
     /// When the next run is due; `None` where none was made.
@@ -130,9 +105,8 @@ impl Verdict {
             .flatten()
     }
 
-    /// Why the service is not healthy, in a sentence: `2 of 3 checks fail:
-    /// topic /joint_states is not there, port 8765 is closed`. `None` where
-    /// the last run passed.
+    /// Why the service is not healthy, in a sentence: `the check fails:
+    /// port 8765 is closed`. `None` where the last run passed.
     pub fn said(&self) -> Option<String> {
         if self.failing.is_empty() {
             return None;
@@ -140,12 +114,7 @@ impl Verdict {
         if self.failing.iter().all(|why| why == NOT_RUNNING) {
             return Some(format!("checks not run: {NOT_RUNNING}"));
         }
-        Some(format!(
-            "{} of {} checks fail: {}",
-            self.failing.len(),
-            self.total,
-            self.failing.join(", ")
-        ))
+        Some(format!("the check fails: {}", self.failing.join(", ")))
     }
 }
 
@@ -195,7 +164,8 @@ impl History {
     /// Count from the start the manager dates now: `mark` tells the run
     /// apart where it dates none, as the process of launchd does, and the
     /// start stays that of the first sighting. Another start empties what was
-    /// counted, keeping where the log file was read to. Whether it was
+    /// counted, keeping where the log file was read to, and so does the first
+    /// sighting of a unit running where it was not before. Whether it was
     /// emptied.
     pub fn from(&mut self, mark: Option<&str>, started: Option<SystemTime>) -> bool {
         let started = started.map(milliseconds);
@@ -207,7 +177,10 @@ impl History {
             (self.started, started)
         };
         let again = matches!((before, started), (Some(before), Some(started)) if (before - started).abs() > SAME_START.as_millis() as i64);
-        if !again && self.mark.as_deref() == mark {
+        // A unit that was not running whenever it was seen counts from its
+        // start now: what was said of it then is no count of its checks.
+        let came = before.is_none() && started.is_some();
+        if !again && !came && self.mark.as_deref() == mark {
             self.mark = mark.map(String::from);
             if started.is_some() {
                 self.started = started;
@@ -233,33 +206,34 @@ impl History {
     }
 
     /// Note a run made at `now`, of a unit up for `up_for`: `None` where it
-    /// is not running.
+    /// is not running, which is unhealthy at once. `failing` says why the
+    /// check failed, and nothing where it passed.
     pub fn record(
         &mut self,
         health: &Health,
         now: SystemTime,
         up_for: Option<Duration>,
-        found: &Found,
+        failing: &[String],
     ) {
-        let at_once = found.at_once || up_for.is_none();
+        let not_running = up_for.is_none();
         let fresh = self.passed.is_none() && self.failures == 0;
         let inside = up_for.is_some_and(|up| up < health.start_period());
-        if found.passed() {
+        if failing.is_empty() {
             self.failures = 0;
             self.passed = Some(milliseconds(now));
-        } else if at_once || !inside {
+        } else if not_running || !inside {
             self.failures = self.failures.saturating_add(1);
             // Where nothing was counted since the start, a service that had
             // the time to get ready and fails now has been failing all along.
             let had_time = up_for.is_none_or(|up| {
                 up >= health.start_period() + health.interval() * health.retries()
             });
-            if at_once || (fresh && had_time) {
+            if not_running || (fresh && had_time) {
                 self.failures = self.failures.max(health.retries());
             }
         }
         self.last = Some(milliseconds(now));
-        self.failing = found.failing.clone();
+        self.failing = failing.to_vec();
     }
 
     /// Where the service stands on what was counted.
@@ -345,7 +319,7 @@ struct One {
 }
 
 /// Look at the services with checks: run the checks of those whose last run
-/// is older than `interval_sec`, with what the manager says of them, and say
+/// is older than `interval`, with what the manager says of them, and say
 /// where each stands. Units without checks are left out, and so is a unit
 /// whose file is not there: there is no health to speak of. What was counted
 /// is kept in `cache` where there is one.
@@ -394,60 +368,45 @@ pub fn look(
         });
     }
     let due = |one: &One| one.history.until_due(&one.health, now).is_none();
-    let running: Vec<&One> = ones.iter().filter(|one| due(one) && one.active).collect();
+    // Those whose checks run now, each with its place among the services, as
+    // what the machine gives them is told apart by it.
+    let running: Vec<(usize, &One)> = ones
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| due(one) && one.active)
+        .collect();
     let timeout = |env: &Env| {
         running
             .iter()
-            .filter(|one| &one.env == env)
-            .map(|one| one.health.timeout())
+            .filter(|(_, one)| &one.env == env)
+            .map(|(_, one)| one.health.timeout())
             .max()
             .unwrap_or_default()
     };
 
-    // The shells that ask ROS for something, and what each asks for.
-    let envs: Vec<Env> = running
+    // What each shell is asked to list of ROS, and of which ROS, as the
+    // commands said.
+    let wanted: Vec<(Env, Generation, Kind)> = running
         .iter()
-        .filter(|one| one.health.checks.iter().any(Kind::is))
-        .map(|one| (one.env.clone(), ()))
-        .collect::<HashMap<_, ()>>()
-        .into_keys()
-        .collect();
-    let wanted: Vec<(Env, Kind)> = running
-        .iter()
-        .flat_map(|one| {
-            one.health
-                .checks
-                .iter()
-                .filter(|check| Kind::is(check))
-                .map(move |check| ((one.env.clone(), Kind::of(check)), ()))
+        .filter_map(|(_, one)| {
+            let check = &one.health.check;
+            Kind::is(check).then(|| (one.env.clone(), Generation::of(check), Kind::of(check)))
         })
-        .collect::<HashMap<_, ()>>()
-        .into_keys()
+        .collect::<HashSet<_>>()
+        .into_iter()
         .collect();
 
-    // Everything the machine is asked at once: which ROS each shell has, what
-    // it lists, and what each check of its own reads.
+    // Everything the machine is asked at once: what each shell lists of each
+    // ROS, the lines of each log, and what each check of its own reads.
     let (lists, logs, rest) = std::thread::scope(|scope| {
-        let generations: HashMap<Env, Result<Generation, String>> = envs
+        let lists: HashMap<(Env, Generation, Kind), Result<Vec<String>, String>> = wanted
             .iter()
-            .map(|env| {
-                let until = timeout(env);
-                scope.spawn(move || (env.clone(), Generation::of(env, until)))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|looked| looked.join().expect("the shell of the service was asked"))
-            .collect();
-        let lists: HashMap<(Env, Kind), Result<Vec<String>, String>> = wanted
-            .iter()
-            .map(|(env, kind)| {
-                let generation = generations.get(env).cloned().unwrap_or(Err(String::new()));
+            .map(|(env, generation, kind)| {
                 let until = timeout(env);
                 scope.spawn(move || {
                     (
-                        (env.clone(), *kind),
-                        generation
-                            .and_then(|generation| ros::listing(env, generation, *kind, until)),
+                        (env.clone(), *generation, *kind),
+                        ros::listing(env, *generation, *kind, until),
                     )
                 })
             })
@@ -455,75 +414,58 @@ pub fn look(
             .into_iter()
             .map(|listed| listed.join().expect("ROS was asked"))
             .collect();
-        let needles = |one: &One| {
-            one.health
-                .checks
-                .iter()
-                .flat_map(|check| match check {
-                    Check::Log(words) | Check::LogUnhealthy(words) => words.0.clone(),
-                    _ => Vec::new(),
-                })
-                .collect::<Vec<_>>()
-        };
         let logs: Vec<(usize, Lines)> = running
             .iter()
-            .enumerate()
-            .filter(|(_, one)| {
-                one.health
-                    .checks
-                    .iter()
-                    .any(|check| matches!(check, Check::Log(_) | Check::LogUnhealthy(_)))
-            })
+            .filter(|(_, one)| looks_at_log(&one.health.check))
             .map(|(at, one)| {
                 let until = one.health.timeout();
-                let needles = needles(one);
+                let needle = needle(&one.health.check);
                 let read = match (&reader, &one.file) {
                     (Some(reader), _) => {
                         let since = one.history.started.map_or(0, |started| started / 1000 - 1);
-                        journal(reader, &one.unit, since, &needles, until).map(|lines| (lines, 0))
+                        journal(reader, &one.unit, since, needle, until).map(|lines| (lines, 0))
                     }
-                    (None, Some(path)) => log_file(path, one.history.log_from, &needles),
+                    (None, Some(path)) => log_file(path, one.history.log_from, needle),
                     _ => Err("the log of the service is not there to be read".to_string()),
                 };
-                scope.spawn(move || (at, read))
+                scope.spawn(move || (*at, read))
             })
             .collect::<Vec<_>>()
             .into_iter()
             .map(|read| read.join().expect("the log was read"))
             .collect();
-        let rest: Vec<((usize, usize), Seen)> = running
+        // Each port, address, command and topic is asked in a thread of its
+        // own, each with its place among the services.
+        let rest: Vec<(usize, Seen)> = running
             .iter()
-            .enumerate()
-            .flat_map(|(at, one)| {
-                one.health
-                    .checks
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, check)| (at, one, index, check))
-            })
-            .filter_map(|(at, one, index, check)| match check {
-                Check::Port(port) => {
-                    let until = one.health.timeout();
-                    Some(scope.spawn(move || ((at, index), Seen::Port(checks::port(port, until)))))
-                }
-                Check::Url(address) => {
-                    let until = one.health.timeout();
-                    Some(
-                        scope.spawn(move || {
-                            ((at, index), Seen::Answered(checks::get(address, until)))
-                        }),
-                    )
-                }
-                Check::Command(line) => {
-                    let until = one.health.timeout();
-                    Some(scope.spawn(move || {
+            .filter_map(|(at, one)| {
+                let until = one.health.timeout();
+                match &one.health.check {
+                    Check::Port(port) => {
+                        Some(scope.spawn(move || (*at, Seen::Port(checks::port(port, until)))))
+                    }
+                    Check::Url(address) => Some(
+                        scope.spawn(move || (*at, Seen::Answered(checks::get(address, until)))),
+                    ),
+                    Check::Cmd(argv) => {
+                        Some(scope.spawn(move || (*at, Seen::Run(run(one.env.argv(argv), until)))))
+                    }
+                    Check::Shell(line) => Some(
+                        scope.spawn(move || (*at, Seen::Run(run(one.env.command(line), until)))),
+                    ),
+                    Check::Topic(asked) => Some(scope.spawn(move || {
                         (
-                            (at, index),
-                            Seen::Command(checks::run_line(&one.env, line, until)),
+                            *at,
+                            Seen::Topic(ros::reading(
+                                &one.env,
+                                asked.generation,
+                                &asked.name,
+                                until,
+                            )),
                         )
-                    }))
+                    })),
+                    _ => None,
                 }
-                _ => None,
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -540,48 +482,48 @@ pub fn look(
                 .iter()
                 .find(|(index, _)| *index == at)
                 .map(|(_, read)| read);
-            let found = if one.active {
-                let mut failing = Vec::new();
-                let mut at_once = false;
-                for (index, check) in one.health.checks.iter().enumerate() {
-                    let seen = match check {
-                        Check::Log(_) | Check::LogUnhealthy(_) => Seen::Log(
-                            read.map(|read| {
-                                read.as_ref()
-                                    .map(|(lines, _)| lines.clone())
-                                    .map_err(String::clone)
-                            })
-                            .unwrap_or(Err("the log was not read".to_string())),
-                        ),
-                        Check::Node(_) | Check::Topic(_) | Check::Service(_) | Check::Action(_) => {
-                            Seen::Listed(
-                                lists
-                                    .get(&(one.env.clone(), Kind::of(check)))
-                                    .cloned()
-                                    .unwrap_or(Err("ROS was not asked".to_string())),
-                            )
-                        }
-                        Check::Port(_) | Check::Url(_) | Check::Command(_) => rest
-                            .iter()
-                            .find(|((unit, at_check), _)| *unit == at && *at_check == index)
-                            .map(|(_, seen)| seen.clone())
-                            .unwrap_or(Seen::Command(Ran::NotRun("was not run".to_string()))),
-                    };
-                    if let Err(why) = checks::passes(check, &seen, one.health.timeout()) {
-                        at_once |=
-                            matches!(check, Check::LogUnhealthy(_)) && why == checks::WRITTEN;
-                        failing.push(format!("{} {why}", check.said()));
-                    }
-                }
+            let check = &one.health.check;
+            let until = one.health.timeout();
+            let failing: Vec<String> = if one.active {
+                // What the machine gave the check, or why it could not.
+                let seen = match check {
+                    Check::Log(_) => Seen::Log(
+                        read.map(|read| {
+                            read.as_ref()
+                                .map(|(lines, _)| lines.clone())
+                                .map_err(String::clone)
+                        })
+                        .unwrap_or(Err("the log was not read".to_string())),
+                    ),
+                    Check::Node(_) | Check::Service(_) | Check::Action(_) => Seen::Listed(
+                        lists
+                            .get(&(one.env.clone(), Generation::of(check), Kind::of(check)))
+                            .cloned()
+                            .unwrap_or(Err("ROS was not asked".to_string())),
+                    ),
+                    Check::Topic(_)
+                    | Check::Port(_)
+                    | Check::Url(_)
+                    | Check::Cmd(_)
+                    | Check::Shell(_) => rest
+                        .iter()
+                        .find(|(index, _)| *index == at)
+                        .map(|(_, seen)| seen.clone())
+                        .unwrap_or(Seen::Run(Ran::NotRun("was not run".to_string()))),
+                };
                 if let Some(Ok((_, seen_to))) = read {
                     history.log_seen = *seen_to;
                 }
-                Found { failing, at_once }
+                checks::passes(check, &seen, until)
+                    .err()
+                    .map(|why| format!("{} {why}", check.said()))
+                    .into_iter()
+                    .collect()
             } else {
-                Found::not_running()
+                vec![NOT_RUNNING.to_string()]
             };
             let up_for = one.active.then(|| one.history.up_for(now)).flatten();
-            history.record(&one.health, now, up_for, &found);
+            history.record(&one.health, now, up_for, &failing);
             history.keep(cache, &one.unit);
         }
         verdicts.insert(
@@ -591,7 +533,6 @@ pub fn look(
                 state: history.stands(&one.health),
                 failing: history.failing.clone(),
                 failures: history.failures,
-                total: one.health.checks.len(),
                 last: history.last.map(moment),
                 next: history.next(&one.health),
             },
@@ -600,21 +541,34 @@ pub fn look(
     verdicts
 }
 
-/// The lines of the unit's journal since `since` that hold one of `needles`,
-/// as `rbm logs` reads it: through `journalctl`, cut at `until` like any
-/// check. Nothing matching is no error, and an unreadable journal is.
+/// Whether the check reads the log of the service.
+fn looks_at_log(check: &Check) -> bool {
+    matches!(check, Check::Log(_))
+}
+
+/// The line a check of the log looks for.
+fn needle(check: &Check) -> &str {
+    match check {
+        Check::Log(text) => text,
+        _ => unreachable!("only a check of the log looks for a line"),
+    }
+}
+
+/// The lines of the unit's journal since `since` that hold `needle`, as
+/// `rbm logs` reads it: through `journalctl`, cut at `until` like any check.
+/// Nothing matching is no error, and an unreadable journal is.
 fn journal(
     reader: &Path,
     unit: &str,
     since: i64,
-    needles: &[String],
+    needle: &str,
     until: Duration,
 ) -> Result<Vec<String>, String> {
     let mut command = Command::new(reader);
     command
         .arg(format!("--unit={unit}"))
         .arg(format!("--since=@{since}"))
-        .arg(format!("--grep={}", pattern(needles)))
+        .arg(format!("--grep={}", pattern(needle)))
         .args(["--lines=500", "--output=cat", "--no-pager", "--quiet"]);
     match run(command, until) {
         Ran::Ended(status, said, complained)
@@ -622,7 +576,7 @@ fn journal(
         {
             Ok(checks::lines(&said)
                 .into_iter()
-                .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+                .filter(|line| line.contains(needle))
                 .collect())
         }
         ran => {
@@ -635,33 +589,24 @@ fn journal(
     }
 }
 
-/// The needles as one pattern `journalctl` looks for: each as the literal it
-/// is, or another.
-fn pattern(needles: &[String]) -> String {
-    needles
-        .iter()
-        .map(|needle| {
-            needle
-                .chars()
-                .map(|character| {
-                    if character.is_ascii_alphanumeric()
-                        || character == '_'
-                        || !character.is_ascii()
-                    {
-                        character.to_string()
-                    } else {
-                        format!("\\{character}")
-                    }
-                })
-                .collect::<String>()
+/// The line looked for as a pattern `journalctl` takes literally: every
+/// character that is not a letter, a digit or an underscore is escaped.
+fn pattern(needle: &str) -> String {
+    needle
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || !character.is_ascii() {
+                character.to_string()
+            } else {
+                format!("\\{character}")
+            }
         })
-        .collect::<Vec<_>>()
-        .join("|")
+        .collect()
 }
 
-/// The lines of a log file from byte `from` that hold a needle, and how long
+/// The lines of a log file from byte `from` that hold `needle`, and how long
 /// the file is now.
-fn log_file(path: &Path, from: u64, needles: &[String]) -> Result<(Vec<String>, u64), String> {
+fn log_file(path: &Path, from: u64, needle: &str) -> Result<(Vec<String>, u64), String> {
     let unread = |error: std::io::Error| format!("the log file could not be read: {error}");
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
@@ -682,7 +627,7 @@ fn log_file(path: &Path, from: u64, needles: &[String]) -> Result<(Vec<String>, 
     let lines = text
         .lines()
         .skip(usize::from(start > from))
-        .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+        .filter(|line| line.contains(needle))
         .map(String::from)
         .collect();
     Ok((lines, size))

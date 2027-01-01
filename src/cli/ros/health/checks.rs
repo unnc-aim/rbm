@@ -1,8 +1,8 @@
 //! One function per check, its decision on values apart from what it reads.
 //! Each takes what the machine gave and says whether the check passes; the
 //! machine is read in [`super`], so the decisions are tested without one. A
-//! check that fails says why in a few words: `topic /joint_states is not
-//! there`, what it looks at and then what is the matter.
+//! check that fails says what is the matter in a few words, `is closed`, and
+//! [`super`] puts what it looks at in front: `port 8765 is closed`.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::cli::ros::config::{Check, Port};
 
-use super::ros::{Env, Ran, run};
+use super::ros::Ran;
 
 /// What one check came to: `Ok` where it passes, else why it does not.
 pub(super) type Came = Result<(), String>;
@@ -18,7 +18,7 @@ pub(super) type Came = Result<(), String>;
 /// Why something the check needed could not be had.
 type Why = String;
 
-/// What the machine gave for the checks of a service.
+/// What the machine gave for one check that looks at one thing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Seen {
     /// The lines of the log since the start that hold a needle; `Err` says
@@ -27,50 +27,59 @@ pub(super) enum Seen {
     /// What ROS lists of a kind, a name a line; `Err` says why it could not
     /// be asked.
     Listed(Result<Vec<String>, Why>),
+    /// How reading one message of a topic went: `Ok` of a run that ended
+    /// well or was cut at the deadline; `Err` says why it could not be asked.
+    Topic(Result<Ran, Why>),
     /// Whether the port answered, or why not.
     Port(Result<(), Why>),
-    /// The status of the answer to a GET, or why none came.
+    /// The status of the answer to a GET of the address, or why none came.
     Answered(Result<u16, Why>),
-    /// How the command ended.
-    Command(Ran),
+    /// How a command ended, `CMD` or `CMD-SHELL`.
+    Run(Ran),
 }
 
 /// Whether the check passes on what the machine gave: `Err` says why not.
 pub(super) fn passes(check: &Check, seen: &Seen, until: Duration) -> Came {
     match (check, seen) {
-        (Check::Log(words), Seen::Log(lines)) => log(lines, &words.0, false),
-        (Check::LogUnhealthy(words), Seen::Log(lines)) => log(lines, &words.0, true),
+        (Check::Log(text), Seen::Log(lines)) => log(lines, text),
         (
-            Check::Node(words) | Check::Topic(words) | Check::Service(words) | Check::Action(words),
+            Check::Node(asked) | Check::Service(asked) | Check::Action(asked),
             Seen::Listed(listed),
-        ) => ros(listed, &words.0, missing(check)),
+        ) => ros(listed, &asked.name, missing(check)),
+        (Check::Topic(_), Seen::Topic(ran)) => published(ran, until),
         (Check::Port(_), Seen::Port(connected)) => connected.clone(),
         (Check::Url(_), Seen::Answered(answered)) => url(answered),
-        (Check::Command(_), Seen::Command(ran)) => command(ran, until),
+        (Check::Cmd(_) | Check::Shell(_), Seen::Run(ran)) => command(ran, until),
         _ => Err("was not run".to_string()),
     }
 }
 
-/// What a `log_unhealthy` check fails on: the line was written.
-pub(super) const WRITTEN: &str = "was written";
-
-/// Whether the log says the service is healthy: a line that holds one of
-/// `needles` is what a `log` check wants, and what a `log_unhealthy` check
-/// cannot have.
-pub(super) fn log(lines: &Result<Vec<String>, Why>, needles: &[String], unhealthy: bool) -> Came {
-    let lines = lines
-        .as_ref()
-        .map_err(|why| format!("could not be looked for: {why}"))?;
-    match (written(lines, needles), unhealthy) {
-        (true, false) | (false, true) => Ok(()),
-        (false, false) => Err("was not written".to_string()),
-        (true, true) => Err(WRITTEN.to_string()),
+/// Whether a message of the topic came: the run ended well and in time. It
+/// fails where none came before the deadline, `published nothing in 5s`, or
+/// where ROS could not be asked.
+pub(super) fn published(ran: &Result<Ran, Why>, until: Duration) -> Came {
+    match ran {
+        Err(why) => Err(format!("could not be asked: {why}")),
+        Ok(ran) if ran.passed() => Ok(()),
+        Ok(Ran::TooLong(..)) => Err(format!("published nothing in {}s", until.as_secs())),
+        Ok(ran) => Err(ran.why()),
     }
 }
 
-/// Whether ROS has one of the names wanted; `missing` says what is the matter
-/// where it has none: `is not up` for a node, `is not there` for the rest.
-pub(super) fn ros(names: &Result<Vec<String>, Why>, wanted: &[String], missing: &str) -> Came {
+/// Whether the log says the service is healthy: a line that holds `needle`.
+pub(super) fn log(lines: &Result<Vec<String>, Why>, needle: &str) -> Came {
+    let lines = lines
+        .as_ref()
+        .map_err(|why| format!("could not be looked for: {why}"))?;
+    match written(lines, needle) {
+        true => Ok(()),
+        false => Err("was not written".to_string()),
+    }
+}
+
+/// Whether ROS has the name wanted; `missing` says what is the matter where
+/// it has none: `is not up` for a node, `is not there` for the rest.
+pub(super) fn ros(names: &Result<Vec<String>, Why>, wanted: &str, missing: &str) -> Came {
     let names = names
         .as_ref()
         .map_err(|why| format!("could not be asked: {why}"))?;
@@ -91,10 +100,14 @@ pub(super) fn url(answered: &Result<u16, Why>) -> Came {
     }
 }
 
-/// Whether the command exited with 0.
+/// Whether the command exited with 0. The shell says with 127 that it found
+/// no program to run.
 pub(super) fn command(ran: &Ran, until: Duration) -> Came {
     match ran {
         ran if ran.passed() => Ok(()),
+        Ran::Ended(status, _, _) if status.code() == Some(127) => {
+            Err("was not found on the PATH after the source scripts".to_string())
+        }
         Ran::TooLong(..) => Err(format!(
             "did not end in {}s and was killed",
             until.as_secs()
@@ -111,22 +124,18 @@ fn missing(check: &Check) -> &'static str {
     }
 }
 
-/// Whether a line of the log holds one of `needles`, as written: the case
-/// matters, and a needle is a substring of the line.
-pub fn written(lines: &[String], needles: &[String]) -> bool {
-    needles
-        .iter()
-        .any(|needle| lines.iter().any(|line| line.contains(needle)))
+/// Whether a line of the log holds `needle`, as written: the case matters,
+/// and the needle is a substring of the line.
+pub fn written(lines: &[String], needle: &str) -> bool {
+    lines.iter().any(|line| line.contains(needle))
 }
 
-/// Whether one of `names` is `wanted`, with or without the slash in front.
-pub fn named(names: &[String], wanted: &[String]) -> bool {
+/// Whether `wanted` is one of `names`, with or without the slash in front.
+pub fn named(names: &[String], wanted: &str) -> bool {
     fn bare(name: &str) -> &str {
         name.trim_start_matches('/')
     }
-    wanted
-        .iter()
-        .any(|wanted| names.iter().any(|name| bare(name) == bare(wanted)))
+    names.iter().any(|name| bare(name) == bare(wanted))
 }
 
 /// Whether the code of an answer passes: 200 to 399, a redirect included.
@@ -283,10 +292,4 @@ pub(super) fn parts(address: &str) -> Result<(String, String, u16, String), Why>
         (authority, 80)
     };
     Ok((authority.to_string(), host.to_string(), port, target))
-}
-
-/// The line of a `command` check, run in the shell of the service as its unit
-/// runs its own command.
-pub(super) fn run_line(env: &Env, line: &str, until: Duration) -> Ran {
-    run(env.command(line), until)
 }
