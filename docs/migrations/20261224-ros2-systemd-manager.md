@@ -148,7 +148,7 @@ rbm build chassis vision -- --symlink-install  # as many as named; what follows 
 rbm build                                      # every workspace of the tree, whole
 ```
 
-`rbm set build` sets the defaults of `colcon build` for a user or for the machine, in the file colcon reads. See [Building](../../README.md#building-rbm-build).
+`rbm set colcon` sets the defaults of `colcon build` for a user or for the machine, in the file colcon reads, and `rbm set catkin` the configuration of `catkin build` for a ROS 1 workspace. See [Building](../../README.md#building-rbm-build).
 
 ### One variable, raw lines and two booleans
 

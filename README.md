@@ -62,7 +62,8 @@ Where a launch file in a terminal is enough, it is the shorter way. `rbm` is for
    - [Health check (`rbm doctor`)](#health-check-rbm-doctor)
 - [Setting up the shell (`rbm set`)](#setting-up-the-shell-rbm-set)
 - [ROS DDS environment (`rbm set ros2`)](#ros-dds-environment-rbm-set-ros2)
-- [Defaults for `colcon build` (`rbm set build`)](#defaults-for-colcon-build-rbm-set-build)
+- [Defaults for `colcon build` (`rbm set colcon`)](#defaults-for-colcon-build-rbm-set-colcon)
+- [The configuration of `catkin build` (`rbm set catkin`)](#the-configuration-of-catkin-build-rbm-set-catkin)
 - [WSL (`rbm set wsl`)](#wsl-rbm-set-wsl)
 - [CLI](#cli)
    - [Action reference](#action-reference)
@@ -403,7 +404,7 @@ The build runs in the environment of this shell, with the source scripts of the 
 
 Without a service, every workspace of the tree is built whole: this one first, then the ones it registers. That is the build `rbm add` offers for a workspace that is not built yet. After the `--`, Tab offers the options of `colcon build` that rbm knows, each with what it does, and an option that takes packages offers the packages of the workspace. `RBM_COLCON` names another program to run in place of colcon, for tests.
 
-The defaults of colcon apply as well: an option written by [`rbm set build`](#defaults-for-colcon-build-rbm-set-build) is used by `rbm build` and by a plain `colcon build` alike, and what follows `--` wins over it.
+The defaults of colcon apply as well: an option written by [`rbm set colcon`](#defaults-for-colcon-build-rbm-set-colcon) is used by `rbm build` and by a plain `colcon build` alike, and what follows `--` wins over it.
 
 ## Deploying (`rbm apply`)
 
@@ -540,7 +541,7 @@ rbm set --dry-run        # the panel too, where saving only lists what would be 
 
 Where nobody can answer, as with `--recommended`, `--force` or without a terminal, the recommended values are written.
 
-`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. Each subcommand does one of the panel's parts, with options in place of the rows: `ros2`, `completion` and `build`; `wsl` turns systemd on in WSL. [ROS DDS environment](#ros-dds-environment-rbm-set-ros2), [Defaults for `colcon build`](#defaults-for-colcon-build-rbm-set-build) and [WSL](#wsl-rbm-set-wsl) below take three of them in turn, and `completion` is under [Shell completion](#shell-completion).
+`--recommended`, `--global`, `--force` and `--dry-run` are the options of `rbm set` itself, and go before or after a subcommand. Each subcommand does one of the panel's parts, with options in place of the rows: `ros2`, `completion` and `colcon`; `catkin` configures the catkin of a ROS 1 workspace, and `wsl` turns systemd on in WSL. [ROS DDS environment](#ros-dds-environment-rbm-set-ros2), [Defaults for `colcon build`](#defaults-for-colcon-build-rbm-set-colcon), [The configuration of `catkin build`](#the-configuration-of-catkin-build-rbm-set-catkin) and [WSL](#wsl-rbm-set-wsl) below take four of them in turn, and `completion` is under [Shell completion](#shell-completion).
 
 ## ROS DDS environment (`rbm set ros2`)
 
@@ -589,35 +590,75 @@ The files are `~/.bashrc`, `~/.bash_profile` (or `.profile`), `~/.zshrc` and the
 
 `rbm set completion` manages the shell completion, which is [dynamic](#shell-completion): `generate SHELL` prints the script of one shell, `install` puts the files where bash, zsh and fish look and adds the startup-file hook some need, and `uninstall` removes both. `--user` and `--global` choose between the files of this user and those of the machine, `--shell` names the shells instead of all three, `--no-rc` leaves the startup files alone, and `--root DIR` stages everything under a directory, for packages.
 
-## Defaults for `colcon build` (`rbm set build`)
+## Defaults for `colcon build` (`rbm set colcon`)
 
-`colcon build` reads its defaults from one YAML file, and `rbm set build` writes options into it, so that every `colcon build` of this user uses them, those of [Building](#building-rbm-build) too:
+`colcon build` reads its defaults from one YAML file, and `rbm set colcon` writes options into it, so that every `colcon build` of this user uses them, those of [Building](#building-rbm-build) too:
 
 ```bash
-rbm set build --symlink-install                 # from now on the sources are linked, not copied
-rbm set build --executor sequential --parallel-workers 4
-rbm set build --cmake-args "-DCMAKE_BUILD_TYPE=Release"
-rbm set build                                   # shows what is set, as the options are typed
-rbm set build --symlink-install off             # taken out of the file again
-rbm set build --global --symlink-install   # for every user of the machine
+rbm set colcon --symlink-install                 # from now on the sources are linked, not copied
+rbm set colcon --executor sequential --parallel-workers 4
+rbm set colcon --event-handlers console_direct+ console_cohesion-
+rbm set colcon --cmake-args "-DCMAKE_BUILD_TYPE=Release"
+rbm set colcon --option cmake-clean-cache on     # any other option, by its name in the file
+rbm set colcon                                   # shows what is set, as the options are typed
+rbm set colcon --symlink-install off             # taken out of the file again
+rbm set colcon --global --symlink-install        # for every user of the machine
 ```
 
-| Option                           | The option of colcon   | What the file gets                          |
-| -------------------------------- | ---------------------- | ------------------------------------------- |
-| `--symlink-install [ON\|OFF]`    | `--symlink-install`    | `symlink-install: true`                     |
-| `--merge-install [ON\|OFF]`      | `--merge-install`      | `merge-install: true`                       |
-| `--continue-on-error [ON\|OFF]`  | `--continue-on-error`  | `continue-on-error: true`                   |
-| `--executor <EXECUTOR\|OFF>`     | `--executor`           | `executor: sequential`                      |
-| `--parallel-workers <N\|OFF>`    | `--parallel-workers`   | `parallel-workers: 4`                       |
-| `--cmake-args <ARGS\|OFF>`       | `--cmake-args`         | `cmake-args: [-DCMAKE_BUILD_TYPE=Release]`  |
-| `--cmake-target <TARGET\|OFF>`   | `--cmake-target`       | `cmake-target: install`                     |
+| Option                             | The option of colcon  | What the file gets                                     |
+| ---------------------------------- | --------------------- | ------------------------------------------------------ |
+| `--symlink-install [ON\|OFF]`      | `--symlink-install`   | `symlink-install: true`                                |
+| `--merge-install [ON\|OFF]`        | `--merge-install`     | `merge-install: true`                                  |
+| `--continue-on-error [ON\|OFF]`    | `--continue-on-error` | `continue-on-error: true`                              |
+| `--executor <EXECUTOR\|OFF>`       | `--executor`          | `executor: sequential`                                 |
+| `--parallel-workers <N\|OFF>`      | `--parallel-workers`  | `parallel-workers: 4`                                  |
+| `--event-handlers <HANDLER…\|OFF>` | `--event-handlers`    | `event-handlers: [console_direct+, console_cohesion-]` |
+| `--cmake-args <ARGS\|OFF>`         | `--cmake-args`        | `cmake-args: [-DCMAKE_BUILD_TYPE=Release]`             |
+| `--cmake-target <TARGET\|OFF>`     | `--cmake-target`      | `cmake-target: install`                                |
+| `--option <OPTION VALUE>`          | any other option      | `cmake-clean-cache: true`                              |
 
 - **The file is the one colcon reads**: the one `COLCON_DEFAULTS_FILE` names, else `defaults.yaml` under `COLCON_HOME`, else `~/.colcon/defaults.yaml`. The options go under its `build` key, named as colcon names them, without their dashes. What is there is changed on its line, and the rest of the file stays as it is, comments and other verbs included.
 - **`off` takes an option out of the file.** An option that is not in the file is no default: `false` there would only say what colcon starts with. When the last one is taken out, the `build` block goes with it.
+- **Every option of `colcon build` goes in.** The eight above have a flag of their own; any other goes in by the name its key has in the file, as `--option packages-select a b` or `--option executor sequential`, with the value in the shape colcon reads for it and `off` to take it out. A name colcon has no option for, or a value in the wrong shape, is refused before anything is written. `Tab` offers the names, then what the one named takes.
+- **What is set is shown as it would be typed to set it**, so that a line of it goes back onto a command line as it is.
 - **A file colcon cannot read is refused**, rather than written into: colcon skips one that is not YAML or not a mapping of verbs, and so would lose what was added.
-- **For the whole machine**, `--global` writes `/etc/colcon/defaults.yaml`, as root, and points the shells of the machine at it with `COLCON_DEFAULTS_FILE` in `/etc/profile` and `/etc/environment`, in the block of rbm's, since colcon has no file of its own for a machine. After a new terminal, every `colcon build` reads that file, whichever user runs it; in a shell pointed at it, `rbm set build` without `--global` refuses to write it and says why. A `colcon_defaults.yaml` in a workspace is read by colcon on top of it, for what is true there.
+- **For the whole machine**, `--global` writes `/etc/colcon/defaults.yaml`, as root, and points the shells of the machine at it with `COLCON_DEFAULTS_FILE` in `/etc/profile` and `/etc/environment`, in the block of rbm's, since colcon has no file of its own for a machine. After a new terminal, every `colcon build` reads that file, whichever user runs it; in a shell pointed at it, `rbm set colcon` without `--global` refuses to write it and says why. A `colcon_defaults.yaml` in a workspace is read by colcon on top of it, for what is true there.
 
-The options of `set build` go after `build`, as `rbm set build --dry-run`.
+The options of `set colcon` go after `colcon`, as `rbm set colcon --dry-run`.
+
+## The configuration of `catkin build` (`rbm set catkin`)
+
+`catkin build`, the build tool of ROS 1 workspaces, keeps its settings per workspace, in the active profile under `.catkin_tools`. `rbm set catkin` writes them there, into the workspace of the nearest `rbm.toml` or of the one `--config` names:
+
+```bash
+rbm set catkin --install                         # install each package after building it, as a catkin_make workspace does
+rbm set catkin --jobs 4 --cmake-args "-DCMAKE_BUILD_TYPE=Release"
+rbm set catkin --buildlist demo --skiplist other
+rbm set catkin --option devel_layout merged      # any other key, by its name in the file
+rbm set catkin                                   # shows what is set, as the options are typed
+rbm set catkin --install off                     # back to what catkin starts with
+rbm set catkin --config ~/robot_ws/rbm.toml --install
+```
+
+| Option                           | The option of `catkin config` | What the file gets                         |
+| -------------------------------- | ----------------------------- | ------------------------------------------ |
+| `--install [ON\|OFF]`            | `--install`                   | `install: true`                            |
+| `--isolate-install [ON\|OFF]`    | `--isolate-install`           | `isolate_install: true`                    |
+| `--jobs <N\|OFF>`                | `--jobs`                      | `jobs_args: [-j4]`                         |
+| `--buildlist <PKG…\|OFF>`        | `--buildlist`                 | `whitelist: [demo]`                        |
+| `--skiplist <PKG…\|OFF>`         | `--skiplist`                  | `blacklist: [other]`                       |
+| `--cmake-args <ARGS\|OFF>`       | `--cmake-args`                | `cmake_args: [-DCMAKE_BUILD_TYPE=Release]` |
+| `--make-args <ARGS\|OFF>`        | `--make-args`                 | `make_args: [-j4]`                         |
+| `--catkin-make-args <ARGS\|OFF>` | `--catkin-make-args`          | `catkin_make_args: [tests]`                |
+| `--option <KEY VALUE>`           | any other key                 | `devel_layout: merged`                     |
+
+- **The file is the one `catkin config` keeps**: `.catkin_tools/profiles/<profile>/config.yaml` of the workspace, where `<profile>` is the one made active with `catkin profile set`, `default` until then. It is written whole as catkin writes it, every key in its order, and `catkin config` reads it without a warning. Where catkin has not initialized the workspace yet, `.catkin_tools` is made as `catkin config --init` makes it.
+- **`off` is what catkin starts with.** catkin keeps every key in the file whatever happens, so `--install off` writes `install: false` and `--jobs off` an empty `jobs_args`; a file with nothing but what catkin starts with shows as nothing set.
+- **One workspace, never a user or the whole machine.** catkin has no file for either, so `--user` and `--global` are refused with a tip to name the workspace with `--config FILE`.
+- **Every key goes in.** The eight above have a flag of their own; any other goes in by its name in the file, as `--option devel_layout merged`, and `Tab` offers the names, then what the one named takes: the other profiles for `extends`, the packages of the workspace for a list.
+- **A file catkin cannot read is refused**, rather than written into: one that is not YAML or not a mapping of keys.
+
+The options of `set catkin` go after `catkin`, as `rbm set catkin --dry-run`.
 
 ## WSL (`rbm set wsl`)
 
@@ -657,7 +698,7 @@ Commands that change what the service manager runs need root, and ask for the pa
 | `rbm list`                                   | `ls`        | Prints the unit names, one per line                                                                                              |
 | `rbm doctor`                                 |             | Checks the machine and the workspace, and says what to do about what is wrong                                                    |
 | `rbm submodule …`                            |             | Shows the registered directories, registers and removes them                                                                     |
-| `rbm set ros2 … \| completion … \| …`        |             | The DDS variables, the defaults of colcon, the completion and systemd on in WSL; on a panel, or what rbm recommends              |
+| `rbm set ros2 … \| completion … \| …`        |             | The DDS variables, the defaults of colcon and catkin, the completion and systemd on in WSL; on a panel, or what rbm recommends   |
 | `rbm upgrade`                                |             | Replaces rbm with the latest release, where it was installed                                                                     |
 
 A short form is the same command under a shorter spelling: `rbm ls` is `rbm list`. It takes the same options, and it completes on its own.
@@ -678,7 +719,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 | `-c`, `--user`, `--global`  | Every command but `set` and `upgrade`                                                       | Which `rbm.toml` is worked on                                                          |
 | `-a`, `--all`               | `install`, `apply`, `uninstall`, and `start` with its kind                                  | Include the services kept out of the group by `start = "manual"` or `stop = "manual"`  |
 | `-f`, `--force`             | `init`, `install`, `apply`, `uninstall`, `prune`, `set`, `submodule add` and `remove`       | Take yes for every question, in `rbm set` what rbm recommends                          |
-| `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `set` with `ros2`, `build`, `wsl`, and `upgrade`  | List what would be done without changing anything                                      |
+| `-d`, `--dry-run`           | The same, `start` with its kind, `build`, `upgrade`, and `set` but `completion`             | List what would be done without changing anything                                      |
 | `--color`, `-v`, `-q`       | Every command                                                                               | As in Cargo: coloring, diagnostic details, no status lines                             |
 
 `start` and its kind ask nothing, so they take no `--force`, and `submodule status` only looks. What is left is each command's own: `--minimal` and `--demo` for `init`; `-l`, `--machine`, `--json`, `--watch` and `--check` for `status`; `--wait` for `apply`; `-r` and `--lines N` for `logs`; `--machine` for `list`; and `--all-packages`, `--external` (`-e`) and `--apply` (`-a`) for `add`. A tool stands in for the person at the terminal with `--list`, and with the answers on the command line: `--launch`, `--run`, `--argument`, `--param`, `--params-file`, `--name`, `--description`, `--replace` and `-y`. `rbm submodule` takes the file options before or after its subcommand, and `submodule status` takes `--json`.
@@ -699,7 +740,7 @@ A service is named by its unit or without the suffix: `foxglove-bridge` is `foxg
 - **`add`** — The wizard over the packages of the workspace, and with `--external` over what its source scripts bring in from outside. On a workspace that is not built it offers to run `rbm build` first. No root is needed unless `--apply`, or only root may write the `rbm.toml`. `--list` prints what could be added as JSON, and `--yes` writes a package named without a question. See [Adding services interactively](#adding-services-interactively-rbm-add).
 - **`build`** — `colcon build` where the services run: the packages the named services run, built with `--packages-select` in the directory of each; without a name, every workspace of the tree whole. What follows `--` goes to colcon as it is, and its exit status is rbm's. See [Building](#building-rbm-build).
 - **`submodule`** — What a workspace registers, in the way of `git submodule`. See [Submodules](#submodules).
-- **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, the defaults of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `build` each do one of the three on their own; `wsl` turns systemd on in WSL. See [Setting up the shell](#setting-up-the-shell-rbm-set).
+- **`set`** — A panel over what a shell needs for ROS 2: the DDS variables, the defaults of `colcon build` and the shell completion, each a row with what the files have, changed one at a time and written together. `--recommended` takes the values rbm recommends without a question, and `ros2`, `completion` and `colcon` each do one of the three on their own; `catkin` configures the catkin of a ROS 1 workspace, and `wsl` turns systemd on in WSL. See [Setting up the shell](#setting-up-the-shell-rbm-set).
 - **`upgrade`** — Brings the latest release to the rbm that runs, where `install.sh` put it: `/usr/local/bin` for all users, `~/.local/bin` for one. The installer of a release is built into the binary: it downloads the release, checks its `SHA256SUMS` and replaces the binary, and nothing else. With the latest release in place already nothing is downloaded and no password is asked for. `--releases URL` names another index, `--beta` brings the latest pre-release, and `--release` the latest release from a beta or a newer rbm. **Requires root for all users.** See [Upgrade](#upgrade).
 - **`doctor`** — Checks the machine and the `rbm.toml` in reach in one go: the service manager, the ROS on the machine, the source scripts, the build, the commands the services run, the unit files and their state, the journal, the DDS variables of the shell, and whether the services with health checks are healthy. Each line says what is wrong and what to do, and the exit code is `101` with any error. `--json` prints the same as one document, for a tool to read. See [Health check](#health-check-rbm-doctor).
 
@@ -736,9 +777,9 @@ Completion is dynamic: each installed file is a small registration script that a
 - `--config` completes directories and the `rbm.toml` files inside them.
 - `rbm add` offers the packages of the workspace, and with `--external` (`-e`) on the line those from outside it after them, the packages that came with ROS above all; only those with a launch file or an executable, as the wizard would skip the others. zsh and fish say where each one is from. What the source scripts bring in is read once a minute, so only the first Tab on a workspace waits for ROS.
 - `rbm build` offers the services, and after its `--` the options of `colcon build` with what each does: where one takes packages, the packages of the workspace; where one takes a word, those words; `--executor=se<Tab>` too. rbm answers in about ten milliseconds, where the completion that colcon ships starts Python and takes well over a second for the packages.
-- `rbm set build` offers `on` and `off` for each of its flags, and for the others what colcon takes, with `off`; what the file has set already is said to be.
+- `rbm set colcon` and `rbm set catkin` offer `on` and `off` for each of their flags, and for the others what the tool takes, with `off`; after `--option` the name of every option or key, then what the one named takes. What the file has set already is said to be.
 - `rbm submodule status` and `remove` offer the registered directories, and `add` the directories below the workspace, as they would be typed from here.
-- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion`, `build` and `wsl`, then `--recommended`, `--force`, `--dry-run` and `--global`.
+- Where a command has subcommands, `Tab` offers them with the options that go before them: `rbm set <Tab>` gives `ros2`, `completion`, `colcon`, `catkin` and `wsl`, then `--recommended`, `--force`, `--dry-run` and `--global`.
 - Options come in blocks, what the command sets first: `rbm set ros2 --<Tab>` offers `--domain-id`, `--rmw` and `--localhost-only`, then `--force`, `--dry-run` and `--global`, then what every command takes, and `--help` last.
 
 | Shell | Works after install                |
