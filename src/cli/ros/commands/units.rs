@@ -13,12 +13,13 @@ use crate::cli::ros::config::{self, Family, Flavour, Unit};
 use crate::cli::ros::deploy::{self, registry::Registry};
 use crate::cli::shell::Shell;
 
-use super::{Asked, build, changing_when, machine, manager, require_root, session};
+use super::{build, changing_when, machine, manager, require_root, session};
 
 /// `install`: the unit files written, nothing started. A unit file in place
 /// as the file describes it is left as it is, and said to be unchanged; where
 /// every one is, no password is asked for. With `--build`, what the services
-/// run is built first, as `rbm build` does.
+/// run is built first, as `rbm build` does, and what it stopped is started
+/// again, as install starts nothing else.
 pub(super) fn install(
     options: &Options,
     shell: &Shell,
@@ -29,15 +30,16 @@ pub(super) fn install(
         options,
         shell,
         "install",
-        Asked::named(requested).carrying(build.carried()),
+        requested,
         |family| {
             let units = selected(family, requested)?;
-            build::first(options, shell, family, requested, build)?;
-            Ok(units)
+            let built = build::first(options, shell, family, requested, build, false)?;
+            let carried = build.carried(&built.stopped);
+            Ok(((units, built), carried))
         },
-        |_, units, _| deploy::anything_to_write(units),
-        |session, _family, units| {
-            let installed = deploy::install(session, &units)?;
+        |_, (units, built), _| deploy::anything_to_write(units) || !built.stopped.is_empty(),
+        |session, _family, (units, built)| {
+            let installed = deploy::install(session, &units, &built.stopped)?;
             if session.manager.is_dry_run() {
                 return Ok(());
             }
@@ -48,6 +50,26 @@ pub(super) fn install(
             let parked = &installed.written;
             if launchd {
                 session.manager.park(parked)?;
+            }
+            // What the build stopped runs again, with what was just built;
+            // nothing else is started.
+            let back: Vec<String> = installed
+                .stopped
+                .iter()
+                .chain(
+                    built
+                        .stopped
+                        .iter()
+                        .filter(|unit| !units.iter().any(|own| &own.unit == *unit)),
+                )
+                .cloned()
+                .collect();
+            if !back.is_empty() {
+                session.shell.status(
+                    "Starting",
+                    format!("{}: stopped for the build", deploy::join(&back)),
+                );
+                session.manager.start(&back)?;
             }
             let count = installed.units.len();
             let file = if launchd { "plist" } else { "unit file" };
@@ -68,10 +90,20 @@ pub(super) fn install(
                     .map(|unit| format!(" {}", unit.name))
                     .collect()
             };
+            // What the build stopped was started, and is not among those not
+            // started yet.
+            let started = if installed.stopped.is_empty() {
+                " yet".to_string()
+            } else {
+                format!(
+                    " but {}, started again after the build",
+                    deploy::join(&installed.stopped)
+                )
+            };
             session.shell.status(
                 "Finished",
                 format!(
-                    "{count} {file}{} in place{already}, none started yet; `rbm apply{names}` starts {}",
+                    "{count} {file}{} in place{already}, none started{started}; `rbm apply{names}` starts {}",
                     if count == 1 { "" } else { "s" },
                     if count == 1 { "it" } else { "them" }
                 ),
@@ -93,7 +125,8 @@ pub(super) fn install(
 /// wants it already is left alone; where nothing is left to do, no password is
 /// asked for. Of the services named, only they are applied, and nothing is
 /// taken down. The services started are waited for as the file says. With
-/// `--build`, what the services run is built first and restarted where it runs.
+/// `--build`, what the services run is built first and restarted where it
+/// still runs; what it stopped is started again.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
     apply_waiting(options, shell, requested, None, &Build::default())
 }
@@ -112,7 +145,7 @@ pub(super) fn apply_waiting(
         options,
         shell,
         "apply",
-        Asked::named(requested).carrying(build.carried()),
+        requested,
         |family| {
             let units = selected(family, requested)?;
             // What the files no longer define is read from the unit files
@@ -122,15 +155,17 @@ pub(super) fn apply_waiting(
             } else {
                 Vec::new()
             };
-            let rebuilt = build::first(options, shell, family, requested, build)?;
-            Ok((units, stale, rebuilt))
+            let built = build::first(options, shell, family, requested, build, false)?;
+            let carried = build.carried(&built.stopped);
+            Ok(((units, stale, built), carried))
         },
-        |_, (units, stale, rebuilt), manager| {
+        |_, (units, stale, built), manager| {
             !stale.is_empty()
-                || deploy::any_running(manager, rebuilt)
+                || !built.stopped.is_empty()
+                || deploy::any_running(manager, &built.rebuilt)
                 || !deploy::settled(manager, units, options.all, !whole)
         },
-        |session, family, (units, _, rebuilt)| {
+        |session, family, (units, _, built)| {
             let (confirm, cap) = match wait {
                 Some(seconds) => {
                     let wait = Duration::from_secs(u64::from(seconds));
@@ -138,7 +173,7 @@ pub(super) fn apply_waiting(
                 }
                 None => (family.own.file.apply.confirm(), None),
             };
-            deploy::apply(session, family, &units, whole, confirm, cap, &rebuilt)
+            deploy::apply(session, family, &units, whole, confirm, cap, &built)
         },
     )
 }
@@ -151,8 +186,8 @@ pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) 
         options,
         shell,
         "uninstall",
-        Asked::named(requested),
-        |family| selected(family, requested),
+        requested,
+        |family| selected(family, requested).map(|units| (units, Vec::new())),
         |_, units, manager| {
             let kept = deploy::kept(units, options.all, !requested.is_empty());
             let taken: Vec<Unit> = units

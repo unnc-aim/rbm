@@ -251,15 +251,15 @@ fn the_four_commands_build_first_when_asked() {
     // not asked for again.
     assert_eq!(
         vec![OsString::from("--built")],
-        build(&["rbm", "apply", "-b", "talker"]).carried()
+        build(&["rbm", "apply", "-b", "talker"]).carried(&[])
     );
     assert_eq!(
         vec![OsString::from("--built")],
-        build(&["rbm", "restart", "talker", "--build"]).carried()
+        build(&["rbm", "restart", "talker", "--build"]).carried(&[])
     );
     let done = build(&["rbm", "apply", "--build", "--built"]);
     assert!(!done.asked());
-    assert_eq!(Vec::<OsString>::new(), done.carried());
+    assert_eq!(Vec::<OsString>::new(), done.carried(&[]));
     // The mark alone says nothing: it belongs to `--build`.
     let error = parse_from(["rbm", "apply", "--built"]).expect_err("refused");
     assert_eq!(2, error.exit_code());
@@ -272,6 +272,91 @@ fn the_four_commands_build_first_when_asked() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn a_build_stops_what_runs_it_as_told_or_asks() {
+    let build = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
+        Commands::Install { build, .. }
+        | Commands::Apply { build, .. }
+        | Commands::Start { build, .. }
+        | Commands::Restart { build, .. } => build,
+        _ => panic!("expected a command that builds"),
+    };
+    let stopping = |arguments: &[&str]| {
+        Options::from(&parse_from(arguments).unwrap())
+            .unwrap()
+            .stopping
+    };
+    let named =
+        |names: &[&str]| Stopping::Only(names.iter().map(|name| name.to_string()).collect());
+
+    // Left out, the person is asked; bare, every one that runs what is built
+    // is stopped; after `=`, those named, apart by commas, as everywhere else
+    // by unit or without the suffix; `--no-stop` stops none.
+    assert_eq!(Stopping::Ask, stopping(&["rbm", "build"]));
+    assert_eq!(Stopping::Ask, stopping(&["rbm", "apply", "--build"]));
+    assert_eq!(Stopping::All, stopping(&["rbm", "build", "--stop"]));
+    assert_eq!(
+        Stopping::All,
+        stopping(&["rbm", "apply", "--build", "--stop"])
+    );
+    assert_eq!(Stopping::All, stopping(&["rbm", "build", "--stop="]));
+    assert_eq!(
+        named(&["talker", "listener.service"]),
+        stopping(&["rbm", "apply", "-b", "--stop=talker,listener.service"])
+    );
+    assert_eq!(Stopping::None, stopping(&["rbm", "build", "--no-stop"]));
+    assert_eq!(
+        Stopping::None,
+        stopping(&["rbm", "restart", "--build", "--no-stop"])
+    );
+
+    // One answer, not both.
+    for arguments in [
+        vec!["rbm", "build", "--stop", "--no-stop"],
+        vec!["rbm", "apply", "--build", "--no-stop", "--stop=x"],
+    ] {
+        let error = parse_from(arguments.clone()).expect_err("refused");
+        assert_eq!(2, error.exit_code(), "{arguments:?}");
+    }
+    // They belong to a build: on the four commands only with `--build`, and
+    // nowhere else at all.
+    for command in ["install", "apply", "start", "restart"] {
+        for option in ["--stop", "--no-stop"] {
+            let error = parse_from(["rbm", command, option]).expect_err("refused");
+            assert_eq!(2, error.exit_code(), "{command} {option}");
+        }
+    }
+    for command in ["uninstall", "stop", "enable", "disable", "apply"] {
+        assert!(parse_from(["rbm", command, "--stop"]).is_err(), "{command}");
+    }
+
+    // What the run as root is given: what was stopped, with `--built`, which
+    // reads it back and carries nothing on.
+    assert_eq!(
+        ["--built", "--stopped", "talker.service", "listener.service"]
+            .map(OsString::from)
+            .to_vec(),
+        build(&["rbm", "apply", "-b"])
+            .carried(&["talker.service".to_string(), "listener.service".to_string()])
+    );
+    let done = build(&[
+        "rbm",
+        "apply",
+        "--build",
+        "--built",
+        "--stopped",
+        "talker.service",
+        "listener.service",
+    ]);
+    assert!(!done.asked());
+    assert_eq!(vec!["talker.service", "listener.service"], done.stopped);
+    assert_eq!(Vec::<OsString>::new(), done.carried(&done.stopped));
+    // The list belongs to `--built`: it is not for the run that builds.
+    let error = parse_from(["rbm", "apply", "--build", "--stopped", "talker.service"])
+        .expect_err("refused");
+    assert_eq!(2, error.exit_code());
 }
 
 #[test]
@@ -297,6 +382,7 @@ fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
         colcon,
         scope,
         plan,
+        ..
     } = cli.command
     else {
         panic!("expected the build command")

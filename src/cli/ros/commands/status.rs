@@ -1064,7 +1064,7 @@ mod tests {
         assert!(as_wanted(session.manager.as_ref(), &units, false, false, false).unwrap());
 
         // In place and up, as the file wants.
-        deploy::install(&session, &units).unwrap();
+        deploy::install(&session, &units, &[]).unwrap();
         fixture.systemd_says(&[("talker.service", "active", "enabled")]);
         assert!(as_wanted(session.manager.as_ref(), &units, false, false, true).unwrap());
         // Up but down again: not as wanted.

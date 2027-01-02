@@ -22,7 +22,7 @@ Under launchd, `restart` and `restart_sec` are written as `KeepAlive` and `Throt
 
 ## `apply` — what apply waits for
 
-How `rbm apply` makes sure that what it started is still up. After the last service is started, or restarted with a unit file written again or after `rbm apply --build`, rbm waits and then asks the service manager once: a service that is active then stayed up, and one that is not is reported with how it ended, as `exited with status 3, restarting`. `rbm apply` exits with 101 where any did not.
+How `rbm apply` makes sure that what it started is still up. After the last service is started, started again after a build stopped it for `--build`, or restarted with a unit file written again or after `rbm apply --build`, rbm waits and then asks the service manager once: a service that is active then stayed up, and one that is not is reported with how it ended, as `exited with status 3, restarting`. `rbm apply` exits with 101 where any did not.
 
 | Key           | Default | What it says                                                                           |
 | ------------- | ------- | -------------------------------------------------------------------------------------- |

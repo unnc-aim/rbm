@@ -14,28 +14,39 @@
 //! the workspace: that is what gets built. What follows `--` goes to the
 //! build tool as it is, and its exit status is rbm's.
 //!
+//! A service that runs a package about to be built is in the way: what is
+//! built is replaced under it. Every one of the tree that does and is active
+//! is found first, and the person is asked once whether to stop them before
+//! the build, all, some or none; what was stopped is started again after it.
+//! `--stop` and `--no-stop` answer that on the command line, and where there
+//! is no terminal to ask on, they are left running and said.
+//!
 //! `rbm install --build`, `apply --build`, `start --build` and `restart --build`
 //! build the same before their own work, as the user who typed the command, and
 //! only what needs root runs again as root: a build as root would make root the
 //! owner of what it built. A service with nothing to build is left out there and
 //! not refused, as the command goes on to it; `apply` and `start` restart what
-//! was built where it runs.
+//! was built where it still runs, and each starts again what it stopped.
+//! `restart` asks nothing, as it stops its own services anyway: it stops them
+//! before the build, and starts them after it.
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::cli::args::{Build, Options};
+use crate::cli::args::{Build, Options, Stopping};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
 use crate::cli::ros::catkin;
 use crate::cli::ros::colcon::{command, sources};
 use crate::cli::ros::config::{self, Family, Unit, Workspace};
-use crate::cli::ros::deploy::{self, command_line};
+use crate::cli::ros::deploy::{self, Built, command_line};
+use crate::cli::ros::terminal::Terminal;
+use crate::cli::ros::terminal::prompt::{Prompts, or_cancel, select, select_many};
 use crate::cli::shell::Shell;
 
-use super::{locate, pass_on};
+use super::{lifecycle, locate, manager, pass_on, start_again, stop_for_build};
 
 /// What builds a directory: catkin where catkin_tools initialized the
 /// workspace, which keeps `.catkin_tools` there, and colcon anywhere else,
@@ -119,9 +130,13 @@ pub(super) fn run(
 ) -> CliResult<()> {
     let family = locate(options, shell)?;
     let targets = plan(&family, services, passed)?;
-    for target in &targets {
-        target.build(shell, options, passed)?;
-    }
+    let before = Before {
+        targets,
+        ..Before::default()
+    };
+    let stopped = halt(options, shell, &family, &before, None)?;
+    before.build(shell, options, passed)?;
+    start_again(options, shell, &family, &stopped)?;
     Ok(())
 }
 
@@ -225,6 +240,7 @@ fn add(family: &Family, targets: &mut Vec<Target>, name: &str) -> CliResult<Runs
 }
 
 /// What `--build` builds before `install`, `apply`, `start` or `restart`.
+#[derive(Debug, Default)]
 pub(super) struct Before {
     targets: Vec<Target>,
     /// To restart where they run, as what they run was built: the services
@@ -278,33 +294,182 @@ pub(super) fn before(
 /// makes of the services named, or of the whole tree, built now, as this user
 /// and before anything needs root, as a build as root would make root the
 /// owner of what it builds. A service with nothing to build here is said and
-/// left out. The units to restart where they run come back; the run as root
-/// that may follow finds them the same way, and builds nothing again. Nothing
-/// is built, and nothing comes back, where `--build` was not given.
+/// left out. What comes back is what was built, to restart where it still
+/// runs, and what was stopped before it, to start again; the run as root that
+/// may follow is given both, finds the first the same way and builds nothing
+/// again. Nothing is built, and nothing comes back, where `--build` was not
+/// given. `restart` stops its own services before the build without asking,
+/// as it stops them anyway.
 pub(super) fn first(
     options: &Options,
     shell: &Shell,
     family: &Family,
     requested: &[String],
     build: &Build,
-) -> CliResult<Vec<String>> {
+    restarting: bool,
+) -> CliResult<Built> {
     if !build.build {
-        return Ok(Vec::new());
+        return Ok(Built::default());
     }
     let before = before(family, requested, options.all)?;
-    if build.asked() {
-        for workspace in &family.tree {
-            config::trusted(&workspace.path)?;
+    if !build.asked() {
+        // The run as root: what the build stopped was handed on to it.
+        return Ok(Built {
+            rebuilt: before.rebuilt,
+            stopped: build.stopped.clone(),
+        });
+    }
+    for workspace in &family.tree {
+        config::trusted(&workspace.path)?;
+    }
+    if !before.left_out.is_empty() {
+        shell.note(format!(
+            "nothing to build for {}",
+            before.left_out.join(", ")
+        ));
+    }
+    let own = if restarting {
+        Some(lifecycle::chosen(
+            family,
+            deploy::Guard::Restart,
+            requested,
+        )?)
+    } else {
+        None
+    };
+    let stopped = halt(options, shell, family, &before, own.as_deref())?;
+    before.build(shell, options, &[])?;
+    Ok(Built {
+        rebuilt: before.rebuilt,
+        stopped,
+    })
+}
+
+/// What is done about the services that run what `before` is about to build,
+/// before it is built under them: what `--stop` and `--no-stop` say, and
+/// otherwise what the person answers, which is asked where there is a terminal
+/// to ask on. Those of `own` that run are stopped whatever was said and
+/// without asking, as `restart` stops its own services anyway. What was
+/// stopped comes back, in the order of the tree. Nothing is stopped on a dry
+/// run, where the manager is asked nothing.
+fn halt(
+    options: &Options,
+    shell: &Shell,
+    family: &Family,
+    before: &Before,
+    own: Option<&[String]>,
+) -> CliResult<Vec<String>> {
+    let flavour = family.flavour()?;
+    let manager = manager(shell, options, family.unit_dirs(), flavour);
+    let running = before.running(family, manager.as_ref());
+    let (own_running, rest): (Vec<String>, Vec<String>) = running
+        .into_iter()
+        .partition(|unit| own.is_some_and(|own| own.contains(unit)));
+    let stopped = match &options.stopping {
+        Stopping::None => Vec::new(),
+        Stopping::All => [own_running, rest].concat(),
+        Stopping::Only(names) => {
+            let named = named(family, before, names)?;
+            own_running
+                .into_iter()
+                .chain(rest.into_iter().filter(|unit| named.contains(unit)))
+                .collect()
         }
-        if !before.left_out.is_empty() {
-            shell.note(format!(
-                "nothing to build for {}",
-                before.left_out.join(", ")
+        Stopping::Ask if own.is_some() => own_running,
+        Stopping::Ask if options.force => rest,
+        Stopping::Ask => ask(shell, &rest)?,
+    };
+    if !stopped.is_empty() {
+        stop_for_build(options, shell, family, &stopped)?;
+    }
+    Ok(stopped)
+}
+
+/// The units of the services named after `--stop=`, each of which must run
+/// what is about to be built: the question they answer offers those alone.
+fn named(family: &Family, before: &Before, names: &[String]) -> CliResult<Vec<String>> {
+    let involved = before.involved(family);
+    let mut named = Vec::new();
+    for name in names {
+        let (workspace, service) = family.find(name)?;
+        let unit = workspace.resolve(service).unit;
+        if !involved.contains(&unit) {
+            let those: Vec<String> = deploy::units(&family.tree)
+                .iter()
+                .filter(|unit| involved.contains(&unit.unit))
+                .map(|unit| unit.name.clone())
+                .collect();
+            let help = if those.is_empty() {
+                "no service of this workspace runs what is about to be built".to_string()
+            } else {
+                format!("those that do: {}", those.join(", "))
+            };
+            return Err(CliError::with_help(
+                format!("`{name}` does not run what is about to be built"),
+                help,
             ));
         }
-        before.build(shell, options)?;
+        named.push(unit);
     }
-    Ok(before.rebuilt)
+    Ok(named)
+}
+
+/// The question of a build that finds `running` services running what it is
+/// about to build: whether to stop them first, all, some or none; which, when
+/// some, is asked again and confirmed once. Asked only where there is a
+/// terminal to ask on: otherwise they are left running, and said. A question
+/// cancelled ends the command, as any other.
+fn ask(shell: &Shell, running: &[String]) -> CliResult<Vec<String>> {
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    if Terminal::open().is_none() {
+        shell.note(format!(
+            "{} left running, as there is no terminal to ask in",
+            deploy::join(running)
+        ));
+        return Ok(Vec::new());
+    }
+    let many = running.len() > 1;
+    shell.note(format!(
+        "{}: {} what is about to be built",
+        deploy::join(running),
+        if many { "they run" } else { "it runs" }
+    ));
+    let (question, choices): (&str, Vec<&str>) = if many {
+        (
+            "Stop them first?",
+            vec!["Stop all of them", "Stop some of them", "Stop none"],
+        )
+    } else {
+        ("Stop it first?", vec!["Stop it first", "Stop none"])
+    };
+    let names: Vec<&str> = running.iter().map(String::as_str).collect();
+    match or_cancel(select(shell, question, &choices, 0))? {
+        0 => Ok(running.to_vec()),
+        1 if many => {
+            let mut ticked = Vec::new();
+            loop {
+                ticked = or_cancel(select_many(
+                    shell,
+                    "Stop which of them first?",
+                    &names,
+                    &ticked,
+                ))?;
+                if ticked.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let chosen: Vec<String> = ticked.iter().map(|&at| running[at].clone()).collect();
+                // Said no to: chosen again, with what was ticked still ticked.
+                if Prompts::new(shell, false, false)
+                    .yes_no(&format!("Stop {} first?", deploy::join(&chosen)), true)?
+                {
+                    return Ok(chosen);
+                }
+            }
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Whether `unit` runs a package of its own workspace: what a build of the
@@ -315,10 +480,50 @@ fn runs_a_package(unit: &Unit) -> bool {
 }
 
 impl Before {
+    /// The services of the tree that run a package this builds: every one of a
+    /// directory built whole, and of the packages a build of services names.
+    pub(super) fn involved(&self, family: &Family) -> Vec<String> {
+        deploy::units(&family.tree)
+            .into_iter()
+            .filter(|unit| {
+                command::package(&unit.command).is_some_and(|package| {
+                    self.targets.iter().any(|target| {
+                        target.directory == unit.directory
+                            && (target.packages.contains(&package)
+                                || (target.packages.is_empty() && runs_a_package(unit)))
+                    })
+                })
+            })
+            .map(|unit| unit.unit)
+            .collect()
+    }
+
+    /// Those of them that are active now, in the order of the tree. Asked of
+    /// the manager on the side, so none where it cannot say, as on a dry run.
+    fn running(&self, family: &Family, manager: &dyn deploy::Manager) -> Vec<String> {
+        let involved = self.involved(family);
+        let Some(known) = manager.known(&involved) else {
+            return Vec::new();
+        };
+        involved
+            .into_iter()
+            .filter(|unit| {
+                known
+                    .iter()
+                    .any(|state| &state.id == unit && state.active_state == "active")
+            })
+            .collect()
+    }
+
     /// Build it all, in the environment of this shell. As root only what is
     /// root's is built: a build would make root the owner of what it builds,
     /// and the user could not build there again.
-    pub(super) fn build(&self, shell: &Shell, options: &Options) -> CliResult<()> {
+    pub(super) fn build(
+        &self,
+        shell: &Shell,
+        options: &Options,
+        passed: &[OsString],
+    ) -> CliResult<()> {
         if root::is_root() {
             for target in &self.targets {
                 let owner = std::fs::metadata(&target.directory)
@@ -337,7 +542,7 @@ impl Before {
             }
         }
         for target in &self.targets {
-            target.build(shell, options, &[])?;
+            target.build(shell, options, passed)?;
         }
         Ok(())
     }

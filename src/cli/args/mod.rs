@@ -164,6 +164,34 @@ pub struct Build {
     /// Not taken: the build was done by the run before `sudo`, which builds nothing again
     #[arg(long, hide = true, requires = "build")]
     pub built: bool,
+
+    /// Stop the services that run what is built first, without asking; after `=`, those only, apart by commas
+    #[arg(
+        long,
+        value_name = "SERVICES",
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_delimiter = ',',
+        requires = "build",
+        conflicts_with = "no_stop",
+        add = super::completions::service_completer(),
+        display_order = OWN + 2
+    )]
+    pub stop: Option<Vec<String>>,
+
+    /// Build as the services run, and ask nothing
+    #[arg(
+        long,
+        requires = "build",
+        conflicts_with = "stop",
+        display_order = OWN + 3
+    )]
+    pub no_stop: bool,
+
+    /// Not taken: what the run before `sudo` stopped for the build, which starts them again
+    #[arg(long, hide = true, requires = "built", num_args = 1.., value_name = "UNIT")]
+    pub stopped: Vec<String>,
 }
 
 impl Build {
@@ -175,12 +203,53 @@ impl Build {
     }
 
     /// What the run as root is given beyond the arguments of this one: that
-    /// the build was done.
-    pub fn carried(&self) -> Vec<OsString> {
-        if self.asked() {
-            vec!["--built".into()]
+    /// the build was done, and what it stopped, which is started again there.
+    pub fn carried(&self, stopped: &[String]) -> Vec<OsString> {
+        if !self.asked() {
+            return Vec::new();
+        }
+        let mut carried: Vec<OsString> = vec!["--built".into()];
+        if !stopped.is_empty() {
+            carried.push("--stopped".into());
+            carried.extend(stopped.iter().map(OsString::from));
+        }
+        carried
+    }
+}
+
+/// What a build does with the services that run what it builds: asked where
+/// `--stop` and `--no-stop` were both left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Stopping {
+    /// Ask whether to stop them first, where there is a terminal to ask on.
+    #[default]
+    Ask,
+    /// Stop them all first.
+    All,
+    /// Stop those named after `--stop=` first.
+    Only(Vec<String>),
+    /// Stop none, and build as they run.
+    None,
+}
+
+impl Stopping {
+    /// What `--stop` and `--no-stop` say, `stop` as the option was given and
+    /// nothing where it was not: bare, all of them; with `=`, those named.
+    fn given(stop: &[String], no_stop: bool) -> Self {
+        if no_stop {
+            return Self::None;
+        }
+        let named: Vec<String> = stop
+            .iter()
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .collect();
+        if !named.is_empty() {
+            Self::Only(named)
+        } else if stop.is_empty() {
+            Self::Ask
         } else {
-            Vec::new()
+            Self::All
         }
     }
 }
@@ -549,6 +618,22 @@ pub enum Commands {
         /// What `colcon build` or `catkin build` takes, after `--`
         #[arg(last = true, value_name = "OPTIONS")]
         colcon: Vec<OsString>,
+        /// Stop the services that run what is built first, without asking; after `=`, those only, apart by commas
+        #[arg(
+            long,
+            value_name = "SERVICES",
+            require_equals = true,
+            num_args = 0..=1,
+            default_missing_value = "",
+            value_delimiter = ',',
+            conflicts_with = "no_stop",
+            add = super::completions::service_completer(),
+            display_order = OWN
+        )]
+        stop: Option<Vec<String>>,
+        /// Build as the services run, and ask nothing
+        #[arg(long, conflicts_with = "stop", display_order = OWN + 1)]
+        no_stop: bool,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
@@ -697,6 +782,24 @@ impl Commands {
             Commands::Doctor { scope, .. } => (Some(scope.clone()), Switches::default()),
         }
     }
+
+    /// What a command that builds is told about the services that run what it
+    /// builds: `--build` is theirs, and with it `--stop` and `--no-stop`;
+    /// asking, for the others.
+    fn stopping(&self) -> Stopping {
+        match self {
+            Commands::Build { stop, no_stop, .. } => {
+                Stopping::given(stop.as_deref().unwrap_or_default(), *no_stop)
+            }
+            Commands::Install { build, .. }
+            | Commands::Apply { build, .. }
+            | Commands::Start { build, .. }
+            | Commands::Restart { build, .. } => {
+                Stopping::given(build.stop.as_deref().unwrap_or_default(), build.no_stop)
+            }
+            _ => Stopping::Ask,
+        }
+    }
 }
 
 /// These options select and scope; they are read by every command.
@@ -710,6 +813,12 @@ pub struct Options {
     pub force: bool,
     pub dry_run: bool,
     pub verbose: bool,
+    /// What a build does with the services that run what it builds.
+    pub stopping: Stopping,
+    /// Whether to hide the normal output, and how to color it: said again to
+    /// the commands rbm runs as root through `sudo`.
+    pub quiet: bool,
+    pub color: ColorChoice,
 }
 
 impl Options {
@@ -738,6 +847,9 @@ impl Options {
             force: switches.force,
             dry_run: switches.dry_run,
             verbose: cli.verbose > 0,
+            stopping: cli.command.stopping(),
+            quiet: cli.quiet,
+            color: cli.color,
         })
     }
 }

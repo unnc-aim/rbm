@@ -46,6 +46,42 @@ pub fn require_with(
     elevate(shell, refused, &["needs root, elevating"], arguments)
 }
 
+/// A step of a command that needs root while the rest of it must run as this
+/// user, as stopping the services before a build: `rbm` runs as root through
+/// `sudo` with `arguments`, which name what it is to do, and this process
+/// waits for it and passes its exit status on. The password is asked for as by
+/// [`require`]; where it cannot be, `refused` is the error.
+pub fn through(
+    shell: &Shell,
+    refused: CliError,
+    notes: &[&str],
+    arguments: impl IntoIterator<Item = OsString>,
+) -> CliResult<()> {
+    // `sudo` was used already and this is still not root, as `sudo -u` leaves
+    // it: asked again, it would only ask for another password.
+    let asked = std::env::var_os("SUDO_USER").is_some_and(|user| !user.is_empty());
+    let channel = if asked { None } else { Channel::here() };
+    let Some((sudo, channel)) = find("sudo").zip(channel) else {
+        return Err(refused);
+    };
+    for note in notes {
+        shell.note(note);
+    }
+    let status = Command::new(sudo)
+        .args(channel.options())
+        .arg("--")
+        .arg(executable()?)
+        .args(arguments)
+        .status()
+        .map_err(|error| CliError::from(anyhow::Error::new(error).context("could not run sudo")))?;
+    let code = status.code().unwrap_or(1);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(CliError::reported(code))
+    }
+}
+
 /// How the password of a command is spared for good: the line that says to
 /// join `group`, for this user where the account database has them outside
 /// of it. `None` for a member, who is asked for another reason, as a login

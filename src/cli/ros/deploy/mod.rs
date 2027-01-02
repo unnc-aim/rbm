@@ -86,6 +86,20 @@ pub struct Installed {
     pub skipped: Vec<String>,
     /// Written by this install: put in place, or brought up to date.
     pub written: Vec<String>,
+    /// Stopped for the build just before, and in place: to be started again,
+    /// as each ran before it.
+    pub stopped: Vec<String>,
+}
+
+/// What `--build` came to just before a command's own work.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Built {
+    /// The services whose package was built: one that still runs is brought
+    /// up again, as what it runs is new.
+    pub rebuilt: Vec<String>,
+    /// The services stopped for the build: each is started again, as it ran
+    /// before it.
+    pub stopped: Vec<String>,
 }
 
 /// The services of a tree, filled in.
@@ -274,8 +288,10 @@ pub fn installed(manager: &dyn Manager, directories: &[PathBuf], units: &[Unit])
 
 /// Write the unit files; nothing is started, and nothing is enabled for
 /// boot: that is for `apply`, and for the manager, which has every file read
-/// again.
-pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
+/// again. `stopped` are the services the build just before stopped: one that
+/// is kept running has no run to keep, so its file is written as any other's,
+/// and one that starts only on demand is said among those to start again.
+pub fn install(session: &Session, units: &[Unit], stopped: &[String]) -> CliResult<Installed> {
     let mut installed = Installed::default();
     let mut written: Vec<String> = Vec::new();
     for unit in units {
@@ -306,9 +322,14 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         // A service that is kept running is left alone unless its unit file
         // would change; then it takes a stop to put the change in place. A
         // change in the lines of rbm alone is written over it, as the
-        // manager runs the same service from the file as before.
+        // manager runs the same service from the file as before. One the
+        // build stopped is down already, and written as any other.
         let mut changed = false;
-        if unit.stop == Policy::Manual && !session.include_manual && unit_file.is_file() {
+        if unit.stop == Policy::Manual
+            && !session.include_manual
+            && unit_file.is_file()
+            && !stopped.contains(&unit.unit)
+        {
             let as_read = !in_place && reads_the_same(&unit_file, unit);
             if in_place || as_read {
                 if as_read {
@@ -377,10 +398,22 @@ pub fn install(session: &Session, units: &[Unit]) -> CliResult<Installed> {
         session.manager.reload()?;
     }
     installed.written = written;
-    if !installed.deferred_start.is_empty() {
+    installed.stopped = stopped
+        .iter()
+        .filter(|unit| installed.units.contains(unit))
+        .cloned()
+        .collect();
+    // What the build stopped is started again, so it is not left to whoever.
+    let deferred: Vec<String> = installed
+        .deferred_start
+        .iter()
+        .filter(|unit| !installed.stopped.contains(unit))
+        .cloned()
+        .collect();
+    if !deferred.is_empty() {
         session.shell.note(format!(
             "installed but not started (start = \"manual\"): {}",
-            join(&installed.deferred_start)
+            join(&deferred)
         ));
     }
     if !installed.skipped.is_empty() {
@@ -412,8 +445,9 @@ pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
 /// active then is said, and fails `apply`; one with health checks is waited
 /// for until it is healthy, `cap` at most, and one that is not then fails
 /// `apply` too. A service starts once those it requires are up, and healthy.
-/// `rebuilt` are the services whose package `--build` built just before: one
-/// that runs is restarted as well, as what it runs is new.
+/// `built` is what `--build` came to just before: a service whose package was
+/// built and still runs is restarted, as what it runs is new, and one the
+/// build stopped is started again, as it ran before it.
 pub fn apply(
     session: &Session,
     family: &Family,
@@ -421,7 +455,7 @@ pub fn apply(
     whole: bool,
     confirm: Duration,
     cap: Option<Duration>,
-    rebuilt: &[String],
+    built: &Built,
 ) -> CliResult<()> {
     if whole {
         let stale = stale(family, units);
@@ -439,7 +473,7 @@ pub fn apply(
         }
     }
 
-    let mut installed = install(session, units)?;
+    let mut installed = install(session, units, &built.stopped)?;
     // On a dry run the planned commands say everything there is to say.
     let live = !session.manager.is_dry_run();
 
@@ -450,7 +484,25 @@ pub fn apply(
     // A service that is active, and enabled where the file says so, already
     // is left alone; one that runs a file written again, or what was built
     // just before, is restarted.
-    settle(session.manager.as_ref(), &mut installed, rebuilt);
+    settle(session.manager.as_ref(), &mut installed, &built.rebuilt);
+
+    // What the build stopped and nothing else here starts is started again:
+    // a service that starts only on demand, and one stopped outside the
+    // services applied.
+    let back: Vec<String> =
+        installed
+            .stopped
+            .iter()
+            .filter(|unit| {
+                !installed.enable_now.contains(unit)
+                    && !installed.start_only.contains(unit)
+                    && !installed.restart.contains(unit)
+            })
+            .chain(built.stopped.iter().filter(|unit| {
+                !installed.stopped.contains(unit) && !installed.skipped.contains(unit)
+            }))
+            .cloned()
+            .collect();
 
     // What a service needs up first goes before it, in groups: each group is
     // brought up and waited for before the next starts, so that a service
@@ -526,12 +578,12 @@ pub fn apply(
                 // what it runs was built.
                 let changed: Vec<String> = again
                     .iter()
-                    .filter(|unit| !rebuilt.contains(unit))
+                    .filter(|unit| !built.rebuilt.contains(unit))
                     .cloned()
                     .collect();
-                let built: Vec<String> = again
+                let rebuilt: Vec<String> = again
                     .iter()
-                    .filter(|unit| rebuilt.contains(unit))
+                    .filter(|unit| built.rebuilt.contains(unit))
                     .cloned()
                     .collect();
                 if !changed.is_empty() {
@@ -540,10 +592,10 @@ pub fn apply(
                         format!("{}: {} unit file changed", join(&changed), their(&changed)),
                     );
                 }
-                if !built.is_empty() {
+                if !rebuilt.is_empty() {
                     session.shell.status(
                         "Restarting",
-                        format!("{}: {}", join(&built), what_was_built(&built)),
+                        format!("{}: {}", join(&rebuilt), what_was_built(&rebuilt)),
                     );
                 }
             }
@@ -577,21 +629,36 @@ pub fn apply(
             .collect();
         unhealthy.extend(waited_healthy(session, &with_checks, cap, up_at)?);
     }
+    // What the build stopped, once everything it may need is up.
+    if !back.is_empty() {
+        if live {
+            session.shell.status(
+                "Starting",
+                format!("{}: stopped for the build", join(&back)),
+            );
+        }
+        session.manager.start(&back)?;
+        if live {
+            let back_stayed = stayed_up(session, &back, &[], confirm)?;
+            stayed.started += back_stayed.started;
+            stayed.down.extend(back_stayed.down);
+        }
+    }
     if !live {
         session
             .shell
             .status("Finished", "dry run: nothing was changed");
         return Ok(());
     }
-    let down =
-        (started.len() + installed.restart.len()).saturating_sub(stayed.started + stayed.restarted);
+    let down = (started.len() + back.len() + installed.restart.len())
+        .saturating_sub(stayed.started + stayed.restarted);
     let on_demand = installed
         .deferred_start
         .iter()
-        .filter(|unit| !restarted(unit))
+        .filter(|unit| !restarted(unit) && !back.contains(unit))
         .count();
     let kept = installed.units.len().saturating_sub(
-        started.len() + installed.restart.len() + on_demand + installed.settled.len(),
+        started.len() + back.len() + installed.restart.len() + on_demand + installed.settled.len(),
     );
     let mut count = format!("{} started", stayed.started);
     if stayed.restarted > 0 {

@@ -400,10 +400,19 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         "--check",
         offered("bash", &fixture.root, &["rbm", "status", "--ch"])
     );
-    // What `apply` builds first, then what it waits, then the rest.
+    // What `apply` builds first, then what it waits, then what is stopped for
+    // the build, then the rest.
     assert_eq!(
-        "--build\n--wait\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        "--build\n--wait\n--stop\n--no-stop\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
         offered("bash", &fixture.root, &["rbm", "apply", "--"])
+    );
+    assert_eq!(
+        "--stop",
+        offered("bash", &fixture.root, &["rbm", "apply", "--st"])
+    );
+    assert_eq!(
+        "--no-stop",
+        offered("bash", &fixture.root, &["rbm", "apply", "--no"])
     );
     assert_eq!(
         "--build",
@@ -411,7 +420,7 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
     );
     // `install` builds first too, with `i` for it.
     assert_eq!(
-        "--build\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        "--build\n--stop\n--no-stop\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
         offered("bash", &fixture.root, &["rbm", "install", "--"])
     );
     assert_eq!(
@@ -421,7 +430,7 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
     // `start` and `restart` build first too.
     for verb in ["start", "restart"] {
         assert_eq!(
-            "--build\n--all\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+            "--build\n--stop\n--no-stop\n--all\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
             offered("bash", &fixture.root, &["rbm", verb, "--"])
         );
         assert_eq!(
@@ -731,6 +740,16 @@ fn build_offers_the_services_and_after_the_dash_dash_what_colcon_takes() {
 
     // The services, as wherever a service belongs.
     assert_eq!("ros2-demo-talker", build(&["rbm", "build", "ros2-demo-t"]));
+
+    // What says whether to stop what runs the packages first; `--stop=` takes
+    // the services, in the attached form too.
+    assert_eq!("--stop", build(&["rbm", "build", "--st"]));
+    assert_eq!("--no-stop", build(&["rbm", "build", "--no"]));
+    assert_eq!(
+        "--stop=ros2-demo-talker\n--stop=ros2-demo-listener\n--stop=ros2-soem-bringup\n--stop=sim-world",
+        build(&["rbm", "build", "--stop="])
+    );
+    assert_eq!("--stop=sim-world", build(&["rbm", "build", "--stop=sim"]));
 
     // After the `--` the options of `colcon build` that rbm knows, by their
     // beginning: nothing of colcon is taken for a service.

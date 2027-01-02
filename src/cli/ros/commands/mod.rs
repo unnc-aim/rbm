@@ -23,6 +23,8 @@ mod units;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use clap::ValueEnum;
+
 use crate::cli::args::{Commands, CompletionCommand, Given, Options, SetCommand};
 use crate::cli::completions::{self, Account, current_account};
 use crate::cli::error::{CliError, CliResult};
@@ -32,9 +34,9 @@ use crate::cli::ros::config::{
 };
 use crate::cli::ros::deploy::launchd::Launchd;
 use crate::cli::ros::deploy::systemd::{self, Systemd};
-use crate::cli::ros::deploy::{Manager, Session};
+use crate::cli::ros::deploy::{self, Manager, Session};
 use crate::cli::ros::terminal::prompt::Prompts;
-use crate::cli::shell::{DIVIDER, Shell};
+use crate::cli::shell::{ColorChoice, DIVIDER, Shell};
 use crate::cli::upgrade;
 
 pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliResult<()> {
@@ -439,51 +441,27 @@ fn writable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), mode) == 0 }
 }
 
-/// What a command that changes services was asked on its command line: the
-/// services named, empty for every one of them, and what the run as root is
-/// given beyond the arguments of this one, for what the environment does not
-/// hand on.
-pub(super) struct Asked<'a> {
-    pub services: &'a [String],
-    pub carried: Vec<OsString>,
-}
-
-impl<'a> Asked<'a> {
-    /// The services named, and nothing for the run as root.
-    pub(super) fn named(services: &'a [String]) -> Self {
-        Asked {
-            services,
-            carried: Vec::new(),
-        }
-    }
-
-    /// With what the run as root is given beyond the arguments of this one.
-    pub(super) fn carrying(mut self, carried: Vec<OsString>) -> Self {
-        self.carried = carried;
-        self
-    }
-}
-
 /// A command that changes what the service manager runs: root, and files that
 /// may be run as root. What needs no root comes first, so that a wrong file or
 /// a wrong name is told without a password being asked for; `plan` is made once
-/// more as root. With services named, the session is told so, and they are
-/// acted on whatever `start` and `stop` say. `for_root` says of the plan
-/// whether anything is left that needs root, and where nothing is, no password
-/// is asked for.
+/// more as root, and comes back with what the run as root is given beyond the
+/// arguments of this one, for what the environment does not hand on. With
+/// services named, the session is told so, and they are acted on whatever
+/// `start` and `stop` say. `for_root` says of the plan whether anything is left
+/// that needs root, and where nothing is, no password is asked for.
 fn changing_when<T>(
     options: &Options,
     shell: &Shell,
     action: &str,
-    asked: Asked<'_>,
-    plan: impl Fn(&Family) -> CliResult<T>,
+    services: &[String],
+    plan: impl Fn(&Family) -> CliResult<(T, Vec<OsString>)>,
     for_root: impl Fn(&Family, &T, &dyn Manager) -> bool,
     operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
 ) -> CliResult<()> {
     let family = locate(options, shell)?;
     // Its files are for one manager: the one asked, and the one run.
     let flavour = family.flavour()?;
-    let plan = plan(&family)?;
+    let (plan, carried) = plan(&family)?;
     // A file root would not run is told before the password, by the rule of
     // root, which holds without it as well.
     for workspace in &family.tree {
@@ -495,15 +473,132 @@ fn changing_when<T>(
         &plan,
         manager(shell, options, directories.clone(), flavour).as_ref(),
     ) {
-        require_root(options, shell, action, flavour, asked.carried)?;
+        require_root(options, shell, action, flavour, carried)?;
     }
     let mut session = session(
         shell,
         options,
         manager(shell, options, directories, flavour),
     );
-    session.chosen = !asked.services.is_empty();
+    session.chosen = !services.is_empty();
     operation(&session, &family, plan)
+}
+
+/// Stop `units` before a build that runs as this user: root's business, as by
+/// `rbm stop`. As root, or under a stand-in for the manager, the manager is
+/// asked from here; otherwise `rbm stop` runs as root through `sudo`, for the
+/// same file, and this process waits for it: the command cannot start over as
+/// root, as a build as root would make root the owner of what it built.
+pub(super) fn stop_for_build(
+    options: &Options,
+    shell: &Shell,
+    family: &Family,
+    units: &[String],
+) -> CliResult<()> {
+    as_root(
+        options,
+        shell,
+        family,
+        units,
+        CliError::with_help(
+            format!("stopping {} for the build needs root", deploy::join(units)),
+            "run it on a terminal, where sudo asks for the password, or build as they run with `--no-stop`"
+                .to_string(),
+        ),
+        "stop",
+        |manager| {
+            shell.status("Stopping", deploy::join(units));
+            manager.stop(units)
+        },
+    )
+}
+
+/// Start again what a build stopped, as `rbm start` does: the build of
+/// `rbm build` has no run as root of its own to do it. Asked as
+/// [`stop_for_build`] is.
+pub(super) fn start_again(
+    options: &Options,
+    shell: &Shell,
+    family: &Family,
+    units: &[String],
+) -> CliResult<()> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    as_root(
+        options,
+        shell,
+        family,
+        units,
+        CliError::with_help(
+            format!(
+                "starting {} again after the build needs root",
+                deploy::join(units)
+            ),
+            format!("run `rbm start {}` with sudo", deploy::join(units)),
+        ),
+        "start",
+        |manager| {
+            shell.status(
+                "Starting",
+                format!("{}: stopped for the build", deploy::join(units)),
+            );
+            manager.start(units)
+        },
+    )
+}
+
+/// `act` on the manager as root: as root, or under a stand-in for it, from
+/// this process; otherwise `rbm <command>` with `units` runs as root through
+/// `sudo`, for the same file and with the same output, and its exit status is
+/// this one's. `refused` is the error where root cannot be had.
+fn as_root(
+    options: &Options,
+    shell: &Shell,
+    family: &Family,
+    units: &[String],
+    refused: CliError,
+    command: &str,
+    act: impl FnOnce(&dyn Manager) -> CliResult<()>,
+) -> CliResult<()> {
+    let flavour = family.flavour()?;
+    let manager = manager(shell, options, family.unit_dirs(), flavour);
+    // Where systemd is not running, root would get no further: said before any
+    // password, with what to do about it.
+    if flavour == Flavour::Systemd && !systemd::running() {
+        return Err(systemd::absent());
+    }
+    // A stand-in for the manager means a test, which runs as whoever starts it.
+    if is_root() || std::env::var_os(flavour.stand_in()).is_some_and(|value| !value.is_empty()) {
+        shell.verbose_status("Running", format!("as root for `{command}`"));
+        return act(manager.as_ref());
+    }
+    if root::find(flavour.program()).is_none() {
+        return Err(refused);
+    }
+    let mut arguments: Vec<OsString> = vec![command.into()];
+    arguments.extend(units.iter().map(OsString::from));
+    if let Some(config) = &options.config {
+        arguments.extend(["--config".into(), config.as_os_str().to_owned()]);
+    }
+    if options.user {
+        arguments.push("--user".into());
+    }
+    if options.global {
+        arguments.push("--global".into());
+    }
+    if options.verbose {
+        arguments.push("--verbose".into());
+    }
+    if options.quiet {
+        arguments.push("--quiet".into());
+    }
+    if let Some(color) = options.color.to_possible_value()
+        && options.color != ColorChoice::Auto
+    {
+        arguments.push(format!("--color={}", color.get_name()).into());
+    }
+    root::through(shell, refused, &["needs root, elevating"], arguments)
 }
 
 /// An exit code of a program that was run as it was, such as `systemctl

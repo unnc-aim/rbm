@@ -4,8 +4,9 @@
 //! keeps the workspace, over the packages the services run, in the directory
 //! of each service, with the setup scripts from outside sourced first. The
 //! same before `rbm install --build`, `apply --build`, `start --build` and
-//! `restart --build`, against a `systemctl` that only writes down what it was
-//! asked.
+//! `restart --build`, against a `systemctl` that writes down what it was asked
+//! and keeps it: what runs the packages a build is about to replace is stopped
+//! before it, asked or told, and started again after it.
 
 mod support;
 
@@ -115,9 +116,10 @@ exit "$status"
     )
     .unwrap();
     // A stand-in for `systemctl`, for the commands that put the unit files of
-    // the workspace in place.
+    // the workspace in place; it keeps what it is asked, as a stop before a
+    // build is seen by what starts the service again.
     let systemd_log = path.join("systemctl.log");
-    support::fake_systemctl(path, &systemd_log);
+    support::keeping_systemctl(path, &systemd_log);
     let systemctl = path.join("systemctl");
     Fixture {
         temp,
@@ -144,9 +146,11 @@ impl Fixture {
 
     /// Run `rbm` in `directory`, with the stand-ins in place of `systemctl`,
     /// colcon and catkin, the build tools exiting with `code` when given: a
-    /// command that needs root then runs as whoever runs the test.
+    /// command that needs root then runs as whoever runs the test. Without a
+    /// terminal, as a script runs it: what runs the packages a build is about
+    /// to replace is left running there, and said.
     fn run(&self, directory: &Path, arguments: &[&str], code: Option<i32>) -> Output {
-        let mut command = support::program();
+        let mut command = support::unattended();
         command
             .env("RBM_SYSTEMCTL", &self.systemctl)
             .env("RBM_COLCON", &self.colcon)
@@ -605,7 +609,7 @@ fn a_machine_without_catkin_is_told_so_before_anything_is_run() {
     let fixture = fixture();
     fixture.with_catkin();
     let nowhere = fixture.temp.path().join("nowhere/catkin");
-    let output = support::program()
+    let output = support::unattended()
         .env("RBM_CATKIN", &nowhere)
         .args(["build", "talker"])
         .current_dir(&fixture.robot)
@@ -629,7 +633,7 @@ fn a_machine_without_catkin_is_told_so_before_anything_is_run() {
 fn a_machine_without_colcon_is_told_so_before_anything_is_run() {
     let fixture = fixture();
     let nowhere = fixture.temp.path().join("nowhere/colcon");
-    let output = support::program()
+    let output = support::unattended()
         .env("RBM_COLCON", &nowhere)
         .args(["build", "talker"])
         .current_dir(&fixture.robot)
@@ -692,6 +696,11 @@ fn changes(fixture: &Fixture) -> Vec<String> {
         .into_iter()
         .filter(|call| !call.starts_with("show "))
         .collect()
+}
+
+/// The logs empty again; the stand-in for `systemctl` keeps what it knows.
+fn forgotten(fixture: &Fixture) {
+    cleared(fixture);
 }
 
 #[test]
@@ -851,8 +860,10 @@ fn a_build_that_fails_stops_there_with_its_exit_status() {
         ["arg=build", "arg=--packages-select", "arg=demo"],
         fixture.asked()[2..]
     );
-    // Nothing is put in place, and nothing is said of what would follow.
-    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    // Nothing is put in place, and nothing is said of what would follow: the
+    // manager was asked what runs only.
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    assert_eq!(1, fixture.asked_systemd().len());
     assert!(!fixture.units.exists());
     assert!(!text(&output).contains("Finished"), "{}", text(&output));
 }
@@ -950,7 +961,7 @@ fn restart_builds_what_the_services_run_first_and_restarts_them() {
     cleared(&fixture);
     let output = fixture.run(robot, &["restart", "-b", "talker"], Some(2));
     assert_eq!(Some(2), output.status.code());
-    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
     assert!(!text(&output).contains("Restarting"), "{}", text(&output));
 }
 
@@ -1122,4 +1133,673 @@ fn the_run_as_root_after_a_build_brings_up_again_what_was_built() {
         "{said}"
     );
     assert!(said.contains("restart -- talker.service"), "{said}");
+}
+
+/// A terminal tall and wide enough for the question of a build and its rows.
+const ASKED: &str = "24 110";
+
+/// `rbm` in `directory` on a pseudo-terminal, the stand-ins in place and
+/// `presses` pressed one after the other: what it showed, and how it ended.
+fn asking(
+    fixture: &Fixture,
+    directory: &Path,
+    arguments: &[&str],
+    presses: &[support::Pressed<'_>],
+) -> support::Shown {
+    let (systemctl, colcon, catkin) = (
+        fixture.systemctl.display().to_string(),
+        fixture.colcon.display().to_string(),
+        fixture.catkin.display().to_string(),
+    );
+    support::pressing(
+        directory,
+        &[
+            ("RBM_SYSTEMCTL", &systemctl),
+            ("RBM_COLCON", &colcon),
+            ("RBM_CATKIN", &catkin),
+        ],
+        arguments,
+        presses,
+        Some(ASKED),
+    )
+}
+
+/// What a run on a pseudo-terminal showed, without its escape sequences.
+fn plain(shown: &support::Shown) -> String {
+    support::plain(&String::from_utf8_lossy(&shown.bytes))
+}
+
+/// Where `part` starts in `said`: to compare the order of what was said.
+fn at(said: &str, part: &str) -> usize {
+    said.find(part)
+        .unwrap_or_else(|| panic!("{part:?} is not in {said:?}"))
+}
+
+#[test]
+fn on_a_terminal_a_build_asks_whether_to_stop_what_runs_the_packages_first() {
+    if support::which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    use support::{DOWN, ENTER, ESC, SPACE};
+
+    let fixture = fixture();
+    let robot = fixture.robot.clone();
+    let running = [
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+    ];
+    fixture.systemd_says(&running);
+    let some = [DOWN, ENTER].concat();
+    let tick = [SPACE, ENTER].concat();
+
+    // One question for both, which run the package about to be built; Enter
+    // stops all of them, before the build, which is followed by their start.
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[support::Pressed {
+            wait_for: Some("Stop them first?"),
+            keys: ENTER,
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(
+        said.contains("note: talker.service listener.service: they run what is about to be built"),
+        "{said:?}"
+    );
+    assert!(
+        said.contains("Stop them first? Stop all of them"),
+        "{said:?}"
+    );
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "start -- talker.service listener.service",
+        ],
+        changes(&fixture)
+    );
+    assert!(
+        at(&said, "Stopping talker.service listener.service") < at(&said, "Building demo in"),
+        "{said:?}"
+    );
+    assert!(
+        at(&said, "Building demo in")
+            < at(
+                &said,
+                "Starting talker.service listener.service: stopped for the build"
+            ),
+        "{said:?}"
+    );
+
+    // Some of them: which is asked again, and what was ticked confirmed once.
+    forgotten(&fixture);
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[
+            support::Pressed {
+                wait_for: Some("Stop them first?"),
+                keys: &some,
+            },
+            support::Pressed {
+                wait_for: Some("Stop which of them first?"),
+                keys: &tick,
+            },
+            support::Pressed {
+                wait_for: Some("Stop talker.service first?"),
+                keys: ENTER,
+            },
+        ],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(said.contains("Stop which of them first?"), "{said:?}");
+    assert!(said.contains("Stop talker.service first? yes"), "{said:?}");
+    assert_eq!(
+        vec!["stop -- talker.service", "start -- talker.service",],
+        changes(&fixture)
+    );
+
+    // Said no to: asked again which, with what was ticked still ticked, so
+    // that another one is added to them; then confirmed.
+    forgotten(&fixture);
+    let no = [DOWN, ENTER].concat();
+    let one_more = [DOWN, SPACE, ENTER].concat();
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[
+            support::Pressed {
+                wait_for: Some("Stop them first?"),
+                keys: &some,
+            },
+            support::Pressed {
+                wait_for: Some("Stop which of them first?"),
+                keys: &tick,
+            },
+            support::Pressed {
+                wait_for: Some("Stop talker.service first?"),
+                keys: &no,
+            },
+            support::Pressed {
+                wait_for: Some("Stop which of them first?"),
+                keys: &one_more,
+            },
+            support::Pressed {
+                wait_for: Some("Stop talker.service listener.service first?"),
+                keys: ENTER,
+            },
+        ],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(
+        said.contains("Stop talker.service listener.service first? yes"),
+        "{said:?}"
+    );
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "start -- talker.service listener.service",
+        ],
+        changes(&fixture)
+    );
+
+    // None of them: built as they run, and nothing stopped.
+    forgotten(&fixture);
+    let none = [DOWN, DOWN, ENTER].concat();
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[support::Pressed {
+            wait_for: Some("Stop them first?"),
+            keys: &none,
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(said.contains("Stop them first? Stop none"), "{said:?}");
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    assert!(said.contains("Building demo in"), "{said:?}");
+
+    // Cancelled: the command ends there, and nothing is built.
+    forgotten(&fixture);
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[support::Pressed {
+            wait_for: Some("Stop them first?"),
+            keys: ESC,
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(130), shown.code, "{said:?}");
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert!(!said.contains("Building"), "{said:?}");
+
+    // One running: asked of it alone, with the two rows.
+    forgotten(&fixture);
+    fixture.systemd_says(&[("listener.service", "active", "enabled")]);
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[support::Pressed {
+            wait_for: Some("Stop it first?"),
+            keys: ENTER,
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(
+        said.contains("note: listener.service: it runs what is about to be built"),
+        "{said:?}"
+    );
+    assert!(said.contains("Stop it first? Stop it first"), "{said:?}");
+    assert_eq!(
+        vec!["stop -- listener.service", "start -- listener.service"],
+        changes(&fixture)
+    );
+
+    // Nothing that runs it is running: no question.
+    forgotten(&fixture);
+    fixture.systemd_says(&[]);
+    let shown = asking(
+        &fixture,
+        &robot,
+        &["build", "talker"],
+        &[support::Pressed {
+            wait_for: None,
+            keys: &[],
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(!said.contains("Stop"), "{said:?}");
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+}
+
+#[test]
+fn without_a_terminal_what_runs_is_left_running_and_said() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+    ]);
+
+    // Nobody can be asked: built as they run, and said.
+    let output = fixture.build(robot, &["talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    let said = text(&output);
+    assert!(
+        said.contains(
+            "note: talker.service listener.service left running, as there is no terminal to ask in"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("Building demo in"), "{said}");
+
+    // Told on the command line instead: stopped first, and started again after
+    // the build, which is all `rbm build` does.
+    forgotten(&fixture);
+    let output = fixture.build(robot, &["talker", "--stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "start -- talker.service listener.service",
+        ],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains("Stopping talker.service listener.service"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Starting talker.service listener.service: stopped for the build"),
+        "{said}"
+    );
+    assert!(!said.contains("left running"), "{said}");
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+
+    // Only one of them, and nothing said of asking.
+    forgotten(&fixture);
+    let output = fixture.build(robot, &["talker", "--stop=listener.service"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec!["stop -- listener.service", "start -- listener.service"],
+        changes(&fixture)
+    );
+
+    // A dry run asks the manager nothing: nothing is stopped, and the build is
+    // planned as ever.
+    forgotten(&fixture);
+    let output = fixture.build(robot, &["talker", "--stop", "--dry-run"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert!(
+        text(&output).contains(&format!(
+            "Planned `{} build --packages-select demo` in",
+            shown(&fixture.colcon)
+        )),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn apply_builds_with_what_runs_stopped_as_told_and_starts_it_again() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    fixture.run(robot, &["apply", "--build"], None);
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+        ("logger.service", "active", "enabled"),
+    ]);
+    forgotten(&fixture);
+
+    // `--stop`: both stopped before the build, and `apply` brings its own up
+    // as ever, the other is started again after it.
+    let output = fixture.run(robot, &["apply", "--build", "talker", "--stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "enable --now -- talker.service",
+            "start -- listener.service",
+        ],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains("Starting listener.service: stopped for the build"),
+        "{said}"
+    );
+    assert!(said.contains("Finished 2 started"), "{said}");
+    assert!(!said.contains("left running"), "{said}");
+
+    // `--stop=` with one: that one stopped, and the service applied, still
+    // running what was built, restarted as ever.
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+    ]);
+    forgotten(&fixture);
+    let output = fixture.run(
+        robot,
+        &["apply", "--build", "talker", "--stop=listener"],
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- listener.service",
+            "restart -- talker.service",
+            "start -- listener.service",
+        ],
+        changes(&fixture)
+    );
+    assert!(
+        text(&output).contains("Restarting talker.service: what it runs was built"),
+        "{}",
+        text(&output)
+    );
+
+    // A service that does not run what is built is refused by name, before
+    // anything runs.
+    forgotten(&fixture);
+    let output = fixture.run(
+        robot,
+        &["apply", "--build", "talker", "--stop=logger"],
+        None,
+    );
+    assert!(!output.status.success());
+    let said = text(&output);
+    assert!(
+        said.contains("error: `logger` does not run what is about to be built"),
+        "{said}"
+    );
+    assert!(
+        said.contains("help: those that do: talker, listener"),
+        "{said}"
+    );
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+
+    // `--no-stop`: built as they run, nothing said of asking; what still runs
+    // is restarted, and nothing is started again.
+    forgotten(&fixture);
+    let output = fixture.run(robot, &["apply", "--build", "talker", "--no-stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+    let said = text(&output);
+    assert!(!said.contains("left running"), "{said}");
+    assert!(!said.contains("stopped for the build"), "{said}");
+
+    // `--force` answers stop all of them, where nobody is asked.
+    forgotten(&fixture);
+    let output = fixture.run(robot, &["apply", "--build", "talker", "-f"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "enable --now -- talker.service",
+            "start -- listener.service",
+        ],
+        changes(&fixture)
+    );
+    assert!(!text(&output).contains("left running"), "{}", text(&output));
+}
+
+#[test]
+fn restart_with_a_build_stops_its_services_first_without_asking() {
+    if support::which("script").is_none() {
+        eprintln!("skipped: script is not installed");
+        return;
+    }
+    let fixture = fixture();
+    let robot = &fixture.robot;
+    let running = [
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+    ];
+    fixture.systemd_says(&running);
+
+    // `restart` stops its own services anyway: stopped first, without a
+    // question, built, and started by the restart after it. The other that
+    // runs the package is left running, and not asked of.
+    let output = fixture.run(robot, &["restart", "--build", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec!["stop -- talker.service", "restart -- talker.service"],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        at(&said, "Stopping talker.service") < at(&said, "Building demo in"),
+        "{said}"
+    );
+    assert!(
+        at(&said, "Building demo in") < at(&said, "Restarting talker.service"),
+        "{said}"
+    );
+    assert!(!said.contains("left running"), "{said}");
+
+    // The same on a terminal: no question comes, and the command ends.
+    fixture.systemd_says(&running);
+    forgotten(&fixture);
+    let shown = asking(
+        &fixture,
+        robot,
+        &["restart", "--build", "talker"],
+        &[support::Pressed {
+            wait_for: None,
+            keys: &[],
+        }],
+    );
+    let said = plain(&shown);
+    assert_eq!(Some(0), shown.code, "{said:?}");
+    assert!(!said.contains("Stop them first?"), "{said:?}");
+    assert!(!said.contains("Stop it first?"), "{said:?}");
+    assert_eq!(
+        vec!["stop -- talker.service", "restart -- talker.service"],
+        changes(&fixture)
+    );
+
+    // `--stop` takes the others in: stopped first, and started again after.
+    fixture.systemd_says(&running);
+    forgotten(&fixture);
+    let output = fixture.run(robot, &["restart", "--build", "talker", "--stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service",
+            "restart -- talker.service",
+            "start -- listener.service",
+        ],
+        changes(&fixture)
+    );
+
+    // `--no-stop` keeps the order as it was: built as they run, then restarted.
+    fixture.systemd_says(&running);
+    forgotten(&fixture);
+    let output = fixture.run(robot, &["restart", "--build", "talker", "--no-stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+
+    // A build that failed leaves what it stopped down, as nothing follows.
+    fixture.systemd_says(&running);
+    forgotten(&fixture);
+    let output = fixture.run(robot, &["restart", "--build", "talker"], Some(1));
+    assert_eq!(Some(1), output.status.code());
+    assert_eq!(vec!["stop -- talker.service"], changes(&fixture));
+    assert!(!text(&output).contains("Restarting"), "{}", text(&output));
+}
+
+#[test]
+fn the_run_as_root_is_given_what_the_build_stopped_and_starts_it_again() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    fixture.run(robot, &["apply", "--build"], None);
+    // What the build stopped is down, and the rest as it was.
+    fixture.systemd_says(&[
+        ("talker.service", "inactive", "enabled"),
+        ("listener.service", "inactive", "enabled"),
+    ]);
+    forgotten(&fixture);
+
+    // `apply`: brought up by it, not restarted.
+    let output = fixture.run(
+        robot,
+        &[
+            "apply",
+            "--build",
+            "--built",
+            "talker",
+            "--stopped",
+            "talker.service",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(vec!["enable --now -- talker.service"], changes(&fixture));
+    assert!(!text(&output).contains("Restarting"), "{}", text(&output));
+
+    // `install`: nothing started, but what the build stopped.
+    forgotten(&fixture);
+    let output = fixture.run(
+        robot,
+        &[
+            "install",
+            "--build",
+            "--built",
+            "talker",
+            "--stopped",
+            "talker.service",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(vec!["start -- talker.service"], changes(&fixture));
+    let said = text(&output);
+    assert!(
+        said.contains("Starting talker.service: stopped for the build"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "Finished 1 unit file in place already, none started but talker.service, started again after the build"
+        ),
+        "{said}"
+    );
+
+    // `start` and `restart`: what was stopped outside their services is
+    // started again, after their own work.
+    for verb in ["start", "restart"] {
+        fixture.systemd_says(&[
+            ("talker.service", "inactive", "enabled"),
+            ("listener.service", "inactive", "enabled"),
+        ]);
+        forgotten(&fixture);
+        let output = fixture.run(
+            robot,
+            &[
+                verb,
+                "talker",
+                "--build",
+                "--built",
+                "--stopped",
+                "listener.service",
+            ],
+            None,
+        );
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(
+            vec![
+                format!("{verb} -- talker.service"),
+                "start -- listener.service".to_string()
+            ],
+            changes(&fixture)
+        );
+        assert!(
+            text(&output).contains("Starting listener.service: stopped for the build"),
+            "{}",
+            text(&output)
+        );
+    }
+}
+
+#[test]
+fn what_the_build_stopped_is_started_again_however_its_file_starts_it() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    // A service that starts only on demand, and one that is kept running.
+    let file = robot.join("rbm.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "{}\n[[services]]\nname = \"watchdog\"\ncommand = \"ros2 run demo watch\"\nstart = \"manual\"\n\n\
+             [[services]]\nname = \"keeper\"\ncommand = \"ros2 run demo keep\"\nstop = \"manual\"\n",
+            std::fs::read_to_string(&file).unwrap()
+        ),
+    )
+    .unwrap();
+    fixture.run(robot, &["apply", "--build"], None);
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+        ("bridge.service", "active", "enabled"),
+        ("driver.service", "active", "enabled"),
+        ("logger.service", "active", "enabled"),
+        ("detection.service", "active", "enabled"),
+        ("watchdog.service", "active", "enabled"),
+        ("keeper.service", "active", "enabled"),
+    ]);
+    forgotten(&fixture);
+
+    // Stopped with the rest, and started again after the build: the one that
+    // starts on demand too, which `apply` would leave down.
+    let output = fixture.run(robot, &["apply", "--build", "--stop"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            "stop -- talker.service listener.service driver.service watchdog.service keeper.service detection.service",
+            "enable --now -- talker.service listener.service driver.service keeper.service detection.service",
+            "start -- watchdog.service",
+        ],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains("Starting watchdog.service: stopped for the build"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Enabling talker.service listener.service driver.service keeper.service detection.service for boot, and starting them"),
+        "{said}"
+    );
+    assert!(!said.contains("installed but not started"), "{said}");
+    assert!(
+        said.contains("Finished 6 started, 2 running already"),
+        "{said}"
+    );
 }

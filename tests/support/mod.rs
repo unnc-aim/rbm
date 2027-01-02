@@ -60,6 +60,46 @@ pub fn states_file(log: &Path) -> PathBuf {
     log.with_extension("states")
 }
 
+/// A `systemctl` that keeps what it is asked, for a build that stops services
+/// and the command that starts them again: as [`fake_systemctl`], and a unit
+/// it stops is inactive from then on, and one it starts, restarts or enables
+/// with `--now` active, in the file [`states_file`] names, which
+/// [`states_of`] writes first. Without that file, it says nothing, as the
+/// other does.
+pub fn keeping_systemctl(directory: &Path, log: &Path) {
+    let path = directory.join("systemctl");
+    let states = states_file(log);
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+states='{}'
+[ -f "$states" ] || exit 0
+keep() {{
+  state=inactive
+  [ "$1" != start ] && [ "$1" != restart ] && [ "$1" != enable ] || state=active
+  shift
+  awk -v state="$state" -v units="$*" 'BEGIN {{ n = split(units, w, " "); for (i = 1; i <= n; i++) want[w[i]] = 1 }}
+    /^Id=/ {{ id = substr($0, 4) }}
+    /^ActiveState=/ {{ if (id in want) {{ print "ActiveState=" state; next }} }}
+    {{ print }}' "$states" > "$states.new" && mv "$states.new" "$states"
+}}
+case "$1" in
+show) cat "$states" ;;
+stop | start | restart) keep "$@" ;;
+enable | disable) [ "$2" != --now ] || keep "$@" ;;
+esac
+"#,
+            log.display(),
+            states.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(log, "").unwrap();
+}
+
 /// Where the stand-in for `launchctl` keeps the domain: a file per service in
 /// it, with how it is, and `.disabled` with those kept from the boot.
 pub fn launchd_state(directory: &Path) -> PathBuf {
@@ -527,8 +567,9 @@ pub fn rbm_answered(directory: &Path, input: &str, arguments: &[&str]) -> std::p
 }
 
 /// `rbm` in a session of its own, without a terminal to ask on even where
-/// this test has one: otherwise a question would wait for a key.
-fn unattended() -> Command {
+/// this test has one: otherwise a question would wait for a key. What is
+/// asked of it is then left as nobody answered, as for a script.
+pub fn unattended() -> Command {
     use std::os::unix::process::CommandExt;
 
     let mut command = program();
