@@ -7,24 +7,34 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::cli::args::Options;
+use crate::cli::args::{Build, Options};
 use crate::cli::error::CliResult;
 use crate::cli::ros::config::{self, Family, Flavour, Unit};
 use crate::cli::ros::deploy::{self, registry::Registry};
 use crate::cli::shell::Shell;
 
-use super::{changing_when, machine, manager, require_root, session};
+use super::{Asked, build, changing_when, machine, manager, require_root, session};
 
 /// `install`: the unit files written, nothing started. A unit file in place
 /// as the file describes it is left as it is, and said to be unchanged; where
-/// every one is, no password is asked for.
-pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
+/// every one is, no password is asked for. With `--build`, what the services
+/// run is built first, as `rbm build` does.
+pub(super) fn install(
+    options: &Options,
+    shell: &Shell,
+    requested: &[String],
+    build: &Build,
+) -> CliResult<()> {
     changing_when(
         options,
         shell,
         "install",
-        requested,
-        |family| selected(family, requested),
+        Asked::named(requested).carrying(build.carried()),
+        |family| {
+            let units = selected(family, requested)?;
+            build::first(options, shell, family, requested, build)?;
+            Ok(units)
+        },
         |_, units, _| deploy::anything_to_write(units),
         |session, _family, units| {
             let installed = deploy::install(session, &units)?;
@@ -82,9 +92,10 @@ pub(super) fn install(options: &Options, shell: &Shell, requested: &[String]) ->
 /// brought up the way its file describes it. A service that is up as its file
 /// wants it already is left alone; where nothing is left to do, no password is
 /// asked for. Of the services named, only they are applied, and nothing is
-/// taken down. The services started are waited for as the file says.
+/// taken down. The services started are waited for as the file says. With
+/// `--build`, what the services run is built first and restarted where it runs.
 pub(super) fn apply(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
-    apply_waiting(options, shell, requested, None)
+    apply_waiting(options, shell, requested, None, &Build::default())
 }
 
 /// `apply` with `--wait`: how long to wait for a started service to stay up,
@@ -94,13 +105,14 @@ pub(super) fn apply_waiting(
     shell: &Shell,
     requested: &[String],
     wait: Option<u32>,
+    build: &Build,
 ) -> CliResult<()> {
     let whole = requested.is_empty();
     changing_when(
         options,
         shell,
         "apply",
-        requested,
+        Asked::named(requested).carrying(build.carried()),
         |family| {
             let units = selected(family, requested)?;
             // What the files no longer define is read from the unit files
@@ -110,12 +122,15 @@ pub(super) fn apply_waiting(
             } else {
                 Vec::new()
             };
-            Ok((units, stale))
+            let rebuilt = build::first(options, shell, family, requested, build)?;
+            Ok((units, stale, rebuilt))
         },
-        |_, (units, stale), manager| {
-            !stale.is_empty() || !deploy::settled(manager, units, options.all, !whole)
+        |_, (units, stale, rebuilt), manager| {
+            !stale.is_empty()
+                || deploy::any_running(manager, rebuilt)
+                || !deploy::settled(manager, units, options.all, !whole)
         },
-        |session, family, (units, _)| {
+        |session, family, (units, _, rebuilt)| {
             let (confirm, cap) = match wait {
                 Some(seconds) => {
                     let wait = Duration::from_secs(u64::from(seconds));
@@ -123,7 +138,7 @@ pub(super) fn apply_waiting(
                 }
                 None => (family.own.file.apply.confirm(), None),
             };
-            deploy::apply(session, family, &units, whole, confirm, cap)
+            deploy::apply(session, family, &units, whole, confirm, cap, &rebuilt)
         },
     )
 }
@@ -136,7 +151,7 @@ pub(super) fn uninstall(options: &Options, shell: &Shell, requested: &[String]) 
         options,
         shell,
         "uninstall",
-        requested,
+        Asked::named(requested),
         |family| selected(family, requested),
         |_, units, manager| {
             let kept = deploy::kept(units, options.all, !requested.is_empty());
@@ -205,7 +220,7 @@ pub(super) fn prune(options: &Options, shell: &Shell) -> CliResult<()> {
     let (directories, flavour) = machine(options, shell)?;
     let orphaned = orphaned(&directories);
     if !orphaned.is_empty() {
-        require_root(options, shell, "prune", flavour)?;
+        require_root(options, shell, "prune", flavour, Vec::new())?;
     }
     let session = session(
         shell,

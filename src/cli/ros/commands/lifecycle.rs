@@ -2,17 +2,26 @@
 //! on the command line, wherever of the family they are declared, or the
 //! group the workspace defines without the ones its guards keep out. A service
 //! that is as asked already is left alone and said; where every one is,
-//! nothing runs and no password is asked for.
+//! nothing runs and no password is asked for. `start` and `restart` build what
+//! the services run first with `--build`, and `start` brings up again what it
+//! built and finds running already, as what it runs is new.
 
-use crate::cli::args::Options;
+use crate::cli::args::{Build, Options};
 use crate::cli::error::CliResult;
 use crate::cli::ros::config::Family;
 use crate::cli::ros::deploy::{self, Guard, Manager, UnitState};
 use crate::cli::shell::Shell;
 
-use super::{locate, manager, require_root, session};
+use super::{build, locate, manager, require_root, session};
 
-pub(super) fn start(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
+/// `start`: with `--build`, what the services run is built first, as `rbm
+/// build` does.
+pub(super) fn start(
+    options: &Options,
+    shell: &Shell,
+    requested: &[String],
+    build: &Build,
+) -> CliResult<()> {
     group(
         options,
         shell,
@@ -24,6 +33,7 @@ pub(super) fn start(options: &Options, shell: &Shell, requested: &[String]) -> C
             already: "running already",
         },
         requested,
+        build,
         |manager, units| manager.start(units),
     )
 }
@@ -40,11 +50,19 @@ pub(super) fn stop(options: &Options, shell: &Shell, requested: &[String]) -> Cl
             already: "stopped already",
         },
         requested,
+        &Build::default(),
         |manager, units| manager.stop(units),
     )
 }
 
-pub(super) fn restart(options: &Options, shell: &Shell, requested: &[String]) -> CliResult<()> {
+/// `restart`: with `--build`, what the services run is built first, as `rbm
+/// build` does.
+pub(super) fn restart(
+    options: &Options,
+    shell: &Shell,
+    requested: &[String],
+    build: &Build,
+) -> CliResult<()> {
     group(
         options,
         shell,
@@ -57,6 +75,7 @@ pub(super) fn restart(options: &Options, shell: &Shell, requested: &[String]) ->
             already: "",
         },
         requested,
+        build,
         |manager, units| manager.restart(units),
     )
 }
@@ -73,6 +92,7 @@ pub(super) fn enable(options: &Options, shell: &Shell, requested: &[String]) -> 
             already: "enabled already",
         },
         requested,
+        &Build::default(),
         |manager, units| manager.enable(units),
     )
 }
@@ -89,6 +109,7 @@ pub(super) fn disable(options: &Options, shell: &Shell, requested: &[String]) ->
             already: "disabled already",
         },
         requested,
+        &Build::default(),
         |manager, units| {
             manager.disable_now(units);
             Ok(())
@@ -132,12 +153,15 @@ fn never(_: &UnitState) -> bool {
 
 /// `start`, `stop`, `restart`, `enable` and `disable`: the services named on
 /// the command line, wherever of the family they are declared, or the group
-/// the workspace defines without the ones its guards keep out.
+/// the workspace defines without the ones its guards keep out. With `--build`,
+/// what the services run is built first as this user; what it built and is as
+/// asked already is brought up again, as what it runs is new.
 fn group(
     options: &Options,
     shell: &Shell,
     kind: Kind,
     requested: &[String],
+    build: &Build,
     act: impl Fn(&dyn Manager, &[String]) -> CliResult<()>,
 ) -> CliResult<()> {
     // What needs no root comes first: a wrong file or a wrong name is told
@@ -159,15 +183,23 @@ fn group(
         return Ok(());
     }
 
+    // The build comes before the password too, as a build as root would make
+    // root the owner of what it builds; the run as root is given `--built`.
+    let rebuilt = build::first(options, shell, &family, requested, build)?;
+
     // A service that is as asked already is left alone, and said; where every
-    // one is, nothing runs and no password is asked for.
+    // one is, nothing runs and no password is asked for. What was built and
+    // runs is not as asked, as it still runs what it ran before: it is
+    // brought up again.
     let session = session(
         shell,
         options,
         manager(shell, options, family.unit_dirs(), flavour),
     );
     let (todo, done) = session.manager.split(&units, kind.settled);
-    if todo.is_empty() {
+    let (again, done): (Vec<String>, Vec<String>) =
+        done.into_iter().partition(|unit| rebuilt.contains(unit));
+    if todo.is_empty() && again.is_empty() {
         shell.note(format!(
             "nothing to {}: {} {} {}",
             kind.verb,
@@ -177,9 +209,22 @@ fn group(
         ));
         return Ok(());
     }
-    require_root(options, shell, kind.verb, flavour)?;
-    shell.status(kind.doing, deploy::join(&todo));
-    act(session.manager.as_ref(), &todo)?;
+    require_root(options, shell, kind.verb, flavour, build.carried())?;
+    if !todo.is_empty() {
+        shell.status(kind.doing, deploy::join(&todo));
+        act(session.manager.as_ref(), &todo)?;
+    }
+    if !again.is_empty() {
+        shell.status(
+            "Restarting",
+            format!(
+                "{}: {}",
+                deploy::join(&again),
+                deploy::what_was_built(&again)
+            ),
+        );
+        session.manager.restart(&again)?;
+    }
     if !done.is_empty() {
         shell.note(format!(
             "{} {} {}",

@@ -132,6 +132,17 @@ pub fn is_are(units: &[String]) -> &'static str {
     if units.len() == 1 { "is" } else { "are" }
 }
 
+/// Why what `--build` built is brought up again, as one unit or many reads:
+/// `what it runs was built`.
+pub fn what_was_built(units: &[String]) -> String {
+    let (who, verb) = if units.len() == 1 {
+        ("it", "runs")
+    } else {
+        ("they", "run")
+    };
+    format!("what {who} {verb} was built")
+}
+
 /// The services that `uninstall` keeps running: those with
 /// `stop = "manual"`, unless `--all` was given or they are among the named.
 pub fn kept(units: &[Unit], include_manual: bool, chosen: bool) -> Vec<String> {
@@ -218,6 +229,17 @@ pub fn settled(manager: &dyn Manager, units: &[Unit], include_manual: bool, chos
             state.active_state == "active" && (!unit.enable || state.unit_file_state == "enabled")
         })
     })
+}
+
+/// Whether any of `units` is active, as the manager knows. Asked before root
+/// is, for what `rbm apply --build` restarts.
+pub fn any_running(manager: &dyn Manager, units: &[String]) -> bool {
+    !units.is_empty()
+        && manager.known(units).is_some_and(|known| {
+            known
+                .iter()
+                .any(|state| units.contains(&state.id) && state.active_state == "active")
+        })
 }
 
 /// The units of `units` that are installed on the machine: those with a unit
@@ -390,6 +412,8 @@ pub fn stale(family: &Family, units: &[Unit]) -> Vec<String> {
 /// active then is said, and fails `apply`; one with health checks is waited
 /// for until it is healthy, `cap` at most, and one that is not then fails
 /// `apply` too. A service starts once those it requires are up, and healthy.
+/// `rebuilt` are the services whose package `--build` built just before: one
+/// that runs is restarted as well, as what it runs is new.
 pub fn apply(
     session: &Session,
     family: &Family,
@@ -397,6 +421,7 @@ pub fn apply(
     whole: bool,
     confirm: Duration,
     cap: Option<Duration>,
+    rebuilt: &[String],
 ) -> CliResult<()> {
     if whole {
         let stale = stale(family, units);
@@ -423,8 +448,9 @@ pub fn apply(
     session.manager.park(&installed.deferred_start)?;
 
     // A service that is active, and enabled where the file says so, already
-    // is left alone; one that runs a file written again is restarted.
-    settle(session.manager.as_ref(), &mut installed);
+    // is left alone; one that runs a file written again, or what was built
+    // just before, is restarted.
+    settle(session.manager.as_ref(), &mut installed, rebuilt);
 
     // What a service needs up first goes before it, in groups: each group is
     // brought up and waited for before the next starts, so that a service
@@ -496,10 +522,30 @@ pub fn apply(
         }
         if !again.is_empty() {
             if live {
-                session.shell.status(
-                    "Restarting",
-                    format!("{}: {} unit file changed", join(&again), their(&again)),
-                );
+                // Why each is restarted: its unit file was written again, or
+                // what it runs was built.
+                let changed: Vec<String> = again
+                    .iter()
+                    .filter(|unit| !rebuilt.contains(unit))
+                    .cloned()
+                    .collect();
+                let built: Vec<String> = again
+                    .iter()
+                    .filter(|unit| rebuilt.contains(unit))
+                    .cloned()
+                    .collect();
+                if !changed.is_empty() {
+                    session.shell.status(
+                        "Restarting",
+                        format!("{}: {} unit file changed", join(&changed), their(&changed)),
+                    );
+                }
+                if !built.is_empty() {
+                    session.shell.status(
+                        "Restarting",
+                        format!("{}: {}", join(&built), what_was_built(&built)),
+                    );
+                }
             }
             session.manager.restart(&again)?;
         }
@@ -858,9 +904,10 @@ fn in_order(units: &[Unit], chosen: &[String]) -> Vec<String> {
 /// Take out of what `apply` would enable or start the services that are up
 /// as their files want them already, and count them as settled. A service
 /// that runs a unit file written again in this run is restarted instead: it
-/// still runs what the file said before. It is enabled too where the file says
-/// so and it is not, and one that starts only on demand is left running.
-fn settle(manager: &dyn Manager, installed: &mut Installed) {
+/// still runs what the file said before, and so does one whose package was
+/// built just before, `rebuilt`. It is enabled too where the file says so and
+/// it is not, and one that starts only on demand is left running.
+fn settle(manager: &dyn Manager, installed: &mut Installed, rebuilt: &[String]) {
     let Some(known) = manager.known(&installed.units) else {
         return;
     };
@@ -876,7 +923,8 @@ fn settle(manager: &dyn Manager, installed: &mut Installed) {
     };
     let mut restart = Vec::new();
     let mut takes_change = |unit: &String| {
-        let runs_the_old_file = running(unit) && installed.written.contains(unit);
+        let runs_the_old_file =
+            running(unit) && (installed.written.contains(unit) || rebuilt.contains(unit));
         if runs_the_old_file {
             restart.push(unit.clone());
         }
@@ -915,6 +963,13 @@ fn settle(manager: &dyn Manager, installed: &mut Installed) {
     // restarted whether it runs or not.
     for unit in &installed.restart {
         if !restart.contains(unit) {
+            restart.push(unit.clone());
+        }
+    }
+    // One whose package was built is restarted where it runs, kept running
+    // or not: what it runs is new.
+    for unit in rebuilt {
+        if installed.units.contains(unit) && running(unit) && !restart.contains(unit) {
             restart.push(unit.clone());
         }
     }

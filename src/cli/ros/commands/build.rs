@@ -13,18 +13,26 @@
 //! the file sourced first, as a unit sources them, except for those inside
 //! the workspace: that is what gets built. What follows `--` goes to the
 //! build tool as it is, and its exit status is rbm's.
+//!
+//! `rbm install --build`, `apply --build`, `start --build` and `restart --build`
+//! build the same before their own work, as the user who typed the command, and
+//! only what needs root runs again as root: a build as root would make root the
+//! owner of what it built. A service with nothing to build is left out there and
+//! not refused, as the command goes on to it; `apply` and `start` restart what
+//! was built where it runs.
 
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::cli::args::Options;
+use crate::cli::args::{Build, Options};
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::root;
 use crate::cli::ros::catkin;
 use crate::cli::ros::colcon::{command, sources};
-use crate::cli::ros::config::{Family, Workspace};
-use crate::cli::ros::deploy::command_line;
+use crate::cli::ros::config::{self, Family, Unit, Workspace};
+use crate::cli::ros::deploy::{self, command_line};
 use crate::cli::shell::Shell;
 
 use super::{locate, pass_on};
@@ -136,45 +144,28 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
     }
     let mut targets: Vec<Target> = Vec::new();
     for name in services {
-        let (workspace, service) = family.find(name)?;
-        let unit = workspace.resolve(service);
-        let Some(package) = command::package(&unit.command) else {
-            return Err(CliError::with_help(
-                format!("`{}` runs no ROS package: `{}`", unit.name, unit.command),
-                format!(
-                    "run `rbm build` in {} for every package there",
-                    unit.directory.display()
-                ),
-            ));
-        };
-        if !sources::packages(&unit.directory).contains(&package) {
-            return Err(CliError::with_help(
-                format!(
-                    "{package}, which `{}` runs, is not a package of {}",
-                    unit.name,
-                    unit.directory.display()
-                ),
-                "it comes from elsewhere, as from the ROS installation; `rbm build` builds every package of the workspace"
-                    .to_string(),
-            ));
-        }
-        let at = targets
-            .iter()
-            .position(|target| target.directory == unit.directory);
-        let target = match at {
-            Some(at) => &mut targets[at],
-            None => {
-                targets.push(Target {
-                    directory: unit.directory.clone(),
-                    tool: Tool::of(&unit.directory),
-                    packages: Vec::new(),
-                    scripts: outside(&unit.directory, &unit.source_scripts),
-                });
-                targets.last_mut().expect("just pushed")
+        match add(family, &mut targets, name)? {
+            Runs::Package(_) => {}
+            Runs::Nothing(unit) => {
+                return Err(CliError::with_help(
+                    format!("`{}` runs no ROS package: `{}`", unit.name, unit.command),
+                    format!(
+                        "run `rbm build` in {} for every package there",
+                        unit.directory.display()
+                    ),
+                ));
             }
-        };
-        if !target.packages.contains(&package) {
-            target.packages.push(package);
+            Runs::Elsewhere(unit, package) => {
+                return Err(CliError::with_help(
+                    format!(
+                        "{package}, which `{}` runs, is not a package of {}",
+                        unit.name,
+                        unit.directory.display()
+                    ),
+                    "it comes from elsewhere, as from the ROS installation; `rbm build` builds every package of the workspace"
+                        .to_string(),
+                ));
+            }
         }
     }
     // colcon takes the last `--packages-select` it is given, so one of its
@@ -188,6 +179,168 @@ fn plan(family: &Family, services: &[String], passed: &[OsString]) -> CliResult<
         ));
     }
     Ok(targets)
+}
+
+/// What a service runs, as far as a build is concerned.
+enum Runs {
+    /// A package of its workspace: its unit, joined to the build of its directory.
+    Package(String),
+    /// No ROS package at all.
+    Nothing(Unit),
+    /// A package that comes from elsewhere.
+    Elsewhere(Unit, String),
+}
+
+/// Settle the build of one service: the package it runs joins the build of
+/// its directory, once however many services run it, and what it runs
+/// otherwise is said, for `plan` to refuse or for `--build` to leave out.
+fn add(family: &Family, targets: &mut Vec<Target>, name: &str) -> CliResult<Runs> {
+    let (workspace, service) = family.find(name)?;
+    let unit = workspace.resolve(service);
+    let Some(package) = command::package(&unit.command) else {
+        return Ok(Runs::Nothing(unit));
+    };
+    if !sources::packages(&unit.directory).contains(&package) {
+        return Ok(Runs::Elsewhere(unit, package));
+    }
+    let at = targets
+        .iter()
+        .position(|target| target.directory == unit.directory);
+    let target = match at {
+        Some(at) => &mut targets[at],
+        None => {
+            targets.push(Target {
+                directory: unit.directory.clone(),
+                tool: Tool::of(&unit.directory),
+                packages: Vec::new(),
+                scripts: outside(&unit.directory, &unit.source_scripts),
+            });
+            targets.last_mut().expect("just pushed")
+        }
+    };
+    if !target.packages.contains(&package) {
+        target.packages.push(package);
+    }
+    Ok(Runs::Package(unit.unit))
+}
+
+/// What `--build` builds before `install`, `apply`, `start` or `restart`.
+pub(super) struct Before {
+    targets: Vec<Target>,
+    /// To restart where they run, as what they run was built: the services
+    /// named, or without a name every service of the group `restart` takes
+    /// that runs a package of the tree.
+    pub rebuilt: Vec<String>,
+    /// The services named that run no package of their workspace.
+    pub left_out: Vec<String>,
+}
+
+/// What `--build` builds for `services`, or for the whole tree without a
+/// name: as [`plan`] makes it, with a service that has nothing to build here
+/// left out instead of refused, as the command goes on to it. `include_manual`
+/// takes in what `start` and `stop` keep out of the group.
+pub(super) fn before(
+    family: &Family,
+    services: &[String],
+    include_manual: bool,
+) -> CliResult<Before> {
+    if services.is_empty() {
+        let in_group =
+            |unit: &Unit| include_manual || deploy::in_group(unit, deploy::Guard::Restart);
+        let rebuilt = deploy::units(&family.tree)
+            .into_iter()
+            .filter(|unit| in_group(unit) && runs_a_package(unit))
+            .map(|unit| unit.unit)
+            .collect();
+        return Ok(Before {
+            targets: whole(&family.tree),
+            rebuilt,
+            left_out: Vec::new(),
+        });
+    }
+    let mut targets = Vec::new();
+    let mut before = Before {
+        targets: Vec::new(),
+        rebuilt: Vec::new(),
+        left_out: Vec::new(),
+    };
+    for name in services {
+        match add(family, &mut targets, name)? {
+            Runs::Package(unit) => before.rebuilt.push(unit),
+            Runs::Nothing(unit) | Runs::Elsewhere(unit, _) => before.left_out.push(unit.name),
+        }
+    }
+    before.targets = targets;
+    Ok(before)
+}
+
+/// `--build` before `install`, `apply`, `start` or `restart`: what `rbm build`
+/// makes of the services named, or of the whole tree, built now, as this user
+/// and before anything needs root, as a build as root would make root the
+/// owner of what it builds. A service with nothing to build here is said and
+/// left out. The units to restart where they run come back; the run as root
+/// that may follow finds them the same way, and builds nothing again. Nothing
+/// is built, and nothing comes back, where `--build` was not given.
+pub(super) fn first(
+    options: &Options,
+    shell: &Shell,
+    family: &Family,
+    requested: &[String],
+    build: &Build,
+) -> CliResult<Vec<String>> {
+    if !build.build {
+        return Ok(Vec::new());
+    }
+    let before = before(family, requested, options.all)?;
+    if build.asked() {
+        for workspace in &family.tree {
+            config::trusted(&workspace.path)?;
+        }
+        if !before.left_out.is_empty() {
+            shell.note(format!(
+                "nothing to build for {}",
+                before.left_out.join(", ")
+            ));
+        }
+        before.build(shell, options)?;
+    }
+    Ok(before.rebuilt)
+}
+
+/// Whether `unit` runs a package of its own workspace: what a build of the
+/// tree builds.
+fn runs_a_package(unit: &Unit) -> bool {
+    command::package(&unit.command)
+        .is_some_and(|package| sources::packages(&unit.directory).contains(&package))
+}
+
+impl Before {
+    /// Build it all, in the environment of this shell. As root only what is
+    /// root's is built: a build would make root the owner of what it builds,
+    /// and the user could not build there again.
+    pub(super) fn build(&self, shell: &Shell, options: &Options) -> CliResult<()> {
+        if root::is_root() {
+            for target in &self.targets {
+                let owner = std::fs::metadata(&target.directory)
+                    .map(|metadata| metadata.uid())
+                    .unwrap_or(0);
+                if owner != 0 {
+                    return Err(CliError::with_help(
+                        format!(
+                            "`--build` as root would make root the owner of what it builds in {}",
+                            target.directory.display()
+                        ),
+                        "run it without sudo, it asks for the password itself after the build; or run `rbm build` there first"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        for target in &self.targets {
+            target.build(shell, options, &[])?;
+        }
+        Ok(())
+    }
 }
 
 /// Every workspace of the `tree` built whole, with the source scripts from
@@ -325,9 +478,9 @@ mod tests {
 
     const ROS: &str = "/opt/ros/jazzy/setup.bash";
 
-    /// A workspace with five services: three over the two packages of its
-    /// sources, one over a package that is not there, and one that runs no
-    /// package at all.
+    /// A workspace with seven services: three over the two packages of its
+    /// sources, one over a package that is not there, one that runs no package
+    /// at all, one kept running and one that starts only on demand.
     fn family() -> (tempfile::TempDir, Family) {
         let temp = tempfile::TempDir::new().unwrap();
         let robot = temp.path().join("robot");
@@ -349,7 +502,9 @@ mod tests {
                  [[services]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo_nodes_cpp listener\"\n\
                  [[services]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\
                  [[services]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\n\
-                 [[services]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n"
+                 [[services]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n\
+                 [[services]]\nname = \"keeper\"\ncommand = \"rosrun driver keep\"\nstop = \"manual\"\n\
+                 [[services]]\nname = \"watchdog\"\ncommand = \"ros2 run demo_nodes_cpp listener\"\nstart = \"manual\"\nstop = \"manual\"\n"
             ),
         )
         .unwrap();
@@ -523,6 +678,48 @@ mod tests {
                 vec![PathBuf::from(ROS)]
             )],
             targets
+        );
+    }
+
+    #[test]
+    fn before_names_what_runs_a_package_and_leaves_the_rest_out() {
+        let (_temp, family) = family();
+
+        // Named: what runs a package of its workspace is to be restarted, in
+        // the order named, whatever `start` and `stop` say; the others are
+        // left out, not refused. One build per directory, with every package.
+        let named = ["logger", "talker", "bridge", "driver", "keeper"].map(String::from);
+        let chosen = before(&family, &named, false).unwrap();
+        assert_eq!(
+            vec!["talker.service", "driver.service", "keeper.service"],
+            chosen.rebuilt
+        );
+        assert_eq!(vec!["logger", "bridge"], chosen.left_out);
+        assert_eq!(1, chosen.targets.len());
+        assert_eq!(vec!["demo_nodes_cpp", "driver"], chosen.targets[0].packages);
+
+        // Without a name: every workspace whole, and of it what `rbm restart`
+        // takes, a service kept running or started only on demand left alone.
+        let whole = before(&family, &[], false).unwrap();
+        assert_eq!(
+            vec!["talker.service", "listener.service", "driver.service"],
+            whole.rebuilt
+        );
+        assert!(whole.left_out.is_empty());
+        assert_eq!(1, whole.targets.len());
+        assert!(whole.targets[0].packages.is_empty());
+
+        // Those too with `--all`, as of the group then.
+        let all = before(&family, &[], true).unwrap();
+        assert_eq!(
+            vec![
+                "talker.service",
+                "listener.service",
+                "driver.service",
+                "keeper.service",
+                "watchdog.service"
+            ],
+            all.rebuilt
         );
     }
 }

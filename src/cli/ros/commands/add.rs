@@ -221,7 +221,13 @@ pub fn run(order: Order<'_>, options: &Options, shell: &Shell) -> CliResult<()> 
     // The wizard ends in `rbm apply`, which is root's business: settled before
     // the first question, since it would have to start over as root.
     if apply {
-        super::require_root(options, shell, "add --apply", Flavour::machine())?;
+        super::require_root(
+            options,
+            shell,
+            "add --apply",
+            Flavour::machine(),
+            Vec::new(),
+        )?;
     }
     // Nothing is asked under `--yes`, so nobody would say which package.
     if choices.yes && target.is_none() && !all_packages {

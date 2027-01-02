@@ -400,15 +400,35 @@ fn options_come_in_blocks_with_what_the_command_sets_first() {
         "--check",
         offered("bash", &fixture.root, &["rbm", "status", "--ch"])
     );
-    // What `apply` waits comes before the rest.
+    // What `apply` builds first, then what it waits, then the rest.
     assert_eq!(
-        "--wait\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        "--build\n--wait\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
         offered("bash", &fixture.root, &["rbm", "apply", "--"])
+    );
+    assert_eq!(
+        "--build",
+        offered("bash", &fixture.root, &["rbm", "apply", "--bu"])
+    );
+    // `install` builds first too, with `i` for it.
+    assert_eq!(
+        "--build\n--all\n--force\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+        offered("bash", &fixture.root, &["rbm", "install", "--"])
     );
     assert_eq!(
         "--wait",
         offered("bash", &fixture.root, &["rbm", "apply", "--wa"])
     );
+    // `start` and `restart` build first too.
+    for verb in ["start", "restart"] {
+        assert_eq!(
+            "--build\n--all\n--dry-run\n--config\n--user\n--global\n--color\n--verbose\n--quiet\n--help",
+            offered("bash", &fixture.root, &["rbm", verb, "--"])
+        );
+        assert_eq!(
+            "--build",
+            offered("bash", &fixture.root, &["rbm", verb, "--bu"])
+        );
+    }
 }
 
 #[test]

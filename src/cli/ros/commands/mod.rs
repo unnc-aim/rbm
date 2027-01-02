@@ -20,6 +20,7 @@ mod status;
 pub(in crate::cli) mod submodule;
 mod units;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::{Commands, CompletionCommand, Given, Options, SetCommand};
@@ -150,14 +151,23 @@ pub(super) fn run(command: &Commands, options: &Options, shell: &Shell) -> CliRe
                 }
             }
         }
-        Commands::Install { services, .. } => units::install(options, shell, services),
-        Commands::Apply { services, wait, .. } => {
-            units::apply_waiting(options, shell, services, *wait)
-        }
+        Commands::Install {
+            services, build, ..
+        } => units::install(options, shell, services, build),
+        Commands::Apply {
+            services,
+            build,
+            wait,
+            ..
+        } => units::apply_waiting(options, shell, services, *wait, build),
         Commands::Uninstall { services, .. } => units::uninstall(options, shell, services),
-        Commands::Start { services, .. } => lifecycle::start(options, shell, services),
+        Commands::Start {
+            services, build, ..
+        } => lifecycle::start(options, shell, services, build),
         Commands::Stop { services, .. } => lifecycle::stop(options, shell, services),
-        Commands::Restart { services, .. } => lifecycle::restart(options, shell, services),
+        Commands::Restart {
+            services, build, ..
+        } => lifecycle::restart(options, shell, services, build),
         Commands::Enable { services, .. } => lifecycle::enable(options, shell, services),
         Commands::Disable { services, .. } => lifecycle::disable(options, shell, services),
         Commands::Status {
@@ -310,8 +320,15 @@ fn manager<'a>(
 }
 
 /// Changing system services is root's business. A dry run changes nothing,
-/// and is anyone's.
-fn require_root(options: &Options, shell: &Shell, action: &str, flavour: Flavour) -> CliResult<()> {
+/// and is anyone's. `carried` goes to the run as root beyond the arguments of
+/// this one, for what the environment does not hand on.
+fn require_root(
+    options: &Options,
+    shell: &Shell,
+    action: &str,
+    flavour: Flavour,
+    carried: Vec<OsString>,
+) -> CliResult<()> {
     if options.dry_run {
         return Ok(());
     }
@@ -334,7 +351,7 @@ fn require_root(options: &Options, shell: &Shell, action: &str, flavour: Flavour
     if root::find(flavour.program()).is_none() {
         return Err(refused);
     }
-    root::require(shell, refused)
+    root::require_with(shell, refused, carried)
 }
 
 /// The journal of the services is root's, or a group's. Where this user may
@@ -422,6 +439,31 @@ fn writable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), mode) == 0 }
 }
 
+/// What a command that changes services was asked on its command line: the
+/// services named, empty for every one of them, and what the run as root is
+/// given beyond the arguments of this one, for what the environment does not
+/// hand on.
+pub(super) struct Asked<'a> {
+    pub services: &'a [String],
+    pub carried: Vec<OsString>,
+}
+
+impl<'a> Asked<'a> {
+    /// The services named, and nothing for the run as root.
+    pub(super) fn named(services: &'a [String]) -> Self {
+        Asked {
+            services,
+            carried: Vec::new(),
+        }
+    }
+
+    /// With what the run as root is given beyond the arguments of this one.
+    pub(super) fn carrying(mut self, carried: Vec<OsString>) -> Self {
+        self.carried = carried;
+        self
+    }
+}
+
 /// A command that changes what the service manager runs: root, and files that
 /// may be run as root. What needs no root comes first, so that a wrong file or
 /// a wrong name is told without a password being asked for; `plan` is made once
@@ -433,7 +475,7 @@ fn changing_when<T>(
     options: &Options,
     shell: &Shell,
     action: &str,
-    requested: &[String],
+    asked: Asked<'_>,
     plan: impl Fn(&Family) -> CliResult<T>,
     for_root: impl Fn(&Family, &T, &dyn Manager) -> bool,
     operation: impl FnOnce(&Session, &Family, T) -> CliResult<()>,
@@ -453,14 +495,14 @@ fn changing_when<T>(
         &plan,
         manager(shell, options, directories.clone(), flavour).as_ref(),
     ) {
-        require_root(options, shell, action, flavour)?;
+        require_root(options, shell, action, flavour, asked.carried)?;
     }
     let mut session = session(
         shell,
         options,
         manager(shell, options, directories, flavour),
     );
-    session.chosen = !requested.is_empty();
+    session.chosen = !asked.services.is_empty();
     operation(&session, &family, plan)
 }
 

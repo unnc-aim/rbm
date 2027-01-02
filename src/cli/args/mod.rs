@@ -154,6 +154,37 @@ pub struct Switches {
     pub dry_run: bool,
 }
 
+/// What `install`, `apply`, `start` and `restart` build before their own work.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Build {
+    /// Build what the services run first, as `rbm build` does
+    #[arg(short, long, display_order = OWN)]
+    pub build: bool,
+
+    /// Not taken: the build was done by the run before `sudo`, which builds nothing again
+    #[arg(long, hide = true, requires = "build")]
+    pub built: bool,
+}
+
+impl Build {
+    /// Whether the build is to run now: asked for, and not done by the run
+    /// before `sudo`. The build runs as the user who started the command, and
+    /// only what needs root is run again as root.
+    pub fn asked(&self) -> bool {
+        self.build && !self.built
+    }
+
+    /// What the run as root is given beyond the arguments of this one: that
+    /// the build was done.
+    pub fn carried(&self) -> Vec<OsString> {
+        if self.asked() {
+            vec!["--built".into()]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// The switches of the commands that change files rather than services.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Confirmation {
@@ -314,6 +345,8 @@ pub enum Commands {
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
         #[command(flatten)]
+        build: Build,
+        #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
         switches: Switches,
@@ -324,8 +357,10 @@ pub enum Commands {
         /// Services to apply, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
+        #[command(flatten)]
+        build: Build,
         /// How long to wait for a started service to stay up and become healthy, in seconds, instead of the file's `confirm_sec` and the time its checks give it
-        #[arg(long, value_name = "SEC", display_order = OWN)]
+        #[arg(long, value_name = "SEC", display_order = OWN + 1)]
         wait: Option<u32>,
         #[command(flatten)]
         scope: Scope,
@@ -350,6 +385,8 @@ pub enum Commands {
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
         #[command(flatten)]
+        build: Build,
+        #[command(flatten)]
         scope: Scope,
         #[command(flatten)]
         selection: Selection,
@@ -371,6 +408,8 @@ pub enum Commands {
         /// Services to restart, by unit name or without the suffix
         #[arg(value_name = "SERVICE", add = super::completions::service_completer())]
         services: Vec<String>,
+        #[command(flatten)]
+        build: Build,
         #[command(flatten)]
         scope: Scope,
         #[command(flatten)]

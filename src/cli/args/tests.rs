@@ -231,6 +231,50 @@ fn apply_waits_as_long_as_it_is_told_to() {
 }
 
 #[test]
+fn the_four_commands_build_first_when_asked() {
+    let build = |arguments: &[&str]| match parse_from(arguments).unwrap().command {
+        Commands::Install { build, .. }
+        | Commands::Apply { build, .. }
+        | Commands::Start { build, .. }
+        | Commands::Restart { build, .. } => build,
+        _ => panic!("expected a command that builds"),
+    };
+
+    // Not asked, nothing is built; `-b` is `--build`, and it comes before or
+    // after the services.
+    assert!(!build(&["rbm", "apply"]).build);
+    assert!(build(&["rbm", "apply", "-b"]).asked());
+    assert!(build(&["rbm", "i", "talker", "--build"]).asked());
+    assert!(build(&["rbm", "start", "talker", "-b"]).asked());
+    assert!(build(&["rbm", "restart", "-b"]).asked());
+    // What the run as root is given: that the build was done, which is then
+    // not asked for again.
+    assert_eq!(
+        vec![OsString::from("--built")],
+        build(&["rbm", "apply", "-b", "talker"]).carried()
+    );
+    assert_eq!(
+        vec![OsString::from("--built")],
+        build(&["rbm", "restart", "talker", "--build"]).carried()
+    );
+    let done = build(&["rbm", "apply", "--build", "--built"]);
+    assert!(!done.asked());
+    assert_eq!(Vec::<OsString>::new(), done.carried());
+    // The mark alone says nothing: it belongs to `--build`.
+    let error = parse_from(["rbm", "apply", "--built"]).expect_err("refused");
+    assert_eq!(2, error.exit_code());
+    let error = parse_from(["rbm", "start", "--built"]).expect_err("refused");
+    assert_eq!(2, error.exit_code());
+    // Not every command builds.
+    for command in ["uninstall", "stop", "enable", "disable"] {
+        assert!(
+            parse_from(["rbm", command, "--build"]).is_err(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn after_build_the_dash_dash_hands_the_rest_to_colcon() {
     // Everything after `--` belongs to colcon, whatever it looks like: rbm's own
     // options are read before it only.

@@ -2,7 +2,10 @@
 //! they were asked, where, and what their shell was given first: a build is
 //! `colcon build --packages-select`, or `catkin build --no-deps` where catkin
 //! keeps the workspace, over the packages the services run, in the directory
-//! of each service, with the setup scripts from outside sourced first.
+//! of each service, with the setup scripts from outside sourced first. The
+//! same before `rbm install --build`, `apply --build`, `start --build` and
+//! `restart --build`, against a `systemctl` that only writes down what it was
+//! asked.
 
 mod support;
 
@@ -20,6 +23,9 @@ struct Fixture {
     catkin_log: PathBuf,
     robot: PathBuf,
     perception: PathBuf,
+    units: PathBuf,
+    systemctl: PathBuf,
+    systemd_log: PathBuf,
 }
 
 /// A package of the sources, as colcon finds it: by the name in its manifest.
@@ -38,7 +44,8 @@ fn fixture() -> Fixture {
     let bin = path.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     // A stand-in for a build tool: it writes down where it runs, what its
-    // shell was given first, and what it was asked, and exits as told.
+    // shell was given first, and what it was asked, leaves the setup script a
+    // service is installed from, as a build does, and exits as told.
     let stand_in = |name: &str, log: &Path| {
         std::fs::write(log, "").unwrap();
         let program = bin.join(name);
@@ -51,7 +58,9 @@ fn fixture() -> Fixture {
   printf 'from_setup=%s\n' "$FROM_SETUP"
   for argument in "$@"; do printf 'arg=%s\n' "$argument"; done
 }} >> '{}'
-exit "${{{}_EXIT:-0}}"
+status="${{{}_EXIT:-0}}"
+[ "$status" != 0 ] || {{ mkdir -p install && : > install/setup.bash; }}
+exit "$status"
 "#,
                 log.display(),
                 name.to_uppercase()
@@ -74,16 +83,19 @@ exit "${{{}_EXIT:-0}}"
     let robot = path.join("robot");
     package(&robot.join("src/demo"), "demo");
     package(&robot.join("ws/src/driver"), "driver");
+    let units = path.join("units");
     std::fs::write(
         robot.join("rbm.toml"),
         format!(
             "submodules = [\"perception\"]\n\n\
+             [systemd]\nunit_dir = \"{}\"\n\n\
              [default]\nsource_scripts = [\"{}\", \"{}/missing/setup.bash\", \"install/setup.bash\"]\n\n\
              [[services]]\nname = \"talker\"\ncommand = \"ros2 launch demo talker.launch.xml\"\n\n\
              [[services]]\nname = \"listener\"\ncommand = \"ROS_LOG_DIR=logs ros2 run demo listener\"\n\n\
              [[services]]\nname = \"bridge\"\ncommand = \"ros2 launch foxglove_bridge foxglove_bridge_launch.xml\"\n\n\
              [[services]]\nname = \"driver\"\ncommand = \"cd ws && rosrun driver node\"\n\n\
              [[services]]\nname = \"logger\"\ncommand = \"python3 log.py\"\n",
+            units.display(),
             ros.join("setup.bash").display(),
             ros.display()
         ),
@@ -94,12 +106,19 @@ exit "${{{}_EXIT:-0}}"
     std::fs::write(
         perception.join("rbm.toml"),
         format!(
-            "[default]\nsource_scripts = [\"{}\"]\n\n\
+            "[systemd]\nunit_dir = \"{}\"\n\n\
+             [default]\nsource_scripts = [\"{}\"]\n\n\
              [[services]]\nname = \"detection\"\ncommand = \"ros2 run vision detect\"\n",
+            units.display(),
             ros.join("setup.bash").display()
         ),
     )
     .unwrap();
+    // A stand-in for `systemctl`, for the commands that put the unit files of
+    // the workspace in place.
+    let systemd_log = path.join("systemctl.log");
+    support::fake_systemctl(path, &systemd_log);
+    let systemctl = path.join("systemctl");
     Fixture {
         temp,
         colcon,
@@ -108,6 +127,9 @@ exit "${{{}_EXIT:-0}}"
         catkin_log,
         robot,
         perception,
+        units,
+        systemctl,
+        systemd_log,
     }
 }
 
@@ -115,11 +137,20 @@ impl Fixture {
     /// Run `rbm build` in `directory`, with the stand-ins in place of colcon
     /// and catkin, exiting with `code` when given.
     fn build(&self, directory: &Path, arguments: &[&str], code: Option<i32>) -> Output {
+        let mut all = vec!["build"];
+        all.extend(arguments);
+        self.run(directory, &all, code)
+    }
+
+    /// Run `rbm` in `directory`, with the stand-ins in place of `systemctl`,
+    /// colcon and catkin, the build tools exiting with `code` when given: a
+    /// command that needs root then runs as whoever runs the test.
+    fn run(&self, directory: &Path, arguments: &[&str], code: Option<i32>) -> Output {
         let mut command = support::program();
         command
+            .env("RBM_SYSTEMCTL", &self.systemctl)
             .env("RBM_COLCON", &self.colcon)
             .env("RBM_CATKIN", &self.catkin)
-            .args(["build"])
             .args(arguments)
             .current_dir(directory)
             .stdin(std::process::Stdio::null());
@@ -146,6 +177,29 @@ impl Fixture {
 
     fn asked_catkin(&self) -> Vec<String> {
         Self::asked_in(&self.catkin_log)
+    }
+
+    /// What `systemctl` is told of the units from now on, each as
+    /// `(unit, active, enabled)`.
+    fn systemd_says(&self, units: &[(&str, &str, &str)]) {
+        std::fs::write(
+            support::states_file(&self.systemd_log),
+            support::states_of(units),
+        )
+        .unwrap();
+    }
+
+    /// What the stand-in for `systemctl` was asked, one call per line.
+    fn asked_systemd(&self) -> Vec<String> {
+        Self::asked_in(&self.systemd_log)
+    }
+
+    /// Make the source script that is not there: a service of the workspace is
+    /// installed only once every script it sources is, its own included.
+    fn with_every_script(&self) {
+        let directory = self.temp.path().join("ros/missing");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("setup.bash"), "export FROM_MISSING=1\n").unwrap();
     }
 
     /// Make `robot` a workspace catkin keeps: `.catkin_tools` is there, as
@@ -623,4 +677,449 @@ fn a_verbose_build_shows_the_shell_that_sources_and_runs() {
         )),
         "{said}"
     );
+}
+
+/// The log of colcon and the one of `systemctl`, empty again.
+fn cleared(fixture: &Fixture) {
+    std::fs::write(&fixture.log, "").unwrap();
+    std::fs::write(&fixture.systemd_log, "").unwrap();
+}
+
+/// The calls of `systemctl` other than the ones asking what it knows.
+fn changes(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .asked_systemd()
+        .into_iter()
+        .filter(|call| !call.starts_with("show "))
+        .collect()
+}
+
+#[test]
+fn apply_builds_what_the_services_run_first_and_restarts_them_where_they_run() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+
+    // Down and not in place: built as `rbm build` builds, then brought up.
+    let output = fixture.run(robot, &["apply", "--build", "talker", "driver"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            format!("cwd={}", shown(robot)),
+            "from_setup=sourced".into(),
+            "arg=build".into(),
+            "arg=--packages-select".into(),
+            "arg=demo".into(),
+            "arg=driver".into(),
+        ],
+        fixture.asked()
+    );
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("Building demo, driver in {}", shown(robot))),
+        "{said}"
+    );
+    assert!(said.contains("Finished 2 started"), "{said}");
+    assert!(
+        changes(&fixture)
+            .iter()
+            .any(|call| call == "enable --now -- talker.service driver.service"),
+        "{:?}",
+        changes(&fixture)
+    );
+
+    // Up as the file wants it, with nothing in it changed, and built again: no
+    // unit file is written, and what was built is restarted where it runs.
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("driver.service", "active", "enabled"),
+    ]);
+    cleared(&fixture);
+    let output = fixture.run(robot, &["apply", "-b", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+    let said = text(&output);
+    assert!(
+        said.contains("Restarting talker.service: what it runs was built"),
+        "{said}"
+    );
+    assert!(said.contains("Finished 0 started, 1 restarted"), "{said}");
+}
+
+#[test]
+fn apply_built_without_a_service_restarts_what_runs_a_package_of_the_tree() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    let perception = &fixture.perception;
+
+    // Everything built, in place and up.
+    let output = fixture.run(robot, &["apply", "--build"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+        ("bridge.service", "active", "enabled"),
+        ("driver.service", "active", "enabled"),
+        ("logger.service", "active", "enabled"),
+        ("detection.service", "active", "enabled"),
+    ]);
+    cleared(&fixture);
+
+    // Every workspace of the tree is built whole, and every service in place
+    // that runs a package of it is restarted; `bridge` and `logger` run none,
+    // and are left as they are.
+    let output = fixture.run(robot, &["apply", "--build"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec![
+            format!("cwd={}", shown(robot)),
+            "from_setup=sourced".into(),
+            "arg=build".into(),
+            format!("cwd={}", shown(perception)),
+            "from_setup=sourced".into(),
+            "arg=build".into(),
+        ],
+        fixture.asked()
+    );
+    assert_eq!(
+        vec!["restart -- talker.service listener.service driver.service detection.service"],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains(
+            "Restarting talker.service listener.service driver.service detection.service: \
+             what they run was built"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("Finished 0 started, 4 restarted, 2 running already"),
+        "{said}"
+    );
+}
+
+#[test]
+fn install_builds_first_and_starts_nothing() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+
+    // Built as `rbm build` builds, and the unit files put in place as ever.
+    let output = fixture.run(robot, &["install", "--build", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    assert_eq!(vec!["daemon-reload"], changes(&fixture));
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("Building demo in {}", shown(robot))),
+        "{said}"
+    );
+    assert!(
+        said.contains("Finished 1 unit file in place, none started yet"),
+        "{said}"
+    );
+
+    // A service with nothing to build is left out, with a note, and installed
+    // all the same; so is one whose package comes from elsewhere.
+    cleared(&fixture);
+    let output = fixture.run(robot, &["install", "--build", "logger", "bridge"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    let said = text(&output);
+    assert!(
+        said.contains("note: nothing to build for logger, bridge"),
+        "{said}"
+    );
+    assert!(said.contains("Finished 2 unit files in place"), "{said}");
+}
+
+#[test]
+fn a_build_that_fails_stops_there_with_its_exit_status() {
+    let fixture = fixture();
+    let output = fixture.run(&fixture.robot, &["apply", "--build", "talker"], Some(1));
+    assert_eq!(Some(1), output.status.code());
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    // Nothing is put in place, and nothing is said of what would follow.
+    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    assert!(!fixture.units.exists());
+    assert!(!text(&output).contains("Finished"), "{}", text(&output));
+}
+
+#[test]
+fn a_dry_run_plans_the_build_and_runs_nothing() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    fixture.run(robot, &["apply", "--build", "talker", "driver"], None);
+    cleared(&fixture);
+
+    // The build as `rbm build --dry-run` plans it, then the plan of `apply`;
+    // nothing runs, neither the build nor the manager.
+    let output = fixture.run(robot, &["apply", "--build", "talker", "--dry-run"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    let said = text(&output);
+    assert!(
+        said.contains(&format!(
+            "Planned `{} build --packages-select demo` in {}",
+            shown(&fixture.colcon),
+            shown(robot)
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("Finished dry run: nothing was changed"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_run_as_root_after_the_build_builds_nothing_again() {
+    let fixture = fixture();
+    fixture.with_every_script();
+    let robot = &fixture.robot;
+    fixture.run(robot, &["apply", "--build", "talker", "driver"], None);
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("driver.service", "active", "enabled"),
+    ]);
+    cleared(&fixture);
+
+    // The mark of the build done is all the run as root is given beyond the
+    // arguments: nothing is built again, and what was built is restarted.
+    let output = fixture.run(robot, &["apply", "--build", "--built", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+    assert!(
+        text(&output).contains("Restarting talker.service: what it runs was built"),
+        "{}",
+        text(&output)
+    );
+
+    // The mark alone belongs to nobody.
+    let refused = fixture.run(robot, &["apply", "--built"], None);
+    assert_eq!(Some(2), refused.status.code());
+}
+
+#[test]
+fn restart_builds_what_the_services_run_first_and_restarts_them() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+
+    // Built as `rbm build` builds, then restarted as ever.
+    let output = fixture.run(robot, &["restart", "--build", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+    let said = text(&output);
+    assert!(
+        said.contains(&format!("Building demo in {}", shown(robot))),
+        "{said}"
+    );
+    assert!(said.contains("Restarting talker.service"), "{said}");
+
+    // A service with nothing to build is left out, with a note, and restarted
+    // all the same; a build that failed stops before anything is restarted.
+    cleared(&fixture);
+    let output = fixture.run(robot, &["restart", "-b", "logger"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert_eq!(vec!["restart -- logger.service"], changes(&fixture));
+    assert!(
+        text(&output).contains("note: nothing to build for logger"),
+        "{}",
+        text(&output)
+    );
+    cleared(&fixture);
+    let output = fixture.run(robot, &["restart", "-b", "talker"], Some(2));
+    assert_eq!(Some(2), output.status.code());
+    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    assert!(!text(&output).contains("Restarting"), "{}", text(&output));
+}
+
+#[test]
+fn start_builds_first_and_brings_up_again_what_runs_already() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+
+    // Down: built as `rbm build` builds, then started as ever.
+    let output = fixture.run(robot, &["start", "--build", "talker"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    assert_eq!(vec!["start -- talker.service"], changes(&fixture));
+    assert!(
+        text(&output).contains("Starting talker.service"),
+        "{}",
+        text(&output)
+    );
+
+    // What is down is started; what was built and runs already is brought up
+    // again, as what it runs is new; what had nothing to build and runs is
+    // left alone, as by `start` without `--build`.
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "inactive", "disabled"),
+        ("logger.service", "active", "disabled"),
+    ]);
+    cleared(&fixture);
+    let output = fixture.run(
+        robot,
+        &["start", "-b", "talker", "listener", "logger"],
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        ["arg=build", "arg=--packages-select", "arg=demo"],
+        fixture.asked()[2..]
+    );
+    assert_eq!(
+        vec!["start -- listener.service", "restart -- talker.service"],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(said.contains("Starting listener.service"), "{said}");
+    assert!(
+        said.contains("Restarting talker.service: what it runs was built"),
+        "{said}"
+    );
+    assert!(said.contains("note: nothing to build for logger"), "{said}");
+    assert!(said.contains("logger.service is running already"), "{said}");
+
+    // Running already, every one, and built again: restarted, and nothing started.
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+    ]);
+    cleared(&fixture);
+    let output = fixture.run(robot, &["start", "-b", "talker", "listener"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        vec!["restart -- talker.service listener.service"],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains("Restarting talker.service listener.service: what they run was built"),
+        "{said}"
+    );
+    assert!(!said.contains("Starting"), "{said}");
+
+    // Running already, with nothing to build: nothing is built, nothing runs
+    // and no password is asked for.
+    fixture.systemd_says(&[("logger.service", "active", "disabled")]);
+    cleared(&fixture);
+    let output = fixture.run(robot, &["start", "-b", "logger"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert_eq!(Vec::<String>::new(), changes(&fixture));
+    let said = text(&output);
+    assert!(said.contains("note: nothing to build for logger"), "{said}");
+    assert!(
+        said.contains("note: nothing to start: logger.service is running already"),
+        "{said}"
+    );
+}
+
+#[test]
+fn start_built_without_a_service_brings_up_again_what_runs_a_package() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+    fixture.systemd_says(&[
+        ("talker.service", "active", "enabled"),
+        ("listener.service", "active", "enabled"),
+        ("bridge.service", "active", "enabled"),
+        ("driver.service", "active", "enabled"),
+        ("logger.service", "active", "enabled"),
+        ("detection.service", "active", "enabled"),
+    ]);
+
+    // Every workspace of the tree is built whole, and every service of the
+    // group that runs a package of it is brought up again; `bridge` and
+    // `logger` run none, and are left as they are.
+    let output = fixture.run(robot, &["start", "--build"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        2,
+        fixture
+            .asked()
+            .iter()
+            .filter(|line| *line == "arg=build")
+            .count()
+    );
+    assert_eq!(
+        vec!["restart -- talker.service listener.service driver.service detection.service"],
+        changes(&fixture)
+    );
+    let said = text(&output);
+    assert!(
+        said.contains(
+            "Restarting talker.service listener.service driver.service detection.service: \
+             what they run was built"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("note: bridge.service logger.service are running already"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_run_as_root_after_a_build_brings_up_again_what_was_built() {
+    let fixture = fixture();
+    let robot = &fixture.robot;
+    fixture.systemd_says(&[("talker.service", "active", "enabled")]);
+
+    // The mark of the build done is all the run as root is given beyond the
+    // arguments: nothing is built again, and what was built is brought up
+    // again, by `start` as by `restart`.
+    for verb in ["start", "restart"] {
+        cleared(&fixture);
+        let output = fixture.run(robot, &[verb, "--build", "--built", "talker"], None);
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(Vec::<String>::new(), fixture.asked());
+        assert_eq!(vec!["restart -- talker.service"], changes(&fixture));
+        assert!(
+            text(&output).contains("Restarting talker.service"),
+            "{}",
+            text(&output)
+        );
+    }
+
+    // A dry run plans the build and runs nothing, neither the build nor the manager.
+    cleared(&fixture);
+    let output = fixture.run(robot, &["restart", "--build", "talker", "--dry-run"], None);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(Vec::<String>::new(), fixture.asked());
+    assert_eq!(Vec::<String>::new(), fixture.asked_systemd());
+    let said = text(&output);
+    assert!(
+        said.contains(&format!(
+            "Planned `{} build --packages-select demo` in {}",
+            shown(&fixture.colcon),
+            shown(robot)
+        )),
+        "{said}"
+    );
+    assert!(said.contains("restart -- talker.service"), "{said}");
 }
